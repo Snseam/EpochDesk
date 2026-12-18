@@ -46,7 +46,7 @@ final class EasyColabMenuBarController: NSObject {
             } else {
                 symbolName = "cloud"
             }
-            let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "EasyColab")
+            let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "EpochDesk")
             img?.isTemplate = true
             button.image = img
             button.imagePosition = .imageLeading
@@ -145,7 +145,7 @@ final class EasyColabMenuBarController: NSObject {
 
         // 2. 快捷操作
         let showItem = NSMenuItem(
-            title: L("打开 EasyColab 主窗口", "Show EasyColab Window"),
+            title: L("打开 EpochDesk 主窗口", "Show EpochDesk Window"),
             action: #selector(handleShowMainWindow),
             keyEquivalent: ""
         )
@@ -206,7 +206,7 @@ final class EasyColabMenuBarController: NSObject {
         menu.addItem(.separator())
 
         let quitItem = NSMenuItem(
-            title: L("退出 EasyColab", "Quit EasyColab"),
+            title: L("退出 EpochDesk", "Quit EpochDesk"),
             action: #selector(handleQuit),
             keyEquivalent: "q"
         )

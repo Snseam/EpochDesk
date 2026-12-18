@@ -136,7 +136,7 @@ struct ColabGuideSheet: View {
                     .frame(width: 30, height: 30)
 
                     VStack(alignment: .leading, spacing: 1.5) {
-                        Text(L("EasyColab 指南", "EasyColab Guide"))
+                        Text(L("EpochDesk 指南", "EpochDesk Guide"))
                             .font(.system(size: 14, weight: .bold, design: .rounded))
                         Text(L("3 分钟零基础快速上手", "Get started in 3 minutes"))
                             .font(.system(size: 11))

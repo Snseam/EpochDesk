@@ -213,7 +213,7 @@ struct MainStudioView: View {
                 }
                 .buttonStyle(.plain)
                 .fixedSize()
-                .help(L("查看 EasyColab 新手入门引导与分步使用教程", "Open EasyColab quick start guide & walkthrough"))
+                .help(L("查看 EpochDesk 新手入门引导与分步使用教程", "Open EpochDesk quick start guide & walkthrough"))
                 .accessibilityIdentifier("app.guideButton")
                 .accessibilityLabel(L("使用指南", "User Guide"))
             }

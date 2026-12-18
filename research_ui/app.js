@@ -561,7 +561,7 @@ function renderServerDown(error) {
   $("viewContainer").innerHTML = emptyCard(
     `<h2 class="card-title">无法连接 Research Server</h2>
      <p>${esc(error || "未知错误")}</p>
-     <p class="meta">在仓库目录运行 <code>python research_server.py</code>，或在 EasyColab App 中打开研究模式；连接恢复后页面会自动刷新。</p>
+     <p class="meta">在仓库目录运行 <code>python research_server.py</code>，或在 EpochDesk App 中打开研究模式；连接恢复后页面会自动刷新。</p>
      <button type="button" class="btn btn-primary btn-xs" data-action="retry-load">立即重试</button>`,
     "server-down",
   );

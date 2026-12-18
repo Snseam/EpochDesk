@@ -128,11 +128,11 @@ class StudioViewModel: ObservableObject {
         let spec = wakeGPUSpecs[gpu] ?? gpu
         return isEN
             ? [
-                "Welcome to EasyColab Multimodal Cloud GPU Studio",
+                "Welcome to EpochDesk Multimodal Cloud GPU Studio",
                 "Selected \(gpu) (\(spec)) — 1-click deploy ComfyUI Node Studio (Drive symlink persistence), MiniMax-H3, Qwen3.8-27B (UD-Q4_K_M GGUF 100 tok/s / BF16), Qwen-Image-2.1 & Z-Image-Turbo."
             ]
             : [
-                "欢迎使用 EasyColab 多模态云端算力工作台",
+                "欢迎使用 EpochDesk 多模态云端算力工作台",
                 "已选 \(gpu) (\(spec))，支持一键部署 ComfyUI 节点工作台 (云盘软链持久化)、MiniMax-H3、Qwen3.8-27B (UD-Q4_K_M GGUF 100 tok/s / BF16)、Qwen-Image-2.1 与 Z-Image-Turbo。"
             ]
     }
@@ -671,7 +671,7 @@ class StudioViewModel: ObservableObject {
             if runtimeActivityToken == nil {
                 runtimeActivityToken = ProcessInfo.processInfo.beginActivity(
                     options: [.userInitiated],
-                    reason: "EasyColab active cloud GPU session keepalive & telemetry"
+                    reason: "EpochDesk active cloud GPU session keepalive & telemetry"
                 )
             }
         } else if let token = runtimeActivityToken {

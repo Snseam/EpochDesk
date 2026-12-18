@@ -212,7 +212,7 @@ final class ResearchWebViewController: NSObject, WKNavigationDelegate, WKUIDeleg
             Self.sendToTerminal(payload: payload, vm: vm)
 
         case "notify":
-            let title = (payload["title"] as? String) ?? "EasyColab"
+            let title = (payload["title"] as? String) ?? "EpochDesk"
             let body = (payload["body"] as? String) ?? ""
             Self.postMacOSNotification(title: title, body: body)
             vm.showResearchToast("\(title)\(body.isEmpty ? "" : ": \(body)")")

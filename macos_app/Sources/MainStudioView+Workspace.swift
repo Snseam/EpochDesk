@@ -71,8 +71,8 @@ extension MainStudioView {
         WorkspaceCard(
             title: L("云端 ComfyUI 全屏节点画布", "Cloud ComfyUI Fullscreen Node Canvas"),
             subtitle: L(
-                "预装 ComfyUI + ComfyUI-Manager + VideoHelperSuite，自动复用 EasyColab 的 G4 保活、显存/内存/磁盘折线监控与自动休眠",
-                "Preinstalled with ComfyUI + ComfyUI-Manager + VideoHelperSuite, sharing EasyColab's G4 keep-alive, live VRAM/RAM/Disk telemetry & idle auto-sleep"
+                "预装 ComfyUI + ComfyUI-Manager + VideoHelperSuite，自动复用 EpochDesk 的 G4 保活、显存/内存/磁盘折线监控与自动休眠",
+                "Preinstalled with ComfyUI + ComfyUI-Manager + VideoHelperSuite, sharing EpochDesk's G4 keep-alive, live VRAM/RAM/Disk telemetry & idle auto-sleep"
             ),
             icon: "point.3.connected.trianglepath.dotted",
             trailing: AnyView(
