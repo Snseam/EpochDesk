@@ -1,0 +1,235 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 620" width="1200" height="620" role="img" aria-label="EpochDesk three-pane macOS architecture overview (light theme)">
+  <defs>
+    <linearGradient id="win-l" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#f1f5f9"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Outer macOS Window Frame -->
+  <rect x="8" y="8" width="1184" height="604" rx="16" fill="url(#win-l)" stroke="#cbd5e1" stroke-width="1.5"/>
+
+  <!-- Top Unified Titlebar -->
+  <rect x="8" y="8" width="1184" height="44" rx="16" fill="#ffffff"/>
+  <rect x="8" y="34" width="1184" height="18" fill="#ffffff"/>
+  <line x1="8" y1="52" x2="1192" y2="52" stroke="#e2e8f0" stroke-width="1"/>
+
+  <!-- Traffic Lights -->
+  <circle cx="32" cy="30" r="6" fill="#ff5f56"/>
+  <circle cx="52" cy="30" r="6" fill="#ffbd2e"/>
+  <circle cx="72" cy="30" r="6" fill="#27c93f"/>
+  <text x="96" y="34" fill="#0f172a" font-family="-apple-system,sans-serif" font-size="13.5" font-weight="700">EpochDesk</text>
+
+  <!-- Pane Dividers -->
+  <line x1="286" y1="8" x2="286" y2="612" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="862" y1="8" x2="862" y2="612" stroke="#e2e8f0" stroke-width="1"/>
+
+  <!-- Center Titlebar Tabs -->
+  <g font-family="-apple-system,sans-serif" font-size="11.5" font-weight="600">
+    <rect x="302" y="19" width="118" height="24" rx="6" fill="#eff6ff" stroke="#93c5fd"/>
+    <text x="361" y="35" text-anchor="middle" fill="#1d4ed8">Research Cockpit</text>
+    <rect x="428" y="19" width="96" height="24" rx="6" fill="#f8fafc" stroke="#e2e8f0"/>
+    <text x="476" y="35" text-anchor="middle" fill="#64748b">TensorBoard</text>
+    <rect x="532" y="19" width="110" height="24" rx="6" fill="#f8fafc" stroke="#e2e8f0"/>
+    <text x="587" y="35" text-anchor="middle" fill="#64748b">2402.03300.pdf</text>
+  </g>
+
+  <!-- Right Titlebar Switcher -->
+  <g font-family="-apple-system,sans-serif" font-size="11.5" font-weight="600">
+    <rect x="878" y="19" width="146" height="24" rx="6" fill="#ecfdf5" stroke="#6ee7b7"/>
+    <text x="951" y="35" text-anchor="middle" fill="#047857">Metal Ghostty</text>
+    <rect x="1032" y="19" width="76" height="24" rx="6" fill="#f8fafc" stroke="#e2e8f0"/>
+    <text x="1070" y="35" text-anchor="middle" fill="#64748b">Logs</text>
+  </g>
+
+  <!-- ==================== LEFT PANE: DUAL COMPUTE ==================== -->
+  <g transform="translate(24, 68)">
+    <text x="0" y="14" fill="#64748b" font-family="-apple-system,sans-serif" font-size="11" font-weight="700" letter-spacing="0.8">COMPUTE BACKEND</text>
+    <!-- Switcher -->
+    <rect x="0" y="24" width="246" height="30" rx="8" fill="#e2e8f0"/>
+    <rect x="3" y="27" width="118" height="24" rx="6" fill="#ffffff" stroke="#cbd5e1"/>
+    <text x="62" y="43" text-anchor="middle" fill="#1d4ed8" font-family="-apple-system,sans-serif" font-size="12" font-weight="600">SSH Cluster</text>
+    <text x="184" y="43" text-anchor="middle" fill="#475569" font-family="-apple-system,sans-serif" font-size="12" font-weight="600">Google Colab</text>
+
+    <!-- Host Card -->
+    <rect x="0" y="68" width="246" height="72" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+    <circle cx="16" cy="88" r="4.5" fill="#10b981"/>
+    <text x="28" y="92" fill="#0f172a" font-family="ui-monospace,monospace" font-size="12.5" font-weight="700">lab-8xa100</text>
+    <text x="14" y="112" fill="#64748b" font-family="ui-monospace,monospace" font-size="11">ControlMaster · 28ms RTT</text>
+    <text x="14" y="128" fill="#047857" font-family="ui-monospace,monospace" font-size="10.5" font-weight="600">CUDA_VISIBLE_DEVICES=1,2</text>
+
+    <!-- Multi-GPU Bars -->
+    <rect x="0" y="152" width="246" height="164" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+    <text x="14" y="172" fill="#0f172a" font-family="-apple-system,sans-serif" font-size="11.5" font-weight="700">Multi-GPU Allocation</text>
+
+    <!-- GPU 0 Busy -->
+    <text x="14" y="196" fill="#334155" font-family="ui-monospace,monospace" font-size="10.5">GPU 0 · A100-80G  74/80G</text>
+    <rect x="14" y="203" width="218" height="7" rx="3.5" fill="#e2e8f0"/>
+    <rect x="14" y="203" width="201" height="7" rx="3.5" fill="#f59e0b"/>
+    <text x="14" y="222" fill="#64748b" font-family="ui-monospace,monospace" font-size="9.5">alice · train_dpo.py (96%)</text>
+
+    <!-- GPU 1 Selected Free -->
+    <rect x="8" y="232" width="230" height="36" rx="7" fill="#ecfdf5" stroke="#6ee7b7"/>
+    <text x="16" y="248" fill="#047857" font-family="ui-monospace,monospace" font-size="10.5" font-weight="700">✓ GPU 1 · A100-80G  0.4/80G</text>
+    <rect x="16" y="255" width="214" height="6" rx="3" fill="#d1fae5"/>
+    <rect x="16" y="255" width="8" height="6" rx="3" fill="#10b981"/>
+
+    <!-- GPU 2 Selected Free -->
+    <rect x="8" y="274" width="230" height="34" rx="7" fill="#ecfdf5" stroke="#6ee7b7"/>
+    <text x="16" y="290" fill="#047857" font-family="ui-monospace,monospace" font-size="10.5" font-weight="700">✓ GPU 2 · A100-80G  0.4/80G</text>
+    <rect x="16" y="296" width="214" height="6" rx="3" fill="#d1fae5"/>
+    <rect x="16" y="296" width="8" height="6" rx="3" fill="#10b981"/>
+
+    <!-- Bidirectional Tunnels -->
+    <rect x="0" y="328" width="246" height="104" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+    <text x="14" y="348" fill="#0f172a" font-family="-apple-system,sans-serif" font-size="11.5" font-weight="700">SSH Tunnels &amp; Sessions</text>
+    <text x="14" y="370" fill="#1d4ed8" font-family="ui-monospace,monospace" font-size="10.5">-R 8790 → Live Telemetry ●</text>
+    <text x="14" y="390" fill="#1d4ed8" font-family="ui-monospace,monospace" font-size="10.5">-L 6006 → TensorBoard    ●</text>
+    <text x="14" y="412" fill="#475569" font-family="ui-monospace,monospace" font-size="10.5">tmux: grpo_7b · SLURM: 1R</text>
+
+    <!-- Cost Guard -->
+    <rect x="0" y="444" width="246" height="80" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+    <text x="14" y="464" fill="#0f172a" font-family="-apple-system,sans-serif" font-size="11.5" font-weight="700">Cost Guard &amp; Colab Standby</text>
+    <text x="14" y="486" fill="#475569" font-family="ui-monospace,monospace" font-size="10.5">Colab: 0.00 CU/h (Idle Sleep)</text>
+    <text x="14" y="506" fill="#047857" font-family="ui-monospace,monospace" font-size="10.5" font-weight="600">Cap 30 CU · Floor 50 CU ✓</text>
+  </g>
+
+  <!-- ==================== CENTER PANE: RESEARCH COCKPIT ==================== -->
+  <g transform="translate(302, 68)">
+    <!-- Sub Nav -->
+    <g font-family="-apple-system,sans-serif" font-size="11.5" font-weight="600">
+      <rect x="0" y="0" width="544" height="32" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+      <rect x="6" y="4" width="52" height="24" rx="6" fill="#eff6ff"/>
+      <text x="32" y="20" text-anchor="middle" fill="#1d4ed8">Live</text>
+      <text x="84" y="20" text-anchor="middle" fill="#64748b">Runs</text>
+      <text x="134" y="20" text-anchor="middle" fill="#64748b">Ideas</text>
+      <text x="190" y="20" text-anchor="middle" fill="#6d28d9">Reader</text>
+      <text x="242" y="20" text-anchor="middle" fill="#cbd5e1">|</text>
+      <text x="274" y="20" text-anchor="middle" fill="#64748b">LLM</text>
+      <text x="314" y="20" text-anchor="middle" fill="#64748b">CV</text>
+      <text x="352" y="20" text-anchor="middle" fill="#047857">RL</text>
+      <text x="394" y="20" text-anchor="middle" fill="#64748b">Sys</text>
+      <text x="492" y="20" text-anchor="middle" fill="#059669" font-family="ui-monospace,monospace" font-size="10.5">● SSE Live</text>
+    </g>
+
+    <!-- Chart Card: Multi-Seed Band + Convergence -->
+    <rect x="0" y="44" width="544" height="218" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+    <text x="16" y="66" fill="#0f172a" font-family="-apple-system,sans-serif" font-size="12.5" font-weight="700">reward/total — Multi-Seed IQM ± CI Band (LTTB 60fps)</text>
+    <rect x="448" y="51" width="82" height="22" rx="6" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="489" y="66" text-anchor="middle" fill="#334155" font-family="-apple-system,sans-serif" font-size="10.5">⬇ Paper SVG</text>
+
+    <!-- Plot Area -->
+    <g stroke="#e2e8f0" stroke-width="1">
+      <line x1="48" y1="92" x2="520" y2="92"/>
+      <line x1="48" y1="138" x2="520" y2="138"/>
+      <line x1="48" y1="184" x2="520" y2="184"/>
+      <line x1="48" y1="230" x2="520" y2="230"/>
+    </g>
+    <!-- Baseline Band (Blue) -->
+    <path d="M 52 215 C 160 185, 310 166, 516 156 L 516 178 C 310 186, 160 206, 52 226 Z" fill="#2563eb" fill-opacity="0.14"/>
+    <path d="M 52 220 C 160 195, 310 176, 516 167" fill="none" stroke="#2563eb" stroke-width="2.2"/>
+    <!-- GRPO Band (Emerald) -->
+    <path d="M 52 208 C 160 150, 310 112, 516 96 L 516 122 C 310 136, 160 172, 52 220 Z" fill="#059669" fill-opacity="0.18"/>
+    <path d="M 52 214 C 160 160, 310 123, 516 109" fill="none" stroke="#059669" stroke-width="2.8"/>
+
+    <text x="58" y="248" fill="#1d4ed8" font-family="ui-monospace,monospace" font-size="10.5" font-weight="600">● ppo_baseline (n=3)</text>
+    <text x="220" y="248" fill="#047857" font-family="ui-monospace,monospace" font-size="10.5" font-weight="600">● grpo_cosine_kl (n=3, +4.6% GSM8K)</text>
+
+    <!-- Bottom Left: Ablation & LaTeX Export -->
+    <rect x="0" y="274" width="290" height="250" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+    <text x="14" y="296" fill="#0f172a" font-family="-apple-system,sans-serif" font-size="12" font-weight="700">Ablation Ledger &amp; Changed-Only Diff</text>
+
+    <g font-family="ui-monospace,monospace" font-size="10.5">
+      <text x="14" y="320" fill="#64748b">Run              Status   GSM8K   Cost</text>
+      <line x1="14" y1="327" x2="276" y2="327" stroke="#e2e8f0"/>
+      <text x="14" y="346" fill="#334155">sft_base         base     76.8    3.2CU</text>
+      <text x="14" y="368" fill="#047857" font-weight="700">grpo_cosine      keep     81.4    5.8CU</text>
+      <text x="14" y="390" fill="#dc2626">high_lr_5e4      crash    51.0    1.1CU</text>
+    </g>
+
+    <rect x="14" y="408" width="262" height="62" rx="7" fill="#f8fafc" stroke="#e2e8f0"/>
+    <text x="24" y="427" fill="#dc2626" font-family="ui-monospace,monospace" font-size="10">- lr = 1e-5, kl_beta = 0.01</text>
+    <text x="24" y="444" fill="#059669" font-family="ui-monospace,monospace" font-size="10">+ lr = 5e-6, kl_beta = 0.04</text>
+    <text x="24" y="460" fill="#2563eb" font-family="ui-monospace,monospace" font-size="10">+ scheduler = "cosine_warmup"</text>
+
+    <rect x="14" y="482" width="126" height="28" rx="6" fill="#eff6ff" stroke="#93c5fd"/>
+    <text x="77" y="500" text-anchor="middle" fill="#1d4ed8" font-family="-apple-system,sans-serif" font-size="11" font-weight="600">Export LaTeX</text>
+    <rect x="148" y="482" width="128" height="28" rx="6" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="212" y="500" text-anchor="middle" fill="#334155" font-family="-apple-system,sans-serif" font-size="11" font-weight="600">results.tsv</text>
+
+    <!-- Bottom Right: Offline PDF.js + Vditor Reader -->
+    <rect x="302" y="274" width="242" height="250" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+    <text x="316" y="296" fill="#0f172a" font-family="-apple-system,sans-serif" font-size="12" font-weight="700">PDF.js + Vditor Split Reader</text>
+
+    <!-- Mini PDF page -->
+    <rect x="316" y="310" width="102" height="140" rx="6" fill="#ffffff" stroke="#cbd5e1"/>
+    <rect x="326" y="324" width="76" height="6" rx="2" fill="#1e293b"/>
+    <rect x="326" y="338" width="82" height="4" rx="2" fill="#94a3b8"/>
+    <rect x="326" y="348" width="78" height="4" rx="2" fill="#94a3b8"/>
+    <rect x="324" y="362" width="84" height="14" rx="3" fill="#fef08a"/>
+    <rect x="326" y="367" width="70" height="4" rx="2" fill="#1e293b"/>
+    <rect x="326" y="384" width="80" height="4" rx="2" fill="#94a3b8"/>
+    <rect x="326" y="394" width="66" height="4" rx="2" fill="#94a3b8"/>
+    <rect x="326" y="410" width="82" height="28" rx="4" fill="#f1f5f9"/>
+
+    <!-- Mini Vditor note -->
+    <rect x="426" y="310" width="104" height="140" rx="6" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="434" y="330" fill="#0f172a" font-family="-apple-system,sans-serif" font-size="10" font-weight="700"># GRPO Note</text>
+    <text x="434" y="348" fill="#475569" font-family="ui-monospace,monospace" font-size="9">&gt; Eq. (4)...</text>
+    <text x="434" y="364" fill="#1d4ed8" font-family="ui-monospace,monospace" font-size="9">[p. 7 🔗]</text>
+    <text x="434" y="386" fill="#6d28d9" font-family="Georgia,serif" font-style="italic" font-size="10">ℒ = -𝔼[clip]</text>
+    <text x="434" y="408" fill="#047857" font-family="ui-monospace,monospace" font-size="9">@grpo_cosine</text>
+    <text x="434" y="434" fill="#64748b" font-family="ui-monospace,monospace" font-size="8.5">Auto-saved ✓</text>
+
+    <rect x="316" y="464" width="214" height="46" rx="7" fill="#f5f3ff" stroke="#ddd6fe"/>
+    <text x="328" y="483" fill="#6d28d9" font-family="ui-monospace,monospace" font-size="10" font-weight="600">HTTP 206 Range · Sidecar JSON</text>
+    <text x="328" y="500" fill="#475569" font-family="ui-monospace,monospace" font-size="10">1-Click arXiv PDF + Note Sync</text>
+  </g>
+
+  <!-- ==================== RIGHT PANE: METAL GHOSTTY TERMINAL ==================== -->
+  <g transform="translate(878, 68)">
+    <!-- Presets Bar -->
+    <g font-family="ui-monospace,monospace" font-size="10.5" font-weight="600">
+      <rect x="0" y="0" width="70" height="24" rx="6" fill="#fef3c7" stroke="#fcd34d"/>
+      <text x="35" y="16" text-anchor="middle" fill="#b45309">+ Claude</text>
+      <rect x="76" y="0" width="66" height="24" rx="6" fill="#ffffff" stroke="#cbd5e1"/>
+      <text x="109" y="16" text-anchor="middle" fill="#334155">+ Codex</text>
+      <rect x="148" y="0" width="58" height="24" rx="6" fill="#ffffff" stroke="#cbd5e1"/>
+      <text x="177" y="16" text-anchor="middle" fill="#334155">+ SSH</text>
+      <rect x="212" y="0" width="86" height="24" rx="6" fill="#ffffff" stroke="#cbd5e1"/>
+      <text x="255" y="16" text-anchor="middle" fill="#475569">↗ Pop Out</text>
+    </g>
+
+    <!-- Terminal Surface (High-contrast embedded Ghostty dark viewport) -->
+    <rect x="0" y="34" width="298" height="490" rx="10" fill="#0f172a" stroke="#334155"/>
+    <g font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11">
+      <text x="14" y="60" fill="#94a3b8">~/research/qwen-grpo (main)</text>
+      <text x="14" y="80" fill="#34d399">$ claude</text>
+      <text x="14" y="106" fill="#fbbf24">╭─ Claude Code · EpochDesk MCP</text>
+      <text x="14" y="126" fill="#f1f5f9">&gt; Compare grpo_cosine vs sft_base</text>
+      <text x="14" y="144" fill="#f1f5f9">  using Eq. (4) from my paper notes</text>
+      <text x="14" y="162" fill="#f1f5f9">  and run 3 seeds on lab-8xa100.</text>
+
+      <text x="14" y="194" fill="#60a5fa">● MCP research_read_paper_notes</text>
+      <text x="24" y="212" fill="#94a3b8">└ 2402.03300.md · 4 highlights</text>
+
+      <text x="14" y="240" fill="#60a5fa">● MCP colab_exec (ssh:lab-8xa100)</text>
+      <text x="24" y="258" fill="#94a3b8">└ CUDA_VISIBLE_DEVICES=1,2</text>
+      <text x="24" y="276" fill="#34d399">└ 3/3 seeds converged (IQM 81.4)</text>
+
+      <text x="14" y="304" fill="#60a5fa">● MCP research_export_latex</text>
+      <text x="24" y="322" fill="#94a3b8">└ booktabs table ready (\textbf)</text>
+
+      <text x="14" y="352" fill="#60a5fa">● MCP research_publish_html</text>
+      <text x="24" y="370" fill="#34d399">└ Pushed flamegraph to center tab</text>
+
+      <text x="14" y="406" fill="#f1f5f9">Done. GRPO improved GSM8K by</text>
+      <text x="14" y="424" fill="#34d399">+4.6% with zero OOMs. All runs</text>
+      <text x="14" y="442" fill="#f1f5f9">logged to lab.sqlite &amp; results.tsv.</text>
+
+      <rect x="14" y="468" width="270" height="38" rx="6" fill="#1e293b" stroke="#334155"/>
+      <text x="24" y="491" fill="#cbd5e1">&gt; Ready · Metal 120Hz · Kitty Proto</text>
+      <rect x="260" y="479" width="7" height="15" rx="1.5" fill="#34d399"/>
+    </g>
+  </g>
+</svg>
