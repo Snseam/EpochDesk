@@ -1,4 +1,4 @@
-"""Offline tests for one-way result sync (research_sync.py): bindings, plans, adapters and HTTP endpoints.
+"""Offline tests for one-way result sync (research_sync.py): bindings, plans, adapters, HTTP endpoints and MCP tools.
 
 Nothing here talks to Overleaf, Feishu or Notion: every HTTP and git call goes through fakes injected via
 `research_sync.SyncDeps`, and `research_sync.DEPS` is replaced by a guard that fails on any unexpected call.
@@ -24,6 +24,7 @@ from typing import Any
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import epochdesk_mcp
 import research_server
 import research_sync
 from research_sync import HttpResponse, SyncDeps, SyncError
@@ -899,11 +900,11 @@ class NotionTests(SyncTestCase):
 
 
 # ---------------------------------------------------------------------------
-# HTTP endpoints against a live ephemeral research_server
+# HTTP endpoints and MCP tools against a live ephemeral research_server
 # ---------------------------------------------------------------------------
 
 
-class SyncHttpTests(unittest.TestCase):
+class SyncHttpAndMcpTests(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -987,6 +988,35 @@ class SyncHttpTests(unittest.TestCase):
             research_sync.urllib_transport("GET", f"http://127.0.0.1:{closed_port}/", {}, None, 2.0)
         self.assertEqual(ctx.exception.status, 502)
 
+    def test_mcp_tools(self) -> None:
+        rpc = epochdesk_mcp.handle_rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        tools = {t["name"]: t for t in rpc["result"]["tools"]}
+        for name in ("research_sync_list", "research_sync_preview", "research_sync_push"):
+            self.assertIn("workspace", tools[name]["inputSchema"]["properties"])
+        self.assertEqual(tools["research_sync_push"]["inputSchema"]["required"], ["binding_id"])
+
+        with mock.patch.object(epochdesk_mcp, "RESEARCH_URL", self.base_url):
+            listed = epochdesk_mcp.call_tool("research_sync_list", {"workspace": "ws"})
+            self.assertEqual([b["id"] for b in listed["bindings"]], ["paper"])
+            unknown = epochdesk_mcp.call_tool("research_sync_list", {"workspace": "wss"})
+            self.assertIn("Unknown research workspace 'wss'", unknown["error"])
+            with self.assertRaises(ValueError):
+                epochdesk_mcp.call_tool("research_sync_preview", {"workspace": "ws"})
+            preview = epochdesk_mcp.call_tool("research_sync_preview", {"binding_id": "paper"})
+            self.assertTrue(preview["ok"])
+            stale = epochdesk_mcp.call_tool("research_sync_push", {"binding_id": "paper", "expected_hash": "0" * 64})
+            self.assertEqual((stale["ok"], stale["status_code"]), (False, 409))
+            pushed = epochdesk_mcp.call_tool("research_sync_push", {"binding_id": "paper", "expected_hash": preview["hash"], "workspace": "ws"})
+            self.assertEqual(pushed["status"], "pushed")
+            forced = epochdesk_mcp.call_tool("research_sync_push", {"binding_id": "paper", "force": True})
+            self.assertEqual(forced["status"], "pushed")
+
+    def test_mcp_push_sends_expected_payload(self) -> None:
+        with mock.patch.object(epochdesk_mcp, "_research_request", return_value={"ok": True}) as req:
+            epochdesk_mcp.call_tool("research_sync_push", {"binding_id": " paper ", "expected_hash": "abc", "force": "yes"})
+        req.assert_called_once_with(
+            "POST", "/api/sync/push", payload={"binding_id": "paper", "expected_hash": "abc", "force": False}, timeout=300.0, workspace=""
+        )
 
 
 if __name__ == "__main__":

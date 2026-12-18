@@ -15,6 +15,8 @@ Allows local AI coding agents (Claude Code, Codex, Cursor, T3 Code, etc.) to dir
   - Manage Research Cockpit experiments, ideas, interactive HTML reports & LaTeX tables
     (`research_overview`, `research_log_run`, `research_query_runs`, `research_idea`, `research_publish_html`,
     `research_export_latex`; each takes an optional `workspace`)
+  - Sync results one way to Overleaf, Feishu Bitable or Notion (`research_sync_list`, `research_sync_preview`,
+    `research_sync_push`; each takes an optional `workspace`)
 """
 
 import json
@@ -444,6 +446,58 @@ TOOLS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "research_sync_list",
+        "description": (
+            "List the one-way result sync bindings (Overleaf files, Feishu Bitable, Notion database) configured in the "
+            "workspace's sync_bindings.json, with an example file and the Keychain command each token needs."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "workspace": RESEARCH_WORKSPACE_PROP,
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "research_sync_preview",
+        "description": (
+            "Read-only: compute what pushing a sync binding would change (rows/pages to create, cells to update, "
+            "files to write, missing columns) and its content hash. Never writes to the target."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "binding_id": {"type": "string", "description": "Binding id from research_sync_list."},
+                "workspace": RESEARCH_WORKSPACE_PROP,
+            },
+            "required": ["binding_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "research_sync_push",
+        "description": (
+            "Push a sync binding's results to its target, writing only EpochDesk-owned columns and files. Run "
+            "research_sync_preview first and pass its hash as expected_hash so the push applies exactly what was "
+            "previewed. Skips (status 'unchanged') when nothing changed since the last push."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "binding_id": {"type": "string", "description": "Binding id from research_sync_list."},
+                "expected_hash": {
+                    "type": "string",
+                    "description": "The hash returned by research_sync_preview; the push is refused if local results changed since.",
+                },
+                "force": {"type": "boolean", "description": "Push even if the content hash equals the last pushed hash.", "default": False},
+                "workspace": RESEARCH_WORKSPACE_PROP,
+            },
+            "required": ["binding_id"],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 
@@ -770,6 +824,38 @@ def _research_read_paper_notes(arguments: dict[str, Any], workspace: str) -> dic
     }
 
 
+def _research_sync_list(arguments: dict[str, Any], workspace: str) -> dict[str, Any]:
+    error = _unknown_workspace_error(workspace)
+    if error:
+        return error
+    return _research_request("GET", "/api/sync/list", workspace=workspace)
+
+
+def _sync_binding_payload(arguments: dict[str, Any]) -> dict[str, Any]:
+    binding_id = str(arguments.get("binding_id") or "").strip()
+    if not binding_id:
+        raise ValueError("`binding_id` is required. Call research_sync_list to see the bindings of this workspace.")
+    return {"binding_id": binding_id}
+
+
+def _research_sync_preview(arguments: dict[str, Any], workspace: str) -> dict[str, Any]:
+    payload = _sync_binding_payload(arguments)
+    error = _unknown_workspace_error(workspace)
+    if error:
+        return error
+    return _research_request("POST", "/api/sync/preview", payload=payload, timeout=120.0, workspace=workspace)
+
+
+def _research_sync_push(arguments: dict[str, Any], workspace: str) -> dict[str, Any]:
+    payload = _sync_binding_payload(arguments)
+    error = _unknown_workspace_error(workspace)
+    if error:
+        return error
+    payload["expected_hash"] = str(arguments.get("expected_hash") or "")
+    payload["force"] = arguments.get("force") is True
+    return _research_request("POST", "/api/sync/push", payload=payload, timeout=300.0, workspace=workspace)
+
+
 RESEARCH_HANDLERS = {
     "research_overview": lambda args, ws: _research_overview(ws, int(args.get("limit") or 10)),
     "research_log_run": _research_log_run,
@@ -779,6 +865,9 @@ RESEARCH_HANDLERS = {
     "research_export_latex": lambda args, ws: _research_request("POST", "/api/export/latex", payload=dict(args), workspace=ws),
     "research_list_papers": _research_list_papers,
     "research_read_paper_notes": _research_read_paper_notes,
+    "research_sync_list": _research_sync_list,
+    "research_sync_preview": _research_sync_preview,
+    "research_sync_push": _research_sync_push,
 }
 
 
