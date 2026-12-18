@@ -83,7 +83,7 @@ const MdEditor = (() => {
       value: opts.value || "",
       placeholder: opts.placeholder || "",
       height: opts.height || "auto",
-      minHeight: opts.minHeight || 240,
+      minHeight: opts.minHeight ?? 240,
       theme: themeArgs(dark)[0],
       cache: { enable: false },
       toolbar: TOOLBAR,

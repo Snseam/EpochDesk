@@ -871,6 +871,7 @@ async function mountNoteEditor(note, content) {
     editor = await MdEditor.create(host, {
       value: content,
       height: "100%",
+      minHeight: 0,
       placeholder: `在这里记笔记，自动保存到 ${note.path}`,
       onInput: () => {
         if (RD.editor === editor) onNoteInput();
