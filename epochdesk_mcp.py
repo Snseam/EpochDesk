@@ -26,7 +26,6 @@ from typing import Any
 
 import requests
 
-
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 BRIDGE_SCRIPT = os.environ.get("EPOCHDESK_BRIDGE_SCRIPT", os.path.join(SCRIPT_DIR, "colab_bridge.py"))
 SSH_BRIDGE_SCRIPT = os.environ.get("EPOCHDESK_SSH_BRIDGE_SCRIPT", os.path.join(SCRIPT_DIR, "ssh_bridge.py"))
@@ -454,6 +453,7 @@ def _run_script(script_path: str, args: list[str], env_extra: dict[str, str] | N
         env.update(env_extra)
     proc = subprocess.run(
         [sys.executable, script_path, *args],
+        check=False,
         capture_output=True,
         text=True,
         timeout=timeout,
@@ -476,8 +476,8 @@ def _parse_last_json(text: str) -> dict[str, Any]:
         if line.startswith("{") and line.endswith("}"):
             try:
                 return json.loads(line)
-            except Exception:
-                pass
+            except json.JSONDecodeError:
+                continue
     return {"raw": text}
 
 
@@ -496,8 +496,8 @@ def _check_local_gateway() -> dict[str, Any]:
         r = requests.get(f"{GATEWAY_URL}/gateway/status", timeout=2.0)
         if r.status_code == 200:
             return r.json()
-    except Exception:
-        pass
+    except requests.exceptions.RequestException:
+        return {"running": False, "url": GATEWAY_URL}
     return {"running": False, "url": GATEWAY_URL}
 
 
@@ -509,8 +509,8 @@ def _check_research_server() -> dict[str, Any]:
             data.setdefault("running", True)
             data.setdefault("url", RESEARCH_URL)
             return data
-    except Exception:
-        pass
+    except requests.exceptions.RequestException:
+        return {"running": False, "url": RESEARCH_URL}
     return {"running": False, "url": RESEARCH_URL}
 
 
@@ -534,7 +534,7 @@ def _research_request(
         }
     try:
         data = resp.json()
-    except Exception:
+    except requests.exceptions.JSONDecodeError:
         data = {"ok": resp.ok, "status_code": resp.status_code, "text": resp.text}
     if isinstance(data, dict):
         data.setdefault("ok", resp.ok)
@@ -914,8 +914,8 @@ def call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
                     json={"upstream_url": url, "admin_password": password},
                     timeout=2.0,
                 )
-            except Exception:
-                pass
+            except requests.exceptions.RequestException as e:
+                logs.append(f"Local gateway at {GATEWAY_URL} did not accept the new upstream URL: {e}")
 
         return {
             "ok": bool(url) and not wake_err,
@@ -1118,7 +1118,7 @@ def handle_rpc(msg: dict[str, Any]) -> dict[str, Any] | None:
                     "isError": False,
                 },
             }
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - any tool failure must become an MCP error result, not kill the stdio server
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
@@ -1144,7 +1144,7 @@ def main():
             continue
         try:
             msg = json.loads(line)
-        except Exception as e:
+        except json.JSONDecodeError as e:
             err_resp = {
                 "jsonrpc": "2.0",
                 "id": None,
