@@ -3,6 +3,8 @@
 
 import json
 import os
+import shlex
+import subprocess
 import sys
 from pathlib import Path
 
@@ -151,3 +153,79 @@ def test_build_remote_exec_script_and_control_path_length():
 
     sock = ssh_bridge._control_socket_path("a-very-long-hostname-alias-from-ssh-config.example.university.edu")
     assert len(sock.encode("utf-8")) < 100
+
+
+def test_build_remote_exec_script_quotes_hostile_values_but_runs_user_command(tmp_path):
+    workdir = tmp_path / "exp 1 $(touch pwned_cwd) it's \"q\""
+    workdir.mkdir()
+    cuda = "0;touch pwned_cuda"
+    script = ssh_bridge.build_remote_exec_script(
+        'printf "%s\\n" "$PWD" "$CUDA_VISIBLE_DEVICES"',
+        cwd=str(workdir),
+        cuda_devices=cuda,
+    )
+
+    res = subprocess.run(["bash", "-c", script], cwd=tmp_path, capture_output=True, text=True, check=True)
+
+    assert res.stdout.splitlines() == [str(workdir), cuda]
+    assert not list(tmp_path.glob("pwned*"))
+    assert not list(workdir.glob("pwned*"))
+
+
+def test_build_remote_exec_script_quotes_tmux_session_and_conda_env():
+    command = 'python train.py --name "a b" && echo "$(hostname)"'
+    session = "run'; touch pwned; echo '"
+    conda_env = "my env $(id)"
+    script = ssh_bridge.build_remote_exec_script(command, conda_env=conda_env, tmux_session=session)
+
+    tokens = shlex.split(script)
+    assert tokens[:5] == ["tmux", "new-session", "-d", "-s", session]
+    assert tokens[6:] == ["&&", "echo", f"Started tmux session: {session}"]
+    assert shlex.split(tokens[5])[:2] == ["bash", "-lc"]
+    inner = shlex.split(tokens[5])[2]
+    assert f"conda activate {shlex.quote(conda_env)}" in inner
+    assert inner.endswith(" && " + command)
+
+
+def test_exec_remote_sends_script_as_one_remote_argument(tmp_path, monkeypatch):
+    monkeypatch.setattr(ssh_bridge, "APP_SUPPORT_DIR", tmp_path)
+    monkeypatch.setattr(ssh_bridge, "CONFIG_DIR", tmp_path / "config")
+    monkeypatch.setattr(ssh_bridge, "CONTROL_DIR", tmp_path / "ctl")
+    spec = {"alias": "gpu", "hostname": "gpu", "source": "ssh_config", "default_cwd": "", "default_conda": ""}
+    monkeypatch.setattr(ssh_bridge, "get_host_spec", lambda alias: spec)
+    captured = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        return subprocess.CompletedProcess(cmd, 0, "ok\n", "")
+
+    monkeypatch.setattr(ssh_bridge.subprocess, "run", fake_run)
+    command = 'python train.py --tag "$(date +%s)"'
+    res = ssh_bridge.exec_remote("gpu", command, cwd="/data/exp 1", cuda_devices="1,3")
+
+    assert res["ok"] is True
+    cmd = captured["cmd"]
+    # ssh joins every argument after the target with spaces before the remote shell parses it.
+    remote_line = " ".join(cmd[cmd.index("gpu") + 1:])
+    expected = ssh_bridge.build_remote_exec_script(command, cwd="/data/exp 1", cuda_devices="1,3")
+    assert shlex.split(remote_line) == ["bash", "-lc", expected]
+    assert expected.endswith(" && " + command)
+
+
+def test_main_exec_maps_flags_and_exit_code(monkeypatch, capsys):
+    calls = []
+
+    def fake_exec_remote(host, command, **kwargs):
+        calls.append((host, command, kwargs))
+        return {"ok": False, "host": host, "exit_code": 3, "stdout": "", "stderr": "boom"}
+
+    monkeypatch.setattr(ssh_bridge, "exec_remote", fake_exec_remote)
+    rc = ssh_bridge.main(
+        ["exec", "--host", "gpu", "--cmd", "nvidia-smi", "--cwd", "/w", "--tmux", "s1", "--timeout", "30"]
+    )
+
+    assert rc == 1
+    assert calls == [
+        ("gpu", "nvidia-smi", {"cwd": "/w", "conda_env": "", "cuda_devices": "", "tmux_session": "s1", "timeout": 30})
+    ]
+    assert json.loads(capsys.readouterr().out)["stderr"] == "boom"
