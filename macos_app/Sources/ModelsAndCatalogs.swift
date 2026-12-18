@@ -34,6 +34,132 @@ struct TaskModeItem: Identifiable, Hashable, Codable {
     }
 }
 
+enum ModelHubSource: String, CaseIterable, Identifiable, Codable, Hashable {
+    case huggingface = "huggingface"
+    case modelscope = "modelscope"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .huggingface: return "HuggingFace"
+        case .modelscope: return L("魔搭 ModelScope", "ModelScope")
+        }
+    }
+
+    var shortTag: String {
+        switch self {
+        case .huggingface: return "HF"
+        case .modelscope: return L("魔搭", "MS")
+        }
+    }
+
+    var webBaseURL: String {
+        switch self {
+        case .huggingface: return "https://huggingface.co"
+        case .modelscope: return "https://modelscope.cn/models"
+        }
+    }
+
+    func repoWebURL(repoId: String) -> URL? {
+        URL(string: "\(webBaseURL)/\(repoId)")
+    }
+}
+
+enum LeftRailTab: String, CaseIterable, Identifiable {
+    case colab = "colab"
+    case ssh = "ssh"
+    case modelHub = "model_hub"
+    case services = "services"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .colab: return "Colab"
+        case .ssh: return L("SSH 机器", "SSH Host")
+        case .modelHub: return L("模型中心", "Model Hub")
+        case .services: return L("隧道与服务", "Tunnels")
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .colab: return "cloud"
+        case .ssh: return "server.rack"
+        case .modelHub: return "shippingbox"
+        case .services: return "arrow.left.arrow.right.circle"
+        }
+    }
+
+    var activeIcon: String {
+        switch self {
+        case .colab: return "cloud.fill"
+        case .ssh: return "server.rack"
+        case .modelHub: return "shippingbox.fill"
+        case .services: return "arrow.left.arrow.right.circle.fill"
+        }
+    }
+}
+
+enum ModelDeployTarget: String, CaseIterable, Identifiable {
+    case colab = "colab"
+    case ssh = "ssh"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .colab: return L("Colab / 云盘", "Colab / Drive")
+        case .ssh: return L("SSH 机器", "SSH Host")
+        }
+    }
+}
+
+enum SSHServeEngine: String, CaseIterable, Identifiable, Codable, Hashable {
+    case vllm = "vllm"
+    case llamacpp = "llamacpp"
+    case sglang = "sglang"
+    case ollama = "ollama"
+    case comfyui = "comfyui"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .vllm: return "vLLM"
+        case .llamacpp: return "llama.cpp"
+        case .sglang: return "SGLang"
+        case .ollama: return "Ollama"
+        case .comfyui: return "ComfyUI"
+        }
+    }
+
+    var defaultPort: Int {
+        switch self {
+        case .vllm: return 8000
+        case .llamacpp: return 8080
+        case .sglang: return 30000
+        case .ollama: return 11434
+        case .comfyui: return 8188
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .vllm: return L("OpenAI 兼容 · 多卡 TP · Safetensors", "OpenAI API · Multi-GPU TP · Safetensors")
+        case .llamacpp: return L("OpenAI 兼容 · GGUF 低显存高速", "OpenAI API · Fast GGUF inference")
+        case .sglang: return L("高吞吐 RadixAttention · OpenAI API", "High-throughput RadixAttention · OpenAI API")
+        case .ollama: return L("轻量本地模型服务 · 自动导入 GGUF", "Lightweight model runner · GGUF import")
+        case .comfyui: return L("可视化节点画布 · 支持挂载下载权重", "Node-based studio · mounts downloaded weights")
+        }
+    }
+
+    var isWebUI: Bool {
+        self == .comfyui
+    }
+}
+
 struct CustomHFModelDTO: Codable, Identifiable, Hashable {
     var id: String
     var name: String
@@ -44,6 +170,7 @@ struct CustomHFModelDTO: Codable, Identifiable, Hashable {
     var category: String?
     var approx_size_gb: Double?
     var is_custom: Bool?
+    var source: String? = nil
 }
 
 struct OpenModelSpec: Identifiable, Hashable, Codable {
@@ -63,6 +190,11 @@ struct OpenModelSpec: Identifiable, Hashable, Codable {
     let defaultFiles: [ModelFileItem]
     var includePattern: String = ""
     var isCustom: Bool = false
+    var hubSource: String? = nil
+
+    var resolvedSource: ModelHubSource {
+        ModelHubSource(rawValue: (hubSource ?? "huggingface").lowercased()) ?? .huggingface
+    }
 
     var name: String { L(nameZh, nameEn) }
     var badge: String { L(badgeZh, badgeEn) }
@@ -85,11 +217,13 @@ struct OpenModelSpec: Identifiable, Hashable, Codable {
         }
         let sizeGB = dto.approx_size_gb ?? 0.0
         let arch = (dto.pipeline_arch ?? "gguf").uppercased()
-        let badgeZh = sizeGB > 0 ? String(format: "自定义 %@ · %.1f GB", arch, sizeGB) : "自定义 HF · \(arch)"
-        let badgeEn = sizeGB > 0 ? String(format: "Custom %@ · %.1f GB", arch, sizeGB) : "Custom HF · \(arch)"
+        let src = ModelHubSource(rawValue: (dto.source ?? "huggingface").lowercased()) ?? .huggingface
+        let srcTag = src.shortTag
+        let badgeZh = sizeGB > 0 ? String(format: "%@ %@ · %.1f GB", srcTag, arch, sizeGB) : "自定义 \(srcTag) · \(arch)"
+        let badgeEn = sizeGB > 0 ? String(format: "%@ %@ · %.1f GB", srcTag, arch, sizeGB) : "Custom \(srcTag) · \(arch)"
         let patDesc = (dto.include_pattern?.isEmpty == false) ? " (\(dto.include_pattern!))" : ""
-        let summaryZh = dto.category ?? "自定义 HuggingFace 仓库 \(dto.repo_id)\(patDesc)"
-        let summaryEn = "Custom HuggingFace repo \(dto.repo_id)\(patDesc)"
+        let summaryZh = dto.category ?? "自定义 \(src.displayName) 仓库 \(dto.repo_id)\(patDesc)"
+        let summaryEn = "Custom \(src.displayName) repo \(dto.repo_id)\(patDesc)"
         let modes: [TaskModeItem]
         let iconName: String
         let defSteps: Double
@@ -133,7 +267,8 @@ struct OpenModelSpec: Identifiable, Hashable, Codable {
             modes: modes,
             defaultFiles: [],
             includePattern: dto.include_pattern ?? "",
-            isCustom: true
+            isCustom: true,
+            hubSource: dto.source ?? "huggingface"
         )
     }
 }
@@ -994,6 +1129,109 @@ struct SSHHostConfig: Identifiable, Codable, Hashable {
     var currency: String?
     var default_cwd: String?
     var default_conda: String?
+    var default_model_dir: String? = nil
+}
+
+struct RemoteLibraryVersion: Identifiable, Codable, Hashable {
+    var id: String { name }
+    var name: String
+    var version: String
+}
+
+struct RemoteEnvironmentInfo: Codable, Equatable {
+    var ok: Bool?
+    var backend: String?
+    var host: String?
+    var driver_version: String?
+    var cuda_driver: String?
+    var cuda_toolkit: String?
+    var torch_cuda: String?
+    var cudnn_version: String?
+    var compute_cap: String?
+    var supports_bf16: Bool?
+    var supports_fp8: Bool?
+    var os_name: String?
+    var cpu_cores: Int?
+    var python_version: String?
+    var conda_env: String?
+    var core_libs: [RemoteLibraryVersion]?
+    var eco_libs: [RemoteLibraryVersion]?
+    var custom_libs: [RemoteLibraryVersion]?
+    var serving_engines: [String]?
+    var suggested_model_dir: String?
+    var hf_endpoint: String?
+    var hf_transfer_enabled: Bool?
+    var probed_at: String?
+    var error: String?
+
+    var effectiveCUDA: String {
+        if let tc = torch_cuda, !tc.isEmpty { return tc }
+        if let nv = cuda_toolkit, !nv.isEmpty { return nv }
+        if let dr = cuda_driver, !dr.isEmpty { return dr }
+        return ""
+    }
+
+    var torchVersion: String {
+        core_libs?.first(where: { $0.name.lowercased() == "torch" })?.version ?? ""
+    }
+}
+
+struct SSHLocalModelItem: Identifiable, Codable, Hashable {
+    var id: String { path }
+    var name: String
+    var path: String
+    var size_gb: Double
+    var file_count: Int
+    var source: String?
+    var gguf_files: [String]?
+    var has_safetensors: Bool?
+}
+
+struct SSHLocalModelsResponse: Codable {
+    var ok: Bool?
+    var host: String?
+    var base_dir: String?
+    var models: [SSHLocalModelItem]?
+    var error: String?
+}
+
+struct SSHModelDownloadResponse: Codable {
+    var ok: Bool?
+    var host: String?
+    var source: String?
+    var repo_id: String?
+    var dest_path: String?
+    var tmux_session: String?
+    var background: Bool?
+    var message: String?
+    var error: String?
+}
+
+struct SSHServeSessionItem: Identifiable, Codable, Hashable {
+    var id: String { "\(host)_\(tmux_session)_\(remote_port)" }
+    var host: String
+    var engine: String
+    var model_name: String
+    var model_path: String
+    var tmux_session: String
+    var remote_port: Int
+    var local_port: Int
+    var forward_id: String?
+    var local_url: String
+}
+
+struct SSHModelServeResponse: Codable {
+    var ok: Bool?
+    var host: String?
+    var engine: String?
+    var tmux_session: String?
+    var remote_port: Int?
+    var local_port: Int?
+    var local_url: String?
+    var forward_id: String?
+    var command: String?
+    var message: String?
+    var error: String?
 }
 
 struct SSHHostsResponse: Codable {
@@ -1125,7 +1363,7 @@ func formatDuration(_ sec: Double, compact: Bool = false) -> String {
 }
 
 struct HFTrendingModelItem: Identifiable, Codable, Hashable {
-    var id: String { repo_id }
+    var id: String { "\(source ?? "huggingface"):\(repo_id)" }
     let repo_id: String
     let name: String
     let pipeline_tag: String
@@ -1141,6 +1379,11 @@ struct HFTrendingModelItem: Identifiable, Codable, Hashable {
     var deploy_status: String? = nil
     var deploy_label_zh: String? = nil
     var deploy_label_en: String? = nil
+    var source: String? = nil
+
+    var resolvedSource: ModelHubSource {
+        ModelHubSource(rawValue: (source ?? "huggingface").lowercased()) ?? .huggingface
+    }
 
     var localizedDeployLabel: String {
         let rawZh = (deploy_label_zh?.isEmpty == false) ? deploy_label_zh! : "显存待探测"
@@ -1193,8 +1436,9 @@ struct HFModelWeightFileItem: Identifiable, Codable, Hashable {
 }
 
 struct HFModelDetailInfo: Identifiable, Codable, Hashable {
-    var id: String { repo_id }
+    var id: String { "\(source ?? "huggingface"):\(repo_id)" }
     var ok: Bool?
+    var source: String? = nil
     var repo_id: String
     var name: String
     var author: String
@@ -1248,6 +1492,13 @@ struct ChatTurnItem: Identifiable, Hashable {
 
 struct StudioPalette {
     let colorScheme: ColorScheme
+
+    // 最左侧极细 Activity Rail 底色（比 Drawer 略深一阶，营造原生 macOS IDE 层次感）
+    var railBackground: Color {
+        colorScheme == .dark
+            ? Color(red: 0.084, green: 0.092, blue: 0.114)
+            : Color(red: 0.876, green: 0.896, blue: 0.932)
+    }
 
     // 左侧控制栏：冷灰蓝底色
     var sidebarBackground: Color {

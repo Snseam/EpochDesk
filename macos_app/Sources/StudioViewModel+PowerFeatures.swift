@@ -60,7 +60,9 @@ extension StudioViewModel {
         repoId: String,
         modality: ModelModality,
         badge: String = "",
-        approxSizeGB: Double = 0.0
+        approxSizeGB: Double = 0.0,
+        source: ModelHubSource = .huggingface,
+        includePattern: String = ""
     ) -> Bool {
         let cleanRepo = repoId.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawName = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -133,16 +135,17 @@ extension StudioViewModel {
             repoId: finalRepo,
             badgeZh: cleanBadge.isEmpty ? defaultBadgeZh : cleanBadge,
             badgeEn: cleanBadge.isEmpty ? defaultBadgeEn : cleanBadge,
-            summaryZh: "外部目录模型 \(finalRepo)",
-            summaryEn: "Catalog model \(finalRepo)",
+            summaryZh: "外部目录模型 [\(source.shortTag)] \(finalRepo)",
+            summaryEn: "Catalog model [\(source.shortTag)] \(finalRepo)",
             approxSizeGB: max(0.0, approxSizeGB),
             icon: iconName,
             modality: modality,
             defaultSteps: defaultSteps,
             modes: modes,
             defaultFiles: [],
-            includePattern: "",
-            isCustom: false
+            includePattern: includePattern.trimmingCharacters(in: .whitespacesAndNewlines),
+            isCustom: false,
+            hubSource: source.rawValue
         )
 
         externalModelsCatalog.append(newSpec)
@@ -855,8 +858,16 @@ extension StudioViewModel {
     func ensureResearchServerRunning(forceRestart: Bool = false) async {
         if !forceRestart {
             if await isResearchServerHealthy() {
+                let wasRunning = researchServerRunning
                 researchServerRunning = true
                 researchServerStatusText = L("科研驾驶舱服务运行中 (:\(researchServerPort))", "Research Server live (:\(researchServerPort))")
+                if !wasRunning {
+                    appendLocalLog(
+                        source: .research,
+                        level: .success,
+                        message: L("本地科研驾驶舱已就绪 → http://127.0.0.1:\(researchServerPort)", "Local Research Server ready -> http://127.0.0.1:\(researchServerPort)")
+                    )
+                }
                 return
             }
             if let proc = researchServerProcess, proc.isRunning {
@@ -1110,10 +1121,14 @@ extension StudioViewModel {
         sshConnectedAt = Date()
         sshUptimeSeconds = 0
         sshStatusMessage = L("已连接 \(host)（ControlMaster 复用中）", "Connected to \(host) (ControlMaster active)")
-        liveConsoleLines.append("[SSH \(host)] Connected via ControlMaster")
+        appendLocalLog(source: .ssh, level: .success, message: L("已连接 \(host)（ControlMaster 复用）", "Connected to \(host) via ControlMaster"))
         await pollSSHHostStatus()
         await refreshSSHForwards()
         startSSHStatusPolling()
+        Task {
+            await probeSSHEnvironment(force: true)
+            await refreshSSHLocalModels()
+        }
     }
 
     func disconnectSSHHost() async {
@@ -1123,6 +1138,8 @@ extension StudioViewModel {
             _ = await runSSHBridgeCommand(["disconnect", "--host", host])
         }
         sshConnected = false
+        sshEnvInfo = nil
+        sshLocalModels = []
         sshConnectedAt = nil
         sshUptimeSeconds = 0
         sshGPUs = []

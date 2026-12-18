@@ -30,40 +30,40 @@ private let ONBOARDING_STEPS: [GuideStepMeta] = [
         id: 0,
         badgeZh: "第 1 步",
         badgeEn: "Step 1",
-        titleZh: "连接云端 96GB 显卡",
-        titleEn: "Connect Cloud 96GB GPU",
-        subtitleZh: "绑定账号 · 一键唤醒 G4 实例",
-        subtitleEn: "Bind Google · 1-Click Wake G4 VM",
+        titleZh: "连接 Colab 或 SSH 算力",
+        titleEn: "Connect Colab or SSH GPU",
+        subtitleZh: "左侧竖栏切换 · 双后端独立保活",
+        subtitleEn: "Left Rail Switch · Dual Independent Backends",
         icon: "bolt.horizontal.circle.fill"
     ),
     GuideStepMeta(
         id: 1,
         badgeZh: "第 2 步",
         badgeEn: "Step 2",
-        titleZh: "下载与加载开源模型",
-        titleEn: "Download & Load Open Models",
-        subtitleZh: "云盘永久保存 · 大内存热备共驻",
-        subtitleEn: "Drive Persistence · Co-Resident VRAM",
+        titleZh: "HF & 魔搭模型一键部署",
+        titleEn: "HF & ModelScope 1-Click Deploy",
+        subtitleZh: "云盘持久化 · SSH 多引擎一键拉起",
+        subtitleEn: "Drive Persistence · SSH Multi-Engine Serve",
         icon: "square.stack.3d.up.fill"
     ),
     GuideStepMeta(
         id: 2,
         badgeZh: "第 3 步",
         badgeEn: "Step 3",
-        titleZh: "四大模式快速上手",
-        titleEn: "4 Creative Studio Modes",
-        subtitleZh: "有声视频 · ComfyUI · 对话 · 生图",
-        subtitleEn: "Video+Audio · ComfyUI · Chat · Image",
+        titleZh: "科研驾驶舱与创作模式",
+        titleEn: "Research Cockpit & Creative Mode",
+        subtitleZh: "实验追踪 · 文献阅读 · 设置内自由切换",
+        subtitleEn: "Experiments · Paper Reader · Switch in Settings",
         icon: "sparkles.rectangle.stack.fill"
     ),
     GuideStepMeta(
         id: 3,
         badgeZh: "第 4 步",
         badgeEn: "Step 4",
-        titleZh: "作品保存与省额度秘籍",
-        titleEn: "Output Saving & CU Tips",
-        subtitleZh: "自动回传本地 · 防忘关机自动释放",
-        subtitleEn: "Auto Local Sync · Idle Auto-Release",
+        titleZh: "环境探测、隧道与省额度",
+        titleEn: "Env Inspector, Tunnels & Cost Guard",
+        subtitleZh: "CUDA/库版本可选显示 · 费用双保险",
+        subtitleEn: "Optional CUDA/Lib Badges · Cost Guard",
         icon: "checkmark.shield.fill"
     )
 ]
@@ -313,8 +313,8 @@ struct ColabGuideSheet: View {
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                     Text(L(
-                        "随时可点击左上角「使用指南」或菜单栏「帮助」再次打开本页",
-                        "Reopen anytime via 'Guide' at top-left or the Help menu"
+                        "随时可点击最左侧竖栏底部的「使用指南」图标或按 ⌘⇧/ 再次打开本页",
+                        "Reopen anytime via the Guide icon on the bottom-left rail or press ⌘⇧/"
                     ))
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
@@ -449,30 +449,38 @@ struct ColabGuideSheet: View {
     private func stepTwoModelView(palette: StudioPalette) -> some View {
         guideInfoCard(
             number: "1",
-            title: L("先点「下载权重」：一次存入 Google Drive，永久免重下", "Step 1 — 'Download Weights': Save Once to Google Drive Forever"),
+            title: L("HuggingFace & 魔搭社区双源检索，一键拉取至 Colab/云盘或 SSH", "HuggingFace & ModelScope Dual-Source Pull to Colab/Drive or SSH"),
             detail: L(
-                "在左侧「开源模型中心」选中你想用的模型。第一次使用时点击「下载权重」，服务端会以 8 线程极速将模型直接下载进你的 Google Drive 云盘。以后每次重新唤醒新机器，都会秒级识别云盘已有权重，无需重复下载。",
-                "Pick a model in 'Open Model Center' on the left. Click 'Download Weights' once — the server downloads shards at 8-thread speed directly into your Google Drive. Future runtimes detect existing Drive weights instantly without re-downloading."
+                "点击最左侧竖栏第 3 个图标打开「模型中心」（⌘3）：支持同时搜索 HuggingFace 与魔搭社区（ModelScope，国内高速直连），实时查看参数量、量化分片体积与当前 GPU 显存匹配度。可一键下载并持久化至 Google Drive，也可后台 tmux 断点拉取至 SSH 算力机。",
+                "Open Model Hub (⌘3) from the 3rd icon on the left rail to search both HuggingFace and ModelScope, inspect weight shards & VRAM fit, and pull directly into Google Drive or an SSH host in background tmux."
             ),
             palette: palette
-        ) { EmptyView() }
+        ) {
+            Button {
+                completeAndClose()
+                vm.selectRailTab(.modelHub)
+            } label: {
+                Label(L("打开左侧「模型中心」", "Open Model Hub Drawer"), systemImage: "shippingbox")
+            }
+            .controlSize(.small)
+        }
 
         guideInfoCard(
             number: "2",
-            title: L("再点「加载到显存」：96GB 显存 + 176GB 内存热备加速", "Step 2 — 'Load to VRAM': 96GB VRAM + 176GB RAM Hot-Standby"),
+            title: L("SSH 多引擎一键部署：vLLM / llama.cpp / SGLang / Ollama / ComfyUI", "SSH 1-Click Multi-Engine Serve: vLLM / llama.cpp / SGLang / Ollama / ComfyUI"),
             detail: L(
-                "权重就绪后点击「加载到显存」即可开始生成。在 G4 机型上：\n• MiniMax-H3 原生 BF16 会自动激活「双主干内存热备」，同提示词换种子 0ms 瞬回，换新提示词解析仅需约 10 秒。\n• 支持多模型同时常驻显存（例如同时驻留 Qwen3.8-GGUF 对话与生图/视频模型），也可随时在卡片上点「卸载」单独释放。",
-                "Once weights are ready, click 'Load to VRAM':\n• On G4, MiniMax-H3 Native BF16 activates dual-backbone RAM hot-standby — 0ms cache hit when changing seeds and ~10s encoding on new prompts.\n• Multiple models can co-reside in VRAM simultaneously (e.g. Qwen3.8-GGUF chat alongside image/video models) and be unloaded individually anytime."
+                "在 SSH 端拉取模型后，可一键复制远端绝对路径或 Python 加载代码用于微调/评测；也可直接点「部署」，自动携带选中的 CUDA_VISIBLE_DEVICES 与 Conda 环境在 tmux 中启动 vLLM / llama-server / SGLang / Ollama / ComfyUI，并自动建立 -L 本地端口转发。",
+                "After pulling weights to an SSH host, copy the remote path or Python snippet for training scripts, or click Serve to launch vLLM / llama-server / SGLang / Ollama / ComfyUI in tmux with selected GPUs, Conda env, and automatic -L port forwarding."
             ),
             palette: palette
         ) { EmptyView() }
 
         guideInfoCard(
             number: "3",
-            title: L("右侧实时日志与折线图监控", "Live Telemetry Charts & Real-Time Run Logs"),
+            title: L("结构化运行日志与多通道筛选", "Structured Run Logs with Multi-Channel Filtering"),
             detail: L(
-                "左下角算力卡片提供显存、系统内存与磁盘折线走势图（点切换按钮可合并/展开三线对比）；右侧独立面板实时滚动下载速率、采样步进度与预计剩余时间。",
-                "The left compute card plots live VRAM, System RAM, and Disk curves (toggle between Split and Combined views), while the collapsible right log panel streams live download speeds, sampling steps, and ETA."
+                "右侧面板将本地事件（科研服务、SSH、模型拉取、隧道、费用保护）与云端流独立分层显示，支持按来源筛选、仅看报错、暂停滚动排查和一键复制报错行；也可切到内嵌 Ghostty 终端。",
+                "The right panel keeps local events (Research, SSH, Model Hub, Tunnels, Cost Guard) separate from remote streams with channel filters, errors-only mode, scroll lock, and an embedded Ghostty terminal."
             ),
             palette: palette
         ) { EmptyView() }
@@ -557,20 +565,13 @@ struct ColabGuideSheet: View {
     private func stepFourSafetyView(palette: StudioPalette) -> some View {
         guideInfoCard(
             number: "1",
-            title: L("生成作品自动回传 Mac 本地 + 云盘双保险", "Auto-Save Outputs to Local Mac + Google Drive Backup"),
+            title: L("可选环境与库版本显示（CUDA / Driver / PyTorch / 自定义包）", "Optional Environment & Library Inspector (CUDA / Driver / PyTorch / Custom Packages)"),
             detail: L(
-                "所有生成的 MP4 有声视频和 PNG 高清大图都会自动下载回你的 Mac 本地影片目录（Movies/EpochDesk），中间预览区可直接播放或切换历史缩略图；ComfyUI 跑出的视频也能在「极速下权重与回传成片」页一键拉回本地。",
-                "Every generated MP4 video and PNG image downloads automatically to your Mac (`~/Movies/EpochDesk`) for instant playback and history browsing; ComfyUI renders can also be pulled to your Mac in one click."
+                "在「设置 → 通用 → 可选信息显示」中可自由开关顶栏环境速览徽章与左栏「运行环境与库版本」折叠卡，支持自定义监测 Python 包（如 trl, verl, ray），并可一键复制 Markdown 环境快照。",
+                "Toggle compact top-bar badges and the sidebar Runtime & Libraries card in Settings → General, monitor custom Python packages (e.g. trl, verl, ray), and copy a Markdown environment snapshot in one click."
             ),
             palette: palette
-        ) {
-            Button {
-                NSWorkspace.shared.open(vm.localSaveDir)
-            } label: {
-                Label(L("打开 Mac 本地作品输出目录", "Open Local Output Folder"), systemImage: "folder")
-            }
-            .controlSize(.small)
-        }
+        ) { EmptyView() }
 
         guideInfoCard(
             number: "2",
@@ -674,31 +675,47 @@ struct AddCustomHFModelMacSheet: View {
             }
         }
         .padding(18)
-        .frame(width: 640)
+        .frame(width: 680)
         .background(palette.workspaceCardFill)
-        .task {
-            if vm.trendingHFModels.isEmpty {
-                await vm.fetchTrendingHFModels()
-            }
+        .task(id: vm.activeHubBrowseSource) {
+            await vm.fetchHubTrendingModels(
+                source: vm.activeHubBrowseSource,
+                category: vm.trendingHFCategory,
+                searchQuery: trendingFilterText,
+                forceRefresh: true
+            )
         }
+    }
+
+    private var isModelScope: Bool {
+        vm.activeHubBrowseSource == .modelscope
     }
 
     private var mainFormView: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 HStack(spacing: 8) {
-                    Image(systemName: "plus.square.on.square")
+                    Image(systemName: isModelScope ? "sparkle.magnifyingglass" : "plus.square.on.square")
                         .font(.system(size: 16, weight: .bold))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(isModelScope ? Color.purple : Color.accentColor)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(L("添加自定义 HuggingFace 模型仓库", "Add Custom HuggingFace Repository"))
+                        Text(L("模型中心浏览器 · HuggingFace & 魔搭社区", "Model Hub Browser · HuggingFace & ModelScope"))
                             .font(.system(size: 15, weight: .bold))
-                        Text(L("实时拉取 HuggingFace 热门趋势模型一键填入，或输入任意 Repo ID；受限/需登录模型请填写 HF Token 并同意协议", "Pick live trending models from HuggingFace or enter any Repo ID; provide HF Token for gated/private repos"))
+                        Text(L("支持双源热榜检索、量化分片预览与显存评估，一键拉取至 Colab / Google Drive 或 SSH 主机", "Browse HF & ModelScope trending repos, inspect shards & VRAM fit, and pull to Colab/Drive or SSH"))
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     }
                 }
                 Spacer()
+                Picker("", selection: $vm.activeHubBrowseSource) {
+                    Text("HuggingFace").tag(ModelHubSource.huggingface)
+                    Text(L("魔搭 ModelScope", "ModelScope")).tag(ModelHubSource.modelscope)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+                .frame(width: 210)
+
                 Button {
                     dismiss()
                 } label: {
@@ -714,19 +731,22 @@ struct AddCustomHFModelMacSheet: View {
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 6) {
                     Image(systemName: "chart.line.uptrend.xyaxis")
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(isModelScope ? Color.purple : Color.accentColor)
                         .font(.system(size: 12, weight: .bold))
-                    Text(L("HuggingFace 实时热榜与搜索 (含参数量 & Colab 显存部署评估)", "Live HuggingFace Trending & Search (with Params & Colab Fit)"))
+                    Text(isModelScope
+                         ? L("魔搭社区热门与搜索（国内直连高速）", "ModelScope Popular & Search")
+                         : L("HuggingFace 实时热榜与搜索（含参数量与当前显存评估）", "Live HuggingFace Trending & Search (with VRAM Fit)"))
                         .font(.system(size: 12, weight: .bold))
                     Spacer()
                     ForEach(trendingTabs, id: \.id) { tab in
                         let isSel = vm.trendingHFCategory == tab.id
                         Button {
                             Task {
-                                await vm.fetchTrendingHFModels(
+                                await vm.fetchHubTrendingModels(
+                                    source: vm.activeHubBrowseSource,
                                     category: tab.id,
                                     searchQuery: trendingFilterText,
-                                    forceRefresh: false
+                                    forceRefresh: true
                                 )
                             }
                         } label: {
@@ -735,7 +755,7 @@ struct AddCustomHFModelMacSheet: View {
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
                                 .background(
-                                    Capsule().fill(isSel ? Color.accentColor : Color.primary.opacity(0.07))
+                                    Capsule().fill(isSel ? (isModelScope ? Color.purple : Color.accentColor) : Color.primary.opacity(0.07))
                                 )
                                 .foregroundStyle(isSel ? Color.white : Color.primary)
                         }
@@ -743,7 +763,8 @@ struct AddCustomHFModelMacSheet: View {
                     }
                     Button {
                         Task {
-                            await vm.fetchTrendingHFModels(
+                            await vm.fetchHubTrendingModels(
+                                source: vm.activeHubBrowseSource,
                                 category: vm.trendingHFCategory,
                                 searchQuery: trendingFilterText,
                                 forceRefresh: true
@@ -760,7 +781,7 @@ struct AddCustomHFModelMacSheet: View {
                             Text(L("刷新", "Refresh"))
                                 .font(.system(size: 10.5, weight: .semibold))
                         }
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(isModelScope ? Color.purple : Color.accentColor)
                     }
                     .buttonStyle(.plain)
                 }
@@ -770,14 +791,17 @@ struct AddCustomHFModelMacSheet: View {
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                     TextField(
-                        L("搜索 HuggingFace 模型 (如 Qwen3 GGUF / DeepSeek 9B / Flux)，回车在线检索...", "Search HuggingFace models (e.g. Qwen3 GGUF / DeepSeek 9B), press Return..."),
+                        isModelScope
+                            ? L("搜索魔搭社区模型 (如 Qwen3 / DeepSeek / Wan2.1 / FLUX)，回车在线检索...", "Search ModelScope (e.g. Qwen3 / DeepSeek / Wan2.1), press Return...")
+                            : L("搜索 HuggingFace 模型 (如 Qwen3 GGUF / DeepSeek / Flux)，回车在线检索...", "Search HuggingFace (e.g. Qwen3 GGUF / DeepSeek / Flux), press Return..."),
                         text: $trendingFilterText
                     )
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 11.5))
                     .onSubmit {
                         Task {
-                            await vm.fetchTrendingHFModels(
+                            await vm.fetchHubTrendingModels(
+                                source: vm.activeHubBrowseSource,
                                 category: vm.trendingHFCategory,
                                 searchQuery: trendingFilterText,
                                 forceRefresh: true
@@ -788,10 +812,11 @@ struct AddCustomHFModelMacSheet: View {
                         Button {
                             trendingFilterText = ""
                             Task {
-                                await vm.fetchTrendingHFModels(
+                                await vm.fetchHubTrendingModels(
+                                    source: vm.activeHubBrowseSource,
                                     category: vm.trendingHFCategory,
                                     searchQuery: "",
-                                    forceRefresh: false
+                                    forceRefresh: true
                                 )
                             }
                         } label: {
@@ -803,14 +828,15 @@ struct AddCustomHFModelMacSheet: View {
                     }
                     Button {
                         Task {
-                            await vm.fetchTrendingHFModels(
+                            await vm.fetchHubTrendingModels(
+                                source: vm.activeHubBrowseSource,
                                 category: vm.trendingHFCategory,
                                 searchQuery: trendingFilterText,
                                 forceRefresh: true
                             )
                         }
                     } label: {
-                        Text(L("在线搜索", "Search HF"))
+                        Text(isModelScope ? L("搜魔搭", "Search MS") : L("搜 HF", "Search HF"))
                             .font(.system(size: 11, weight: .semibold))
                     }
                     .controlSize(.small)
@@ -820,11 +846,11 @@ struct AddCustomHFModelMacSheet: View {
                     HStack(spacing: 6) {
                         if vm.isLoadingTrendingHF {
                             ProgressView().controlSize(.small)
-                            Text(L("正在从 HuggingFace Hub 实时拉取模型及参数量/显存评估...", "Fetching models, parameter counts & Colab VRAM fit from HuggingFace Hub..."))
+                            Text(L("正在从 \(vm.activeHubBrowseSource.displayName) 实时拉取模型及显存评估...", "Fetching models & VRAM fit from \(vm.activeHubBrowseSource.displayName)..."))
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
                         } else {
-                            Text(L("未找到匹配模型，可点击「刷新」或更换搜索词，也可直接在下方输入 Repo ID。", "No matching models found. Click 'Refresh', try another keyword, or enter Repo ID below."))
+                            Text(L("未找到匹配模型，可切换社区源、更换关键词，或直接在下方输入 Repo ID。", "No matching models found. Try switching hub source or enter Repo ID below."))
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
                         }
@@ -904,7 +930,7 @@ struct AddCustomHFModelMacSheet: View {
                                                 vm.customIncludePatternInput = item.suggested_pattern
                                                 vm.customDisplayNameInput = item.name
                                                 vm.customModalityInput = item.modality
-                                                Task { await vm.fetchHFModelDetail(repoId: item.repo_id) }
+                                                Task { await vm.fetchHubModelDetail(source: item.resolvedSource, repoId: item.repo_id) }
                                             } label: {
                                                 HStack(spacing: 2.5) {
                                                     Image(systemName: "info.circle")
@@ -956,20 +982,20 @@ struct AddCustomHFModelMacSheet: View {
 
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
-                    Text(L("1. HuggingFace 仓库地址 (Repo ID 或 URL)", "1. HuggingFace Repo ID or URL"))
+                    Text(L("1. \(vm.activeHubBrowseSource.displayName) 仓库地址 (Repo ID 或 URL)", "1. \(vm.activeHubBrowseSource.displayName) Repo ID or URL"))
                         .font(.system(size: 12, weight: .bold))
                     Spacer()
                     Button {
                         let clean = vm.customRepoInput.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !clean.isEmpty else { return }
-                        Task { await vm.fetchHFModelDetail(repoId: clean) }
+                        Task { await vm.fetchHubModelDetail(source: vm.activeHubBrowseSource, repoId: clean) }
                     } label: {
                         HStack(spacing: 3) {
                             Image(systemName: "doc.text.magnifyingglass")
                             Text(L("查看模型详情与分片体积", "Inspect Model Details & Shards"))
                         }
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(isModelScope ? Color.purple : Color.accentColor)
                     }
                     .buttonStyle(.plain)
                     .disabled(vm.customRepoInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -1038,42 +1064,56 @@ struct AddCustomHFModelMacSheet: View {
                     Image(systemName: "key.fill")
                         .foregroundStyle(.orange)
                         .font(.system(size: 11))
-                    Text(L("5. HuggingFace Token (受限/需登录模型必填，自动保存)", "5. HuggingFace Token (Required for Gated/Private Repos)"))
+                    Text(isModelScope
+                         ? L("5. ModelScope Token（私有/受限魔搭模型可选，钥匙串加密保存）", "5. ModelScope Token (Optional for Gated/Private Repos, Keychain)")
+                         : L("5. HuggingFace Token（受限/需登录模型必填，钥匙串加密保存）", "5. HuggingFace Token (Required for Gated/Private Repos, Keychain)"))
                         .font(.system(size: 12, weight: .bold))
                     Spacer()
                     Button {
-                        if let u = URL(string: "https://huggingface.co/settings/tokens") {
+                        let tokURL = isModelScope ? "https://modelscope.cn/my/myaccesstoken" : "https://huggingface.co/settings/tokens"
+                        if let u = URL(string: tokURL) {
                             NSWorkspace.shared.open(u)
                         }
                     } label: {
                         HStack(spacing: 3) {
                             Image(systemName: "key.horizontal")
-                            Text(L("获取 HF Token", "Get HF Token"))
+                            Text(isModelScope ? L("获取魔搭 Token", "Get MS Token") : L("获取 HF Token", "Get HF Token"))
                         }
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(isModelScope ? Color.purple : Color.accentColor)
                     }
                     .buttonStyle(.plain)
 
                     Button {
                         let clean = vm.customRepoInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let urlStr = clean.contains("/") ? "https://huggingface.co/\(clean)" : "https://huggingface.co/models?sort=trending"
+                        let urlStr: String
+                        if isModelScope {
+                            urlStr = clean.contains("/") ? "https://modelscope.cn/models/\(clean)" : "https://modelscope.cn/models"
+                        } else {
+                            urlStr = clean.contains("/") ? "https://huggingface.co/\(clean)" : "https://huggingface.co/models?sort=trending"
+                        }
                         if let u = URL(string: urlStr) {
                             NSWorkspace.shared.open(u)
                         }
                     } label: {
                         HStack(spacing: 3) {
                             Image(systemName: "safari")
-                            Text(L("打开模型主页同意协议", "Open Repo & Accept License"))
+                            Text(L("打开模型主页", "Open Model Page"))
                         }
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(isModelScope ? Color.purple : Color.accentColor)
                     }
                     .buttonStyle(.plain)
                 }
-                SecureField("hf_xxxxxxxxxxxxxxxxxxxxxxxx", text: $vm.hfToken)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 12, design: .monospaced))
+                if isModelScope {
+                    SecureField(L("可选 ModelScope Access Token", "Optional ModelScope Access Token"), text: $vm.modelScopeToken)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12, design: .monospaced))
+                } else {
+                    SecureField("hf_xxxxxxxxxxxxxxxxxxxxxxxx", text: $vm.hfToken)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12, design: .monospaced))
+                }
             }
 
             if !vm.customModelErrorMessage.isEmpty {
@@ -1091,7 +1131,7 @@ struct AddCustomHFModelMacSheet: View {
 
             Divider()
 
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Button(L("取消", "Cancel")) {
                     dismiss()
                 }
@@ -1100,7 +1140,7 @@ struct AddCustomHFModelMacSheet: View {
                 Spacer()
 
                 Button {
-                    Task { await vm.registerCustomHFModel(autoDownload: false) }
+                    Task { await vm.registerCustomHFModel(autoDownload: false, source: vm.activeHubBrowseSource) }
                 } label: {
                     HStack(spacing: 5) {
                         if vm.isRegisteringCustomModel {
@@ -1108,19 +1148,40 @@ struct AddCustomHFModelMacSheet: View {
                         } else {
                             Image(systemName: "plus.circle.fill")
                         }
-                        Text(L("添加到模型中心", "Add to Model Center"))
+                        Text(L("加入模型中心", "Add to Hub"))
                     }
                 }
                 .controlSize(.large)
                 .disabled(vm.isRegisteringCustomModel || vm.customRepoInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
+                if vm.sshConnected {
+                    Button {
+                        let repo = vm.customRepoInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let pat = vm.customIncludePatternInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let src = vm.activeHubBrowseSource
+                        dismiss()
+                        Task {
+                            await vm.downloadModelToSSH(source: src, repoId: repo, includePattern: pat)
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "server.rack")
+                            Text(L("直拉至 SSH", "Pull to SSH"))
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.purple)
+                    .controlSize(.large)
+                    .disabled(vm.customRepoInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+
                 if vm.isConnected {
                     Button {
-                        Task { await vm.registerCustomHFModel(autoDownload: true) }
+                        Task { await vm.registerCustomHFModel(autoDownload: true, source: vm.activeHubBrowseSource) }
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: "icloud.and.arrow.down.fill")
-                            Text(L("添加并立即并发拉取权重", "Add & Download Weights Now"))
+                            Text(L("拉取至 Colab/云盘", "Pull to Colab/Drive"))
                         }
                     }
                     .buttonStyle(.borderedProminent)
@@ -1215,14 +1276,34 @@ struct HFModelDetailMacOverlayView: View {
                         .foregroundStyle(.secondary)
                     }
                     Spacer()
+                    let isMSDetail = (d.source?.lowercased() == "modelscope")
+                    if !isMSDetail {
+                        Button {
+                            vm.activeHubBrowseSource = .modelscope
+                            vm.showHFModelDetailOverlay = false
+                            Task {
+                                await vm.fetchHubTrendingModels(source: .modelscope, category: "all", searchQuery: d.name, forceRefresh: true)
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "sparkle.magnifyingglass")
+                                Text(L("去魔搭搜同名源", "Find on ModelScope"))
+                            }
+                            .font(.system(size: 11, weight: .semibold))
+                        }
+                        .controlSize(.small)
+                        .tint(.purple)
+                    }
+
                     Button {
-                        if let u = URL(string: "https://huggingface.co/\(d.repo_id)") {
+                        let baseHost = isMSDetail ? "https://modelscope.cn/models" : "https://huggingface.co"
+                        if let u = URL(string: "\(baseHost)/\(d.repo_id)") {
                             NSWorkspace.shared.open(u)
                         }
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "safari")
-                            Text(L("打开 HF 主页", "Open on HF"))
+                            Text(isMSDetail ? L("打开魔搭主页", "Open on MS") : L("打开 HF 主页", "Open on HF"))
                         }
                         .font(.system(size: 11, weight: .semibold))
                     }
