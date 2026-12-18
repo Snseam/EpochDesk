@@ -92,8 +92,8 @@ struct MainStudioView: View {
         .id(i18n.lang)
         .ignoresSafeArea(.container, edges: .top)
         .background(TitlebarConfigurator(headerHeight: 40))
-        .sheet(isPresented: $vm.showColabGuideSheet) {
-            ColabGuideSheet(vm: vm)
+        .sheet(isPresented: $vm.showOnboardingGuide) {
+            OnboardingGuideSheet(vm: vm)
         }
         .sheet(isPresented: $vm.showAddCustomModelSheet) {
             AddCustomHFModelMacSheet(vm: vm)
