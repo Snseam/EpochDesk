@@ -614,7 +614,8 @@ def build_remote_exec_script(
         q_sess = shlex.quote(tmux_session)
         # Create or replace tmux session running the full command
         inner = f"bash -lc {shlex.quote(full_cmd)}"
-        return f"tmux new-session -d -s {q_sess} {shlex.quote(inner)} && echo 'Started tmux session: {tmux_session}'"
+        started_msg = shlex.quote(f"Started tmux session: {tmux_session}")
+        return f"tmux new-session -d -s {q_sess} {shlex.quote(inner)} && echo {started_msg}"
     return full_cmd
 
 
@@ -637,7 +638,7 @@ def exec_remote(
         cuda_devices=cuda_devices,
         tmux_session=tmux_session,
     )
-    cmd = args + ["-o", "BatchMode=yes", target, "bash", "-lc", remote_script]
+    cmd = args + ["-o", "BatchMode=yes", target, "bash -lc " + shlex.quote(remote_script)]
     try:
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=max(5, int(timeout)))
         return {
@@ -876,7 +877,7 @@ def transfer_file(alias: str, local_path: str, remote_path: str, *, direction: s
     return {"ok": False, "method": "scp", "error": (res.stderr or res.stdout or "").strip() or f"exit {res.returncode}"}
 
 
-def main(argv: list[str] | None = None) -> int:
+def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="EpochDesk Agentless SSH Compute Bridge")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -941,108 +942,141 @@ def main(argv: list[str] | None = None) -> int:
     p_down.add_argument("--host", required=True)
     p_down.add_argument("--remote", required=True)
     p_down.add_argument("--local", required=True)
+    return parser
 
-    ns = parser.parse_args(argv)
 
-    if ns.cmd == "hosts":
-        hosts = list_hosts()
-        for h in hosts:
-            h["connected"] = is_control_connected(h["alias"], h)
-        return _json_out({"ok": True, "hosts": hosts})
+def _result_out(res: dict[str, Any]) -> int:
+    return _json_out(res, 0 if res.get("ok") else 1)
 
-    if ns.cmd == "save_host":
-        try:
-            obj = json.loads(ns.json)
-        except Exception as exc:
-            return _json_out({"ok": False, "error": f"Invalid JSON: {exc}"}, 1)
-        alias = str(obj.get("alias", "") or "").strip()
-        if not alias:
-            return _json_out({"ok": False, "error": "alias is required"}, 1)
-        custom = load_custom_hosts()
-        entry = {
-            "alias": alias,
-            "hostname": str(obj.get("hostname", alias) or alias).strip(),
-            "user": str(obj.get("user", "") or "").strip(),
-            "port": int(obj.get("port", 22) or 22),
-            "identity_file": str(obj.get("identity_file", "") or "").strip(),
-            "proxy_jump": str(obj.get("proxy_jump", "") or "").strip(),
-            "source": str(obj.get("source", "custom") or "custom"),
-            "hourly_cost": float(obj.get("hourly_cost", 0.0) or 0.0),
-            "currency": str(obj.get("currency", "CNY") or "CNY"),
-            "default_cwd": str(obj.get("default_cwd", "") or "").strip(),
-            "default_conda": str(obj.get("default_conda", "") or "").strip(),
-        }
-        custom[alias] = entry
-        save_custom_hosts(custom)
-        return _json_out({"ok": True, "host": entry})
 
-    if ns.cmd == "delete_host":
-        custom = load_custom_hosts()
-        removed = custom.pop(ns.alias, None) is not None
-        save_custom_hosts(custom)
-        return _json_out({"ok": True, "removed": removed, "alias": ns.alias})
+def _cmd_hosts(_ns: argparse.Namespace) -> int:
+    hosts = list_hosts()
+    for h in hosts:
+        h["connected"] = is_control_connected(h["alias"], h)
+    return _json_out({"ok": True, "hosts": hosts})
 
-    if ns.cmd == "connect":
-        res = connect_host(ns.host, timeout=ns.timeout)
-        return _json_out(res, 0 if res.get("ok") else 1)
 
-    if ns.cmd == "disconnect":
-        res = disconnect_host(ns.host)
-        return _json_out(res, 0 if res.get("ok") else 1)
+def _cmd_save_host(ns: argparse.Namespace) -> int:
+    try:
+        obj = json.loads(ns.json)
+    except Exception as exc:
+        return _json_out({"ok": False, "error": f"Invalid JSON: {exc}"}, 1)
+    alias = str(obj.get("alias", "") or "").strip()
+    if not alias:
+        return _json_out({"ok": False, "error": "alias is required"}, 1)
+    custom = load_custom_hosts()
+    entry = {
+        "alias": alias,
+        "hostname": str(obj.get("hostname", alias) or alias).strip(),
+        "user": str(obj.get("user", "") or "").strip(),
+        "port": int(obj.get("port", 22) or 22),
+        "identity_file": str(obj.get("identity_file", "") or "").strip(),
+        "proxy_jump": str(obj.get("proxy_jump", "") or "").strip(),
+        "source": str(obj.get("source", "custom") or "custom"),
+        "hourly_cost": float(obj.get("hourly_cost", 0.0) or 0.0),
+        "currency": str(obj.get("currency", "CNY") or "CNY"),
+        "default_cwd": str(obj.get("default_cwd", "") or "").strip(),
+        "default_conda": str(obj.get("default_conda", "") or "").strip(),
+    }
+    custom[alias] = entry
+    save_custom_hosts(custom)
+    return _json_out({"ok": True, "host": entry})
 
-    if ns.cmd == "status":
-        res = query_status(ns.host, timeout=ns.timeout)
-        return _json_out(res, 0 if res.get("ok") else 1)
 
-    if ns.cmd == "exec":
-        res = exec_remote(
-            ns.host,
-            ns.remote_cmd,
-            cwd=ns.cwd,
-            conda_env=ns.conda_env,
-            cuda_devices=ns.cuda_devices,
-            tmux_session=ns.tmux,
-            timeout=ns.timeout,
-        )
-        return _json_out(res, 0 if res.get("ok") else 1)
+def _cmd_delete_host(ns: argparse.Namespace) -> int:
+    custom = load_custom_hosts()
+    removed = custom.pop(ns.alias, None) is not None
+    save_custom_hosts(custom)
+    return _json_out({"ok": True, "removed": removed, "alias": ns.alias})
 
-    if ns.cmd == "shell_argv":
-        argv_out = build_interactive_ssh_argv(
-            ns.host,
-            cwd=ns.cwd,
-            conda_env=ns.conda_env,
-            cuda_devices=ns.cuda_devices,
-            remote_cmd=ns.remote_cmd,
-        )
-        return _json_out({"ok": True, "host": ns.host, "argv": argv_out})
 
-    if ns.cmd == "tmux_tail":
-        res = tmux_tail(ns.host, ns.session, lines=ns.lines)
-        return _json_out(res, 0 if res.get("ok") else 1)
+def _cmd_connect(ns: argparse.Namespace) -> int:
+    return _result_out(connect_host(ns.host, timeout=ns.timeout))
 
-    if ns.cmd == "forward_start":
-        res = start_forward(ns.host, ns.mode, ns.local_port, ns.remote_port)
-        return _json_out(res, 0 if res.get("ok") else 1)
 
-    if ns.cmd == "forward_list":
-        fwds = _load_forwards()
-        if ns.host:
-            fwds = [f for f in fwds if f.get("host") == ns.host]
-        return _json_out({"ok": True, "forwards": fwds})
+def _cmd_disconnect(ns: argparse.Namespace) -> int:
+    return _result_out(disconnect_host(ns.host))
 
-    if ns.cmd == "forward_stop":
-        res = stop_forward(ns.id)
-        return _json_out(res, 0 if res.get("ok") else 1)
 
-    if ns.cmd == "upload":
-        res = transfer_file(ns.host, ns.local, ns.remote, direction="upload")
-        return _json_out(res, 0 if res.get("ok") else 1)
+def _cmd_status(ns: argparse.Namespace) -> int:
+    return _result_out(query_status(ns.host, timeout=ns.timeout))
 
-    if ns.cmd == "download":
-        res = transfer_file(ns.host, ns.local, ns.remote, direction="download")
-        return _json_out(res, 0 if res.get("ok") else 1)
 
-    return _json_out({"ok": False, "error": f"Unknown command: {ns.cmd}"}, 1)
+def _cmd_exec(ns: argparse.Namespace) -> int:
+    res = exec_remote(
+        ns.host,
+        ns.remote_cmd,
+        cwd=ns.cwd,
+        conda_env=ns.conda_env,
+        cuda_devices=ns.cuda_devices,
+        tmux_session=ns.tmux,
+        timeout=ns.timeout,
+    )
+    return _result_out(res)
+
+
+def _cmd_shell_argv(ns: argparse.Namespace) -> int:
+    argv_out = build_interactive_ssh_argv(
+        ns.host,
+        cwd=ns.cwd,
+        conda_env=ns.conda_env,
+        cuda_devices=ns.cuda_devices,
+        remote_cmd=ns.remote_cmd,
+    )
+    return _json_out({"ok": True, "host": ns.host, "argv": argv_out})
+
+
+def _cmd_tmux_tail(ns: argparse.Namespace) -> int:
+    return _result_out(tmux_tail(ns.host, ns.session, lines=ns.lines))
+
+
+def _cmd_forward_start(ns: argparse.Namespace) -> int:
+    return _result_out(start_forward(ns.host, ns.mode, ns.local_port, ns.remote_port))
+
+
+def _cmd_forward_list(ns: argparse.Namespace) -> int:
+    fwds = _load_forwards()
+    if ns.host:
+        fwds = [f for f in fwds if f.get("host") == ns.host]
+    return _json_out({"ok": True, "forwards": fwds})
+
+
+def _cmd_forward_stop(ns: argparse.Namespace) -> int:
+    return _result_out(stop_forward(ns.id))
+
+
+def _cmd_upload(ns: argparse.Namespace) -> int:
+    return _result_out(transfer_file(ns.host, ns.local, ns.remote, direction="upload"))
+
+
+def _cmd_download(ns: argparse.Namespace) -> int:
+    return _result_out(transfer_file(ns.host, ns.local, ns.remote, direction="download"))
+
+
+_COMMAND_HANDLERS = {
+    "hosts": _cmd_hosts,
+    "save_host": _cmd_save_host,
+    "delete_host": _cmd_delete_host,
+    "connect": _cmd_connect,
+    "disconnect": _cmd_disconnect,
+    "status": _cmd_status,
+    "exec": _cmd_exec,
+    "shell_argv": _cmd_shell_argv,
+    "tmux_tail": _cmd_tmux_tail,
+    "forward_start": _cmd_forward_start,
+    "forward_list": _cmd_forward_list,
+    "forward_stop": _cmd_forward_stop,
+    "upload": _cmd_upload,
+    "download": _cmd_download,
+}
+
+
+def main(argv: list[str] | None = None) -> int:
+    ns = _build_arg_parser().parse_args(argv)
+    handler = _COMMAND_HANDLERS.get(ns.cmd)
+    if handler is None:
+        return _json_out({"ok": False, "error": f"Unknown command: {ns.cmd}"}, 1)
+    return handler(ns)
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+import typing
 import unittest
 from unittest import mock
 
@@ -41,7 +42,7 @@ def _load_app_helpers():
         "os": os,
         "socket": socket,
         "shutil": mock.MagicMock(),
-        "Optional": object,
+        "Optional": typing.Optional,
         "Tuple": tuple,
         "LOADED_RUNTIMES": {},
         "_get_system_ram_gb": lambda: (0.0, 0.0),
