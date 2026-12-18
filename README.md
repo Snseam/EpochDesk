@@ -14,7 +14,6 @@
 </p>
 
 <p>
-  <a href="https://github.com/Snseam/EpochDesk/actions/workflows/ci.yml"><img src="https://github.com/Snseam/EpochDesk/actions/workflows/ci.yml/badge.svg" alt="CI Status" /></a>
   <a href="https://github.com/Snseam/EpochDesk/releases/tag/v0.1.0"><img src="https://img.shields.io/badge/release-v0.1.0-10b981" alt="Release v0.1.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-2563eb" alt="Apache-2.0 License" /></a>
   <img src="https://img.shields.io/badge/macOS-13%2B%20SwiftUI%20%2B%20Metal-111827" alt="macOS 13+ SwiftUI + Metal" />
