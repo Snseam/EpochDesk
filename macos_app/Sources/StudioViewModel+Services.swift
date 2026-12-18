@@ -618,25 +618,16 @@ extension StudioViewModel {
         }
     }
 
-    // MARK: - 本地历史媒体库（支持 MP4 视频与 PNG/JPG 图片，兼容旧目录）
+    // MARK: - 本地历史媒体库（支持 MP4 视频与 PNG/JPG 图片）
     func refreshLocalMedia() {
-        var allURLs: [URL] = []
-        for dir in [localSaveDir] + legacySaveDirs {
-            if let urls = try? FileManager.default.contentsOfDirectory(
-                at: dir,
-                includingPropertiesForKeys: [.creationDateKey],
-                options: [.skipsHiddenFiles]
-            ) {
-                allURLs.append(contentsOf: urls)
-            }
-        }
+        let allURLs = (try? FileManager.default.contentsOfDirectory(
+            at: localSaveDir,
+            includingPropertiesForKeys: [.creationDateKey],
+            options: [.skipsHiddenFiles]
+        )) ?? []
 
         let validExts: Set<String> = ["mp4", "png", "jpg", "jpeg", "webp"]
-        var seenNames = Set<String>()
-        let filtered = allURLs.filter { url in
-            guard validExts.contains(url.pathExtension.lowercased()) else { return false }
-            return seenNames.insert(url.lastPathComponent).inserted
-        }
+        let filtered = allURLs.filter { validExts.contains($0.pathExtension.lowercased()) }
         let items: [LocalMediaItem] = filtered.compactMap { url in
             let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
             let date = (attrs?[.creationDate] as? Date) ?? Date.distantPast

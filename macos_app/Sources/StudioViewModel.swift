@@ -872,15 +872,6 @@ class StudioViewModel: ObservableObject {
         return dir
     }()
 
-    let legacySaveDirs: [URL] = {
-        let moviesDir = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first!
-        return [
-            moviesDir.appendingPathComponent("Aevix", isDirectory: true),
-            moviesDir.appendingPathComponent("Colab_AI_Studio", isDirectory: true),
-            moviesDir.appendingPathComponent("MiniMax_H3_Videos", isDirectory: true)
-        ]
-    }()
-
     var allAvailableModels: [OpenModelSpec] {
         externalModelsCatalog + customModels
     }

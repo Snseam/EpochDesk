@@ -1295,7 +1295,7 @@ def setup_colab_ramdisk() -> Optional[str]:
 
 RAM_ROOT_DIR = setup_colab_ramdisk()
 
-# 如果挂载了 Google Drive，优先将模型持久化保存在云盘 EpochDesk_Models（并自动兼容读取历史 Aevix_Models / MiniMax_H3_Models 目录）
+# 如果挂载了 Google Drive，优先将模型持久化保存在云盘 EpochDesk_Models
 def _is_drive_mounted_live() -> bool:
     if not os.path.isdir("/content/drive/MyDrive"):
         return False
@@ -1375,11 +1375,6 @@ MODEL_BASE_ROOT = (
     if DRIVE_MOUNTED
     else os.path.join(os.getcwd(), "models")
 )
-LEGACY_DRIVE_MODEL_ROOT = "/content/drive/MyDrive/MiniMax_H3_Models"
-LEGACY_DRIVE_MODEL_ROOTS = [
-    "/content/drive/MyDrive/Aevix_Models",
-    "/content/drive/MyDrive/MiniMax_H3_Models",
-]
 os.environ["DIFFSYNTH_MODEL_BASE_PATH"] = MODEL_BASE_ROOT
 
 MINIMAX_H3_BF16_FILES = (
@@ -2533,11 +2528,6 @@ DEFAULT_OUTPUT_DIR = (
     if DRIVE_MOUNTED
     else os.path.join(os.getcwd(), "outputs")
 )
-LEGACY_DRIVE_OUTPUT_DIR = "/content/drive/MyDrive/MiniMax_H3_Outputs"
-LEGACY_DRIVE_OUTPUT_DIRS = [
-    "/content/drive/MyDrive/Aevix_Outputs",
-    "/content/drive/MyDrive/MiniMax_H3_Outputs",
-]
 os.makedirs(DEFAULT_OUTPUT_DIR, exist_ok=True)
 os.makedirs(os.path.join(os.getcwd(), "models"), exist_ok=True)
 
@@ -3222,11 +3212,7 @@ def _get_model_dirs(model_id: str) -> Tuple[Optional[str], str, str]:
             # 仅当 /dev/shm 配额与容器真实可用物理内存均足以容纳模型时才把新模型放入内存盘
             if shm_free_gb >= spec["approx_size_gb"] + 3.0:
                 ram_dir = f"/dev/shm/EpochDesk_Models/{model_id}"
-            elif spec["approx_size_gb"] <= 60.0 and (
-                os.path.exists(f"/dev/shm/EpochDesk_Models/{model_id}")
-                or os.path.exists(f"/dev/shm/Aevix_Models/{model_id}")
-                or os.path.exists(f"/dev/shm/OpenModels/{model_id}")
-            ):
+            elif spec["approx_size_gb"] <= 60.0 and os.path.exists(f"/dev/shm/EpochDesk_Models/{model_id}"):
                 ram_dir = f"/dev/shm/EpochDesk_Models/{model_id}"
         except Exception:
             pass
@@ -3236,23 +3222,16 @@ def _get_model_dirs(model_id: str) -> Tuple[Optional[str], str, str]:
 
 
 def _find_existing_model_file(model_id: str, fname: str, _allow_peer_share: bool = True) -> Optional[str]:
-    """按速度优先级查找已存在的模型权重文件：1. /dev/shm 内存盘 -> 2. 本地 NVMe -> 3. Google Drive (含历史目录与跨模型共享编码器兼容)"""
+    """按速度优先级查找已存在的模型权重文件：1. /dev/shm 内存盘 -> 2. 本地 NVMe -> 3. Google Drive (含跨模型共享编码器兼容)"""
     ram_dir, nvme_dir, drive_dir = _get_model_dirs(model_id)
     spec = MODEL_CATALOG.get(model_id, MODEL_CATALOG["minimax_h3"])
-    repo_sub = spec["repo_id"]
     pipeline_arch = spec.get("pipeline_arch") or model_id
     candidates = []
     if ram_dir:
         candidates.append(os.path.join(ram_dir, fname))
     candidates.append(os.path.join(f"/dev/shm/EpochDesk_Models/{model_id}", fname))
-    candidates.append(os.path.join(f"/dev/shm/Aevix_Models/{model_id}", fname))
-    candidates.append(os.path.join(f"/dev/shm/OpenModels/{model_id}", fname))
     candidates.append(os.path.join(nvme_dir, fname))
     candidates.append(os.path.join(drive_dir, fname))
-    if DRIVE_MOUNTED:
-        for leg_root in LEGACY_DRIVE_MODEL_ROOTS:
-            if os.path.isdir(leg_root):
-                candidates.append(os.path.join(leg_root, repo_sub, fname))
     for p in candidates:
         if os.path.exists(p) and os.path.getsize(p) > 64 * 1024:
             return p
@@ -10280,12 +10259,6 @@ def attach_macos_api_routes(app: FastAPI):
             local_fallback = os.path.join(os.getcwd(), "outputs", safe_name)
             if os.path.exists(local_fallback):
                 file_path = local_fallback
-        if not os.path.exists(file_path) and DRIVE_MOUNTED:
-            for leg_out in LEGACY_DRIVE_OUTPUT_DIRS:
-                alt_path = os.path.join(leg_out, safe_name)
-                if os.path.exists(alt_path):
-                    file_path = alt_path
-                    break
         if not os.path.exists(file_path):
             raise HTTPException(status_code=404, detail="Media file not found")
         ext = os.path.splitext(safe_name)[1].lower()

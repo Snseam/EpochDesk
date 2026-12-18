@@ -962,8 +962,6 @@ def _acquire_target_session(
 
     preferred_local = (
         local_sessions.get(session_name)
-        or local_sessions.get("aevix")
-        or local_sessions.get("minimax")
         or (list(local_sessions.values())[0] if local_sessions else None)
     )
     if preferred_local and getattr(preferred_local, "name", None):
