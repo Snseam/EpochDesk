@@ -188,7 +188,7 @@ class ColabBridgeKeepaliveTest(unittest.TestCase):
             "m.patch('colab_bridge._has_valid_token', return_value=True).start();"
             "m.patch('colab_bridge._sync_and_adopt_sessions', return_value=({}, [])).start();"
             "info = type('I', (), {'paid_compute_units_balance': 100.0, 'consumption_rate_hourly': 0.0, 'assignments_count': 0})();"
-            "m.patch.object(colab_bridge.state, '_client', type('C', (), {'get_consumption_user_info': lambda self: info})());"
+            "m.patch.object(colab_bridge.state, '_client', type('C', (), {'get_consumption_user_info': lambda self: info})()).start();"
             "colab_bridge.cmd_keepalive_daemon()"
         )
         proc = subprocess.Popen(
