@@ -34,6 +34,40 @@ struct EpochDeskApp: App {
                 SettingsMenuButton()
             }
             CommandGroup(after: .sidebar) {
+                Button(L("展开 / 收起左侧边栏", "Toggle Left Drawer")) {
+                    sharedVM.toggleLeftDrawer()
+                }
+                .keyboardShortcut("b", modifiers: [.command])
+
+                Button(L("切换工作区模式（科研 / 创作）", "Switch Workspace Mode (Research / Creative)")) {
+                    sharedVM.toggleWorkspaceMode()
+                }
+                .keyboardShortcut("m", modifiers: [.command, .shift])
+
+                Divider()
+
+                Button("Colab") {
+                    sharedVM.selectRailTab(.colab)
+                }
+                .keyboardShortcut("1", modifiers: [.command])
+
+                Button(L("SSH 机器", "SSH Host")) {
+                    sharedVM.selectRailTab(.ssh)
+                }
+                .keyboardShortcut("2", modifiers: [.command])
+
+                Button(L("模型中心", "Model Hub")) {
+                    sharedVM.selectRailTab(.modelHub)
+                }
+                .keyboardShortcut("3", modifiers: [.command])
+
+                Button(L("隧道与服务", "Tunnels & Services")) {
+                    sharedVM.selectRailTab(.services)
+                }
+                .keyboardShortcut("4", modifiers: [.command])
+
+                Divider()
+
                 Button(L("切换语言 (中文 / English)", "Switch Language (中文 / English)")) {
                     LanguageManager.shared.toggle()
                 }

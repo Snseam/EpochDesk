@@ -33,6 +33,10 @@ struct MainStudioView: View {
             || vm.comfyDownloadingWeight
             || vm.comfySyncingDrive
             || vm.comfyQueueRunning > 0
+            || vm.sshModelDownloading
+            || vm.colabBareDownloading
+            || vm.sshServeLaunching
+            || vm.sshExecRunning
     }
 
     var body: some View {
@@ -40,43 +44,53 @@ struct MainStudioView: View {
 
         GeometryReader { geo in
             HStack(spacing: 0) {
-                // 1. 左侧独立底色控制面板（从窗口最顶部 y=0 贯通到底部）
+                // 左侧 + 中间区：顶部统一 40pt 标题栏（红绿灯 + 品牌 + 抽屉开关 + 算力状态 + 可选环境徽章）
                 VStack(spacing: 0) {
-                    sidebarTopHeader(palette: palette)
+                    unifiedTopHeader(palette: palette)
                     Rectangle()
                         .fill(palette.splitDivider)
                         .frame(height: 1)
-                    sidebarPanel(palette: palette)
-                }
-                .frame(width: 356)
-                .background(palette.sidebarBackground)
 
-                // 左-中贯通全高 1pt 锐利分界线
-                Rectangle()
-                    .fill(palette.splitDivider)
-                    .frame(width: 1)
+                    HStack(spacing: 0) {
+                        // 1. 最左侧 48pt 竖直 Activity Rail（Colab / SSH / 模型中心 / 隧道服务 + 底部隐私/指南/设置）
+                        ActivityRailView(vm: vm, palette: palette, openSettings: openSettings)
 
-                // 2. 中间主工作区画布（支持 🔬 科研驾驶舱 / 🎨 创作模式 一键切换）
-                VStack(spacing: 0) {
-                    workspaceTopHeader(palette: palette)
-                    Rectangle()
-                        .fill(palette.splitDivider)
-                        .frame(height: 1)
-                    if vm.centerWorkspaceMode == .research {
-                        ResearchWebWorkspaceView(vm: vm, palette: palette)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else {
-                        workspacePanel(palette: palette)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .accessibilityElement(children: .contain)
-                            .accessibilityIdentifier("creative.workspace")
-                            .accessibilityLabel(L("创作模式工作区", "Creative workspace"))
+                        Rectangle()
+                            .fill(palette.splitDivider)
+                            .frame(width: 1)
+
+                        // 2. 可折叠左侧上下文抽屉 (316pt，⌘B 或再次点击当前 Rail 图标即可收起)
+                        if vm.isLeftDrawerVisible {
+                            leftContextDrawer(palette: palette)
+                                .frame(width: 316)
+                                .background(palette.sidebarBackground)
+                                .transition(.move(edge: .leading).combined(with: .opacity))
+
+                            Rectangle()
+                                .fill(palette.splitDivider)
+                                .frame(width: 1)
+                        }
+
+                        // 3. 中间主工作区画布（模式切换已迁入「设置 → 通用」，快捷键 ⌘⇧M）
+                        Group {
+                            if vm.centerWorkspaceMode == .research {
+                                ResearchWebWorkspaceView(vm: vm, palette: palette)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            } else {
+                                workspacePanel(palette: palette)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .accessibilityElement(children: .contain)
+                                    .accessibilityIdentifier("creative.workspace")
+                                    .accessibilityLabel(L("创作模式工作区", "Creative workspace"))
+                            }
+                        }
+                        .frame(minWidth: 540, maxWidth: .infinity, maxHeight: .infinity)
+                        .background(palette.workspaceCanvas)
                     }
                 }
-                .frame(minWidth: 540, maxWidth: .infinity, maxHeight: .infinity)
-                .background(palette.workspaceCanvas)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                // 3. 右侧独立全高面板：运行日志 / 内嵌终端（从窗口最顶部 y=0 贯通到底部，左缘可拖动改宽度）
+                // 4. 右侧独立全高面板：结构化运行日志 / 内嵌终端（左缘可拖动改宽度）
                 if terminals.isPanelVisible {
                     rightPanelColumn(palette: palette, containerWidth: geo.size.width)
                 }
@@ -117,140 +131,97 @@ struct MainStudioView: View {
         }
     }
 
-    // MARK: - 一体化无缝顶栏（左中右独立底色 + 1pt 贯通分界线 + 原生拖拽）
+    // MARK: - 一体化统一 40pt 顶栏（红绿灯完美避让 + 抽屉折叠 + 算力胶囊 + 可选环境版本徽章）
 
-    func sidebarTopHeader(palette: StudioPalette) -> some View {
-        HStack(spacing: 6) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(
-                        LinearGradient(
-                            colors: [Color(red: 0.11, green: 0.15, blue: 0.25), Color(red: 0.17, green: 0.24, blue: 0.39)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                Canvas { context, size in
-                    // Minimal exponential convergence curve + epoch markers
-                    var curve = Path()
-                    curve.move(to: CGPoint(x: 3.5, y: 5.5))
-                    curve.addCurve(
-                        to: CGPoint(x: 16.5, y: 14.8),
-                        control1: CGPoint(x: 7.2, y: 12.2),
-                        control2: CGPoint(x: 11.5, y: 14.3)
-                    )
-                    context.stroke(
-                        curve,
-                        with: .color(Color(red: 0.22, green: 0.85, blue: 0.66)),
-                        style: StrokeStyle(lineWidth: 1.8, lineCap: .round)
-                    )
-                    for pt in [CGPoint(x: 3.5, y: 5.5), CGPoint(x: 9.2, y: 12.6), CGPoint(x: 16.5, y: 14.8)] {
-                        context.fill(
-                            Path(ellipseIn: CGRect(x: pt.x - 1.4, y: pt.y - 1.4, width: 2.8, height: 2.8)),
-                            with: .color(.white)
-                        )
-                    }
-                }
-            }
-            .frame(width: 20, height: 20)
-
-            Text("EpochDesk")
-                .font(.system(size: 13.5, weight: .bold, design: .rounded))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .fixedSize()
-
-            Spacer(minLength: 4)
-
-            HStack(spacing: 5) {
-                Button {
-                    openSettings(vm.settingsTab)
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "gearshape")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text(L("设置", "Settings"))
-                            .font(.system(size: 10.5, weight: .semibold))
-                    }
-                    .foregroundStyle(.primary.opacity(0.85))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3.5)
-                    .background(
-                        Capsule()
-                            .fill(Color.primary.opacity(0.06))
-                    )
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(palette.cardBorder, lineWidth: 0.8)
-                    )
-                }
-                .buttonStyle(.plain)
-                .fixedSize()
-                .help(L("打开设置（⌘,）：语言、账号、费用保护、端口转发、MCP 配置等", "Open Settings (⌘,): language, accounts, cost guard, port forwarding, MCP config"))
-                .accessibilityIdentifier("app.settingsButton")
-                .accessibilityLabel(L("打开设置", "Open Settings"))
-
-                Button {
-                    vm.openOnboardingGuide(step: 0)
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "book.pages")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text(L("使用指南", "Guide"))
-                            .font(.system(size: 10.5, weight: .semibold))
-                    }
-                    .foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 7.5)
-                    .padding(.vertical, 3.5)
-                    .background(
-                        Capsule()
-                            .fill(Color.accentColor.opacity(0.12))
-                    )
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(Color.accentColor.opacity(0.32), lineWidth: 0.8)
-                    )
-                }
-                .buttonStyle(.plain)
-                .fixedSize()
-                .help(L("查看 EpochDesk 新手入门引导与分步使用教程", "Open EpochDesk quick start guide & walkthrough"))
-                .accessibilityIdentifier("app.guideButton")
-                .accessibilityLabel(L("使用指南", "User Guide"))
-            }
-        }
-        .padding(.leading, 76)
-        .padding(.trailing, 12)
-        .frame(height: 40)
-        .background(WindowDragHandle())
-    }
-
-    func workspaceTopHeader(palette: StudioPalette) -> some View {
+    func unifiedTopHeader(palette: StudioPalette) -> some View {
         HStack(spacing: 10) {
-            Picker("", selection: $vm.centerWorkspaceMode) {
-                Text(L("科研驾驶舱", "Research")).tag(CenterWorkspaceMode.research)
-                Text(L("创作模式", "Creative")).tag(CenterWorkspaceMode.creative)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .controlSize(.small)
-            .frame(width: 210)
-            .accessibilityIdentifier("workspace.modePicker")
-            .accessibilityLabel(L("工作区模式（科研驾驶舱 / 创作模式）", "Workspace mode (Research / Creative)"))
+            // 品牌标识
+            HStack(spacing: 6) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 5)
+                        .fill(
+                            LinearGradient(
+                                colors: [Color(red: 0.11, green: 0.15, blue: 0.25), Color(red: 0.17, green: 0.24, blue: 0.39)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                    Canvas { context, _ in
+                        var curve = Path()
+                        curve.move(to: CGPoint(x: 3.5, y: 5.5))
+                        curve.addCurve(
+                            to: CGPoint(x: 16.5, y: 14.8),
+                            control1: CGPoint(x: 7.2, y: 12.2),
+                            control2: CGPoint(x: 11.5, y: 14.3)
+                        )
+                        context.stroke(
+                            curve,
+                            with: .color(Color(red: 0.22, green: 0.85, blue: 0.66)),
+                            style: StrokeStyle(lineWidth: 1.8, lineCap: .round)
+                        )
+                        for pt in [CGPoint(x: 3.5, y: 5.5), CGPoint(x: 9.2, y: 12.6), CGPoint(x: 16.5, y: 14.8)] {
+                            context.fill(
+                                Path(ellipseIn: CGRect(x: pt.x - 1.4, y: pt.y - 1.4, width: 2.8, height: 2.8)),
+                                with: .color(.white)
+                            )
+                        }
+                    }
+                }
+                .frame(width: 20, height: 20)
 
+                Text("EpochDesk")
+                    .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+
+            // 左侧抽屉展开/收起按钮 (⌘B)
+            Button {
+                vm.toggleLeftDrawer()
+            } label: {
+                Image(systemName: "sidebar.left")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(vm.isLeftDrawerVisible ? Color.accentColor : Color.secondary)
+            }
+            .buttonStyle(.borderless)
+            .help(vm.isLeftDrawerVisible
+                  ? L("收起左侧控制面板 (⌘B)", "Hide left drawer (⌘B)")
+                  : L("展开左侧控制面板 (⌘B)", "Show left drawer (⌘B)"))
+            .accessibilityIdentifier("workspace.leftDrawerToggle")
+
+            Rectangle()
+                .fill(palette.splitDivider)
+                .frame(width: 1, height: 15)
+
+            // 当前活跃算力状态胶囊（点击直接展开对应算力抽屉）
             let anyConnected = (vm.computeBackend == .ssh) ? vm.sshConnected : vm.isConnected
             let statusText = workspaceStatusText()
-            HStack(spacing: 6) {
-                StatusDot(color: anyConnected ? .green : .secondary.opacity(0.45))
-                Text(statusText)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    vm.selectRailTab(vm.computeBackend == .ssh ? .ssh : .colab, allowCollapse: false)
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    StatusDot(color: anyConnected ? .green : .secondary.opacity(0.45))
+                    Text(statusText)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(Color.primary.opacity(0.045)))
             }
+            .buttonStyle(.plain)
             .layoutPriority(1)
             .help(statusText)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("workspace.computeStatus")
+
+            // 可选环境速览徽章（CUDA / Torch / Python，由设置开关控制，点击弹出完整详情）
+            TopBarEnvBadgesView(vm: vm)
 
             Spacer(minLength: 8)
 
@@ -276,7 +247,8 @@ struct MainStudioView: View {
                   ? L("收起右侧面板", "Hide right panel")
                   : L("展开右侧面板", "Show right panel"))
         }
-        .padding(.horizontal, 18)
+        .padding(.leading, 76)
+        .padding(.trailing, 14)
         .frame(height: 40)
         .background(
             palette.workspaceCardFill
@@ -355,9 +327,9 @@ struct MainStudioView: View {
     }
 
     func rightPanelColumn(palette: StudioPalette, containerWidth: CGFloat) -> some View {
-        // Keep the center workspace at its 540pt minimum next to the 356pt sidebar and two dividers.
+        let leftTotalWidth: CGFloat = 49 + (vm.isLeftDrawerVisible ? 317 : 0)
         let range = TerminalCenter.panelWidthRange
-        let maxWidth = max(range.lowerBound, min(range.upperBound, containerWidth - 356 - 540 - 2))
+        let maxWidth = max(range.lowerBound, min(range.upperBound, containerWidth - leftTotalWidth - 540 - 2))
         return HStack(spacing: 0) {
             Rectangle()
                 .fill(palette.splitDivider)
@@ -372,7 +344,7 @@ struct MainStudioView: View {
                     TerminalPanelView(vm: vm, palette: palette)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    rightLogPanel(palette: palette)
+                    EnhancedRunLogPanel(vm: vm, palette: palette, isTaskStreaming: isTaskStreaming)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
@@ -420,7 +392,7 @@ struct MainStudioView: View {
                 .frame(width: 5.5, height: 5.5)
             Text(isTaskStreaming
                  ? L("实时传输", "Live")
-                 : L("\(vm.liveConsoleLines.count) 行", "\(vm.liveConsoleLines.count) lines"))
+                 : L("\(vm.combinedConsoleEntries.count) 条", "\(vm.combinedConsoleEntries.count)"))
                 .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                 .foregroundStyle(isTaskStreaming ? Color.green : .secondary)
         }
@@ -432,7 +404,7 @@ struct MainStudioView: View {
 
         Button {
             copyToPasteboard(
-                vm.liveConsoleLines.map(localizeConsoleLine).joined(separator: "\n"),
+                vm.exportAllLogsPlainText,
                 tip: L("已复制全部运行日志到剪贴板", "Copied all run logs to clipboard")
             )
         } label: {
@@ -443,7 +415,7 @@ struct MainStudioView: View {
         .help(L("复制全部日志", "Copy all logs"))
 
         Button {
-            vm.liveConsoleLines = [L(StudioViewModel.clearedConsoleLineZh, StudioViewModel.clearedConsoleLineEn)]
+            vm.clearAllConsoleLogs()
         } label: {
             Image(systemName: "trash")
                 .font(.system(size: 11.5, weight: .medium))
@@ -452,53 +424,61 @@ struct MainStudioView: View {
         .help(L("清空当前日志", "Clear console logs"))
     }
 
-    // MARK: - 左侧控制栏（独立冷灰蓝底色 + 悬浮白卡片）
+    // MARK: - 左侧上下文抽屉（按 Activity Rail 选中项动态切换）
 
-    func sidebarPanel(palette: StudioPalette) -> some View {
+    func leftContextDrawer(palette: StudioPalette) -> some View {
         VStack(spacing: 0) {
-            // 左侧顶部分段切换：☁️ Colab | 🖥️ SSH 机器（双后端独立保活、互不踢下线）
+            // 抽屉紧凑标题条
             HStack(spacing: 6) {
-                Picker("", selection: $vm.computeBackend) {
-                    Text("Colab").tag(ComputeBackendMode.colab)
-                    Text(L("SSH 机器", "SSH Host")).tag(ComputeBackendMode.ssh)
+                Image(systemName: vm.activeRailTab.activeIcon)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                Text(vm.activeRailTab.title)
+                    .font(.system(size: 12, weight: .bold))
+                Spacer()
+                if vm.activeRailTab == .colab || vm.activeRailTab == .ssh {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            vm.selectRailTab(.modelHub)
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "shippingbox")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text(L("模型中心", "Models"))
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2.5)
+                        .background(Capsule().fill(Color.accentColor.opacity(0.11)))
+                    }
+                    .buttonStyle(.plain)
+                    .help(L("打开 HuggingFace / 魔搭社区一键拉取与部署面板 (⌘3)", "Open HF & ModelScope Model Hub (⌘3)"))
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .controlSize(.small)
-                .accessibilityIdentifier("sidebar.computeBackendPicker")
-                .accessibilityLabel(L("算力后端（Colab / SSH 机器）", "Compute backend (Colab / SSH host)"))
             }
-            .padding(.horizontal, 14)
-            .padding(.top, 10)
-            .padding(.bottom, 6)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+
+            Rectangle()
+                .fill(palette.splitDivider.opacity(0.65))
+                .frame(height: 1)
 
             ScrollView {
                 VStack(spacing: 12) {
-                    if vm.computeBackend == .ssh {
+                    switch vm.activeRailTab {
+                    case .colab:
+                        colabDrawerCards(palette: palette)
+                    case .ssh:
                         SSHComputePanelView(vm: vm, palette: palette)
-                    } else {
-                        SidebarCard(
-                            title: L("Colab 算力实例", "Colab Compute Instance"),
-                            icon: "cpu",
-                            badge: vm.isConnected ? L("在线", "Online") : L("离线", "Offline")
-                        ) {
-                            colabConnectionRows
-                        }
-
-                        SidebarCard(
-                            title: L("算力额度与自动休眠", "Compute Quota & Auto-Sleep"),
-                            icon: "gauge.with.dots.needle.33percent"
-                        ) {
-                            usageRows
-                        }
-
-                        if vm.centerWorkspaceMode == .creative {
-                            creativeSidebarCards(palette: palette)
-                        }
+                    case .modelHub:
+                        ModelHubDrawerView(vm: vm, palette: palette, openSettings: openSettings)
+                    case .services:
+                        ServicesDrawerView(vm: vm, palette: palette, openSettings: openSettings)
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.top, 6)
+                .padding(.horizontal, 12)
+                .padding(.top, 10)
                 .padding(.bottom, 14)
             }
             .compatScrollIndicatorMargins(.vertical, 6)
@@ -506,26 +486,37 @@ struct MainStudioView: View {
     }
 
     @ViewBuilder
-    func creativeSidebarCards(palette: StudioPalette) -> some View {
+    func colabDrawerCards(palette: StudioPalette) -> some View {
         SidebarCard(
-            title: L("开源模型中心", "Open Model Center"),
-            icon: "square.stack.3d.up",
-            badge: vm.loadedModelIds.isEmpty
-                ? "HF \(vm.allAvailableModels.count)"
-                : L("共驻 \(vm.loadedModelIds.count) 模型", "\(vm.loadedModelIds.count) in VRAM")
+            title: L("Colab 算力实例", "Colab Compute Instance"),
+            icon: "cpu",
+            badge: vm.isConnected ? L("在线", "Online") : L("离线", "Offline")
         ) {
-            openModelHubRows(palette: palette)
+            colabConnectionRows
         }
 
         SidebarCard(
-            title: vm.activeModelSpec.modality == .comfyUI
-                ? L("ComfyUI 云盘持久化与控制", "ComfyUI Persistence & Controls")
-                : (vm.activeModelSpec.modality == .llmVLM
-                   ? L("推理与对话参数", "Reasoning & Chat Params")
-                   : L("规格与采样参数", "Specs & Sampling Params")),
-            icon: vm.activeModelSpec.modality == .comfyUI ? "externaldrive.badge.icloud" : "slider.horizontal.3"
+            title: L("算力额度与自动休眠", "Compute Quota & Auto-Sleep"),
+            icon: "gauge.with.dots.needle.33percent"
         ) {
-            adaptiveParamRows
+            usageRows
+        }
+
+        // 可选：远端 CUDA / PyTorch / 库版本折叠卡（由设置开关控制）
+        SidebarEnvInspectorCard(vm: vm, backend: .colab)
+
+        // 创作模式下保留当前模型的参数调整卡（模型清单本身已常驻在 Rail「模型中心」）
+        if vm.centerWorkspaceMode == .creative {
+            SidebarCard(
+                title: vm.activeModelSpec.modality == .comfyUI
+                    ? L("ComfyUI 云盘持久化与控制", "ComfyUI Persistence & Controls")
+                    : (vm.activeModelSpec.modality == .llmVLM
+                       ? L("推理与对话参数", "Reasoning & Chat Params")
+                       : L("规格与采样参数", "Specs & Sampling Params")),
+                icon: vm.activeModelSpec.modality == .comfyUI ? "externaldrive.badge.icloud" : "slider.horizontal.3"
+            ) {
+                adaptiveParamRows
+            }
         }
     }
 
