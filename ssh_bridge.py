@@ -120,6 +120,7 @@ def _parse_ssh_config_file(path: Path, visited: set[Path] | None = None) -> list
                     "currency": "CNY",
                     "default_cwd": "",
                     "default_conda": "",
+                    "default_model_dir": "",
                 }
             )
         current_aliases = []
@@ -208,7 +209,7 @@ def list_hosts(ssh_config_path: str | None = None) -> list[dict[str, Any]]:
             # Overlay user metadata (hourly_cost, default_cwd, default_conda, etc.)
             entry = dict(merged[alias])
             for k, v in citem.items():
-                if v not in ("", None) or k in ("hourly_cost", "currency", "default_cwd", "default_conda"):
+                if v not in ("", None) or k in ("hourly_cost", "currency", "default_cwd", "default_conda", "default_model_dir"):
                     entry[k] = v
             if citem.get("source") == "custom":
                 entry["source"] = "custom"
@@ -226,6 +227,7 @@ def list_hosts(ssh_config_path: str | None = None) -> list[dict[str, Any]]:
                 "currency": str(citem.get("currency", "CNY") or "CNY"),
                 "default_cwd": str(citem.get("default_cwd", "") or ""),
                 "default_conda": str(citem.get("default_conda", "") or ""),
+                "default_model_dir": str(citem.get("default_model_dir", "") or ""),
             }
 
     return sorted(merged.values(), key=lambda h: (0 if h.get("source") == "custom" else 1, h["alias"].lower()))
@@ -637,7 +639,7 @@ def exec_remote(
         cuda_devices=cuda_devices,
         tmux_session=tmux_session,
     )
-    cmd = args + ["-o", "BatchMode=yes", target, "bash", "-lc", remote_script]
+    cmd = args + ["-o", "BatchMode=yes", target, "bash -lc " + shlex.quote(remote_script)]
     try:
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=max(5, int(timeout)))
         return {
@@ -876,7 +878,260 @@ def transfer_file(alias: str, local_path: str, remote_path: str, *, direction: s
     return {"ok": False, "method": "scp", "error": (res.stderr or res.stdout or "").strip() or f"exit {res.returncode}"}
 
 
-def main(argv: list[str] | None = None) -> int:
+# MARK: - Environment Probe & Model Hub (Download / List / Multi-Engine Serve)
+
+
+def _import_model_hub():
+    script_dir = str(Path(__file__).resolve().parent)
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+    import model_hub
+
+    return model_hub
+
+
+def probe_remote_env(
+    alias: str,
+    *,
+    conda_env: str = "",
+    extra_packages: list[str] | None = None,
+    timeout: int = 20,
+) -> dict[str, Any]:
+    """Fast (<300ms) on-demand probe of CUDA, driver, Python & ML library versions on SSH host."""
+    mh = _import_model_hub()
+    py_snippet = mh.build_remote_env_probe_python(
+        extra_packages=extra_packages, backend="ssh", host=alias
+    )
+    res = exec_remote(
+        alias,
+        f"python3 -c {shlex.quote(py_snippet)}",
+        conda_env=conda_env,
+        timeout=timeout,
+    )
+    if not res.get("ok"):
+        return {
+            "ok": False,
+            "backend": "ssh",
+            "host": alias,
+            "error": (res.get("stderr") or res.get("stdout") or "Remote env probe failed").strip(),
+        }
+    lines = [ln.strip() for ln in (res.get("stdout") or "").splitlines() if ln.strip()]
+    for ln in reversed(lines):
+        if ln.startswith("{") and ln.endswith("}"):
+            try:
+                parsed = json.loads(ln)
+                parsed["ok"] = True
+                parsed["backend"] = "ssh"
+                parsed["host"] = alias
+                return parsed
+            except json.JSONDecodeError:
+                continue
+    return {"ok": False, "backend": "ssh", "host": alias, "error": "Failed to parse env probe output"}
+
+
+def download_model_remote(
+    alias: str,
+    *,
+    source: str,
+    repo_id: str,
+    dest_dir: str = "",
+    include_pattern: str = "",
+    token: str = "",
+    hf_endpoint: str = "",
+    conda_env: str = "",
+    tmux_session: str = "",
+    background: bool = True,
+) -> dict[str, Any]:
+    mh = _import_model_hub()
+    spec = get_host_spec(alias)
+    effective_dir = (dest_dir or str(spec.get("default_model_dir") or "") or "~/EpochDesk_Models").strip()
+    clean_repo, detected_src = mh.normalize_repo_id(repo_id, source=source or "huggingface")
+    if "/" not in clean_repo:
+        return {"ok": False, "host": alias, "error": f"Invalid repository ID: {repo_id}"}
+
+    dl_script, target_path = mh.build_download_shell_script(
+        detected_src,
+        clean_repo,
+        effective_dir,
+        include_pattern=include_pattern,
+        token=token,
+        hf_endpoint=hf_endpoint,
+    )
+    sess = (tmux_session or "").strip()
+    if background and not sess:
+        slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", clean_repo.split("/")[-1])[:18].strip("_") or "model"
+        sess = f"ed_dl_{slug}"
+    if background:
+        exec_remote(alias, f"tmux kill-session -t {shlex.quote(sess)} 2>/dev/null || true", timeout=10)
+
+    res = exec_remote(
+        alias,
+        dl_script,
+        conda_env=conda_env,
+        tmux_session=sess if background else "",
+        timeout=30 if background else 1800,
+    )
+    if not res.get("ok"):
+        return {
+            "ok": False,
+            "host": alias,
+            "source": detected_src,
+            "repo_id": clean_repo,
+            "error": (res.get("stderr") or res.get("stdout") or "Download launch failed").strip(),
+        }
+    return {
+        "ok": True,
+        "host": alias,
+        "source": detected_src,
+        "repo_id": clean_repo,
+        "dest_path": target_path,
+        "tmux_session": sess if background else "",
+        "background": background,
+        "message": f"Started {detected_src} download for {clean_repo} -> {target_path}",
+    }
+
+
+def list_local_models_remote(alias: str, *, dest_dir: str = "", timeout: int = 20) -> dict[str, Any]:
+    spec = get_host_spec(alias)
+    base_dir = (dest_dir or str(spec.get("default_model_dir") or "") or "~/EpochDesk_Models").strip()
+    py_scan = f"""
+import json, os
+base = os.path.expanduser({json.dumps(base_dir)})
+items = []
+if os.path.isdir(base):
+    for name in sorted(os.listdir(base)):
+        full = os.path.join(base, name)
+        if not os.path.isdir(full) or name.startswith('.'):
+            continue
+        total_b = 0
+        fcount = 0
+        ggufs = []
+        has_st = False
+        for root, _, files in os.walk(full):
+            for fn in files:
+                fp = os.path.join(root, fn)
+                try:
+                    total_b += os.path.getsize(fp)
+                    fcount += 1
+                except OSError:
+                    pass
+                low = fn.lower()
+                if low.endswith('.gguf'):
+                    ggufs.append(os.path.relpath(fp, full))
+                elif low.endswith('.safetensors'):
+                    has_st = True
+        if fcount > 0:
+            items.append({{
+                "name": name.replace("__", "/"),
+                "path": full,
+                "size_gb": round(total_b / (1024 ** 3), 2),
+                "file_count": fcount,
+                "gguf_files": sorted(ggufs)[:16],
+                "has_safetensors": has_st,
+            }})
+print(json.dumps({{"ok": True, "base_dir": base, "models": items}}, ensure_ascii=False))
+""".strip()
+    res = exec_remote(alias, f"python3 -c {shlex.quote(py_scan)}", timeout=timeout)
+    if not res.get("ok"):
+        return {
+            "ok": False,
+            "host": alias,
+            "base_dir": base_dir,
+            "models": [],
+            "error": (res.get("stderr") or res.get("stdout") or "Failed to scan models").strip(),
+        }
+    lines = [ln.strip() for ln in (res.get("stdout") or "").splitlines() if ln.strip()]
+    for ln in reversed(lines):
+        if ln.startswith("{") and ln.endswith("}"):
+            try:
+                parsed = json.loads(ln)
+                parsed["host"] = alias
+                return parsed
+            except json.JSONDecodeError:
+                continue
+    return {"ok": True, "host": alias, "base_dir": base_dir, "models": []}
+
+
+def serve_model_remote(
+    alias: str,
+    *,
+    engine: str,
+    model_path: str,
+    remote_port: int,
+    local_port: int = 0,
+    conda_env: str = "",
+    cuda_devices: str = "",
+    tensor_parallel: int = 1,
+    gguf_file: str = "",
+    comfy_dir: str = "~/ComfyUI",
+    extra_args: str = "",
+    tmux_session: str = "",
+    auto_forward: bool = True,
+) -> dict[str, Any]:
+    mh = _import_model_hub()
+    try:
+        serve_cmd = mh.build_serve_shell_script(
+            engine=engine,
+            model_path=model_path,
+            port=remote_port,
+            host="127.0.0.1",
+            tensor_parallel=tensor_parallel,
+            gguf_file=gguf_file,
+            comfy_dir=comfy_dir,
+            extra_args=extra_args,
+        )
+    except ValueError as exc:
+        return {"ok": False, "host": alias, "error": str(exc)}
+
+    sess = (tmux_session or "").strip() or f"ed_srv_{engine.lower()}_{remote_port}"
+    exec_remote(alias, f"tmux kill-session -t {shlex.quote(sess)} 2>/dev/null || true", timeout=10)
+    res = exec_remote(
+        alias,
+        serve_cmd,
+        conda_env=conda_env,
+        cuda_devices=cuda_devices,
+        tmux_session=sess,
+        timeout=25,
+    )
+    if not res.get("ok"):
+        return {
+            "ok": False,
+            "host": alias,
+            "engine": engine,
+            "error": (res.get("stderr") or res.get("stdout") or "Failed to launch serving tmux session").strip(),
+        }
+
+    eff_local = local_port if local_port > 0 else (remote_port if remote_port >= 10000 else remote_port + 10000)
+    fwd_id = ""
+    local_url = f"http://127.0.0.1:{eff_local}"
+    if auto_forward:
+        fwd = start_forward(alias, "local", eff_local, remote_port)
+        if fwd.get("ok") and isinstance(fwd.get("forward"), dict):
+            fwd_id = str(fwd["forward"].get("id") or "")
+            local_url = str(fwd["forward"].get("url") or local_url)
+
+    return {
+        "ok": True,
+        "host": alias,
+        "engine": engine,
+        "tmux_session": sess,
+        "remote_port": remote_port,
+        "local_port": eff_local,
+        "local_url": local_url,
+        "forward_id": fwd_id,
+        "command": serve_cmd,
+        "message": f"Launched {engine} in tmux '{sess}' on :{remote_port} -> {local_url}",
+    }
+
+
+def stop_serve_remote(alias: str, *, tmux_session: str, forward_id: str = "") -> dict[str, Any]:
+    res = exec_remote(alias, f"tmux kill-session -t {shlex.quote(tmux_session)} 2>/dev/null || true", timeout=12)
+    if forward_id:
+        stop_forward(forward_id)
+    return {"ok": res.get("ok", True), "host": alias, "tmux_session": tmux_session, "forward_id": forward_id}
+
+
+def _build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="EpochDesk Agentless SSH Compute Bridge")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -898,6 +1153,12 @@ def main(argv: list[str] | None = None) -> int:
     p_stat = sub.add_parser("status")
     p_stat.add_argument("--host", required=True)
     p_stat.add_argument("--timeout", type=int, default=15)
+
+    p_env = sub.add_parser("env")
+    p_env.add_argument("--host", required=True)
+    p_env.add_argument("--conda-env", default="")
+    p_env.add_argument("--extra-packages", default="")
+    p_env.add_argument("--timeout", type=int, default=20)
 
     p_exec = sub.add_parser("exec")
     p_exec.add_argument("--host", required=True)
@@ -942,107 +1203,180 @@ def main(argv: list[str] | None = None) -> int:
     p_down.add_argument("--remote", required=True)
     p_down.add_argument("--local", required=True)
 
-    ns = parser.parse_args(argv)
+    p_mdl = sub.add_parser("model_download")
+    p_mdl.add_argument("--host", required=True)
+    p_mdl.add_argument("--source", default="huggingface", choices=["huggingface", "modelscope"])
+    p_mdl.add_argument("--repo-id", required=True)
+    p_mdl.add_argument("--dest-dir", default="")
+    p_mdl.add_argument("--include-pattern", default="")
+    p_mdl.add_argument("--token", default="")
+    p_mdl.add_argument("--hf-endpoint", default="")
+    p_mdl.add_argument("--conda-env", default="")
+    p_mdl.add_argument("--tmux", default="")
+    p_mdl.add_argument("--foreground", action="store_true")
 
-    if ns.cmd == "hosts":
-        hosts = list_hosts()
-        for h in hosts:
-            h["connected"] = is_control_connected(h["alias"], h)
-        return _json_out({"ok": True, "hosts": hosts})
+    p_mlist = sub.add_parser("model_list_local")
+    p_mlist.add_argument("--host", required=True)
+    p_mlist.add_argument("--dest-dir", default="")
+    p_mlist.add_argument("--timeout", type=int, default=20)
 
-    if ns.cmd == "save_host":
-        try:
-            obj = json.loads(ns.json)
-        except Exception as exc:
-            return _json_out({"ok": False, "error": f"Invalid JSON: {exc}"}, 1)
-        alias = str(obj.get("alias", "") or "").strip()
-        if not alias:
-            return _json_out({"ok": False, "error": "alias is required"}, 1)
-        custom = load_custom_hosts()
-        entry = {
-            "alias": alias,
-            "hostname": str(obj.get("hostname", alias) or alias).strip(),
-            "user": str(obj.get("user", "") or "").strip(),
-            "port": int(obj.get("port", 22) or 22),
-            "identity_file": str(obj.get("identity_file", "") or "").strip(),
-            "proxy_jump": str(obj.get("proxy_jump", "") or "").strip(),
-            "source": str(obj.get("source", "custom") or "custom"),
-            "hourly_cost": float(obj.get("hourly_cost", 0.0) or 0.0),
-            "currency": str(obj.get("currency", "CNY") or "CNY"),
-            "default_cwd": str(obj.get("default_cwd", "") or "").strip(),
-            "default_conda": str(obj.get("default_conda", "") or "").strip(),
-        }
-        custom[alias] = entry
-        save_custom_hosts(custom)
-        return _json_out({"ok": True, "host": entry})
+    p_mserve = sub.add_parser("model_serve")
+    p_mserve.add_argument("--host", required=True)
+    p_mserve.add_argument("--engine", required=True, choices=["vllm", "llamacpp", "sglang", "ollama", "comfyui"])
+    p_mserve.add_argument("--model-path", default="")
+    p_mserve.add_argument("--remote-port", type=int, required=True)
+    p_mserve.add_argument("--local-port", type=int, default=0)
+    p_mserve.add_argument("--conda-env", default="")
+    p_mserve.add_argument("--cuda-devices", default="")
+    p_mserve.add_argument("--tensor-parallel", type=int, default=1)
+    p_mserve.add_argument("--gguf-file", default="")
+    p_mserve.add_argument("--comfy-dir", default="~/ComfyUI")
+    p_mserve.add_argument("--extra-args", default="")
+    p_mserve.add_argument("--tmux", default="")
+    p_mserve.add_argument("--no-forward", action="store_true")
 
-    if ns.cmd == "delete_host":
-        custom = load_custom_hosts()
-        removed = custom.pop(ns.alias, None) is not None
-        save_custom_hosts(custom)
-        return _json_out({"ok": True, "removed": removed, "alias": ns.alias})
+    p_mstop = sub.add_parser("model_stop_serve")
+    p_mstop.add_argument("--host", required=True)
+    p_mstop.add_argument("--session", required=True)
+    p_mstop.add_argument("--forward-id", default="")
 
-    if ns.cmd == "connect":
-        res = connect_host(ns.host, timeout=ns.timeout)
-        return _json_out(res, 0 if res.get("ok") else 1)
+    return parser
 
-    if ns.cmd == "disconnect":
-        res = disconnect_host(ns.host)
-        return _json_out(res, 0 if res.get("ok") else 1)
 
-    if ns.cmd == "status":
-        res = query_status(ns.host, timeout=ns.timeout)
-        return _json_out(res, 0 if res.get("ok") else 1)
+def _cmd_hosts(_ns: argparse.Namespace) -> int:
+    hosts = list_hosts()
+    for h in hosts:
+        h["connected"] = is_control_connected(h["alias"], h)
+    return _json_out({"ok": True, "hosts": hosts})
 
-    if ns.cmd == "exec":
-        res = exec_remote(
-            ns.host,
-            ns.remote_cmd,
-            cwd=ns.cwd,
-            conda_env=ns.conda_env,
-            cuda_devices=ns.cuda_devices,
-            tmux_session=ns.tmux,
-            timeout=ns.timeout,
-        )
-        return _json_out(res, 0 if res.get("ok") else 1)
 
-    if ns.cmd == "shell_argv":
-        argv_out = build_interactive_ssh_argv(
-            ns.host,
-            cwd=ns.cwd,
-            conda_env=ns.conda_env,
-            cuda_devices=ns.cuda_devices,
-            remote_cmd=ns.remote_cmd,
-        )
-        return _json_out({"ok": True, "host": ns.host, "argv": argv_out})
+def _cmd_save_host(ns: argparse.Namespace) -> int:
+    try:
+        obj = json.loads(ns.json)
+    except (json.JSONDecodeError, TypeError, ValueError) as exc:
+        return _json_out({"ok": False, "error": f"Invalid JSON: {exc}"}, 1)
+    alias = str(obj.get("alias", "") or "").strip()
+    if not alias:
+        return _json_out({"ok": False, "error": "alias is required"}, 1)
+    custom = load_custom_hosts()
+    entry = {
+        "alias": alias,
+        "hostname": str(obj.get("hostname", alias) or alias).strip(),
+        "user": str(obj.get("user", "") or "").strip(),
+        "port": int(obj.get("port", 22) or 22),
+        "identity_file": str(obj.get("identity_file", "") or "").strip(),
+        "proxy_jump": str(obj.get("proxy_jump", "") or "").strip(),
+        "source": str(obj.get("source", "custom") or "custom"),
+        "hourly_cost": float(obj.get("hourly_cost", 0.0) or 0.0),
+        "currency": str(obj.get("currency", "CNY") or "CNY"),
+        "default_cwd": str(obj.get("default_cwd", "") or "").strip(),
+        "default_conda": str(obj.get("default_conda", "") or "").strip(),
+        "default_model_dir": str(obj.get("default_model_dir", "") or "").strip(),
+    }
+    custom[alias] = entry
+    save_custom_hosts(custom)
+    return _json_out({"ok": True, "host": entry})
 
-    if ns.cmd == "tmux_tail":
-        res = tmux_tail(ns.host, ns.session, lines=ns.lines)
-        return _json_out(res, 0 if res.get("ok") else 1)
 
-    if ns.cmd == "forward_start":
-        res = start_forward(ns.host, ns.mode, ns.local_port, ns.remote_port)
-        return _json_out(res, 0 if res.get("ok") else 1)
+def _cmd_delete_host(ns: argparse.Namespace) -> int:
+    custom = load_custom_hosts()
+    removed = custom.pop(ns.alias, None) is not None
+    save_custom_hosts(custom)
+    return _json_out({"ok": True, "removed": removed, "alias": ns.alias})
 
-    if ns.cmd == "forward_list":
-        fwds = _load_forwards()
-        if ns.host:
-            fwds = [f for f in fwds if f.get("host") == ns.host]
-        return _json_out({"ok": True, "forwards": fwds})
 
-    if ns.cmd == "forward_stop":
-        res = stop_forward(ns.id)
-        return _json_out(res, 0 if res.get("ok") else 1)
+def _cmd_forward_list(ns: argparse.Namespace) -> int:
+    fwds = _load_forwards()
+    if ns.host:
+        fwds = [f for f in fwds if f.get("host") == ns.host]
+    return _json_out({"ok": True, "forwards": fwds})
 
-    if ns.cmd == "upload":
-        res = transfer_file(ns.host, ns.local, ns.remote, direction="upload")
-        return _json_out(res, 0 if res.get("ok") else 1)
 
-    if ns.cmd == "download":
-        res = transfer_file(ns.host, ns.local, ns.remote, direction="download")
-        return _json_out(res, 0 if res.get("ok") else 1)
+def _res_out(res: dict[str, Any]) -> int:
+    return _json_out(res, 0 if res.get("ok") else 1)
 
-    return _json_out({"ok": False, "error": f"Unknown command: {ns.cmd}"}, 1)
+
+def main(argv: list[str] | None = None) -> int:
+    ns = _build_cli_parser().parse_args(argv)
+    handlers = {
+        "hosts": _cmd_hosts,
+        "save_host": _cmd_save_host,
+        "delete_host": _cmd_delete_host,
+        "connect": lambda a: _res_out(connect_host(a.host, timeout=a.timeout)),
+        "disconnect": lambda a: _res_out(disconnect_host(a.host)),
+        "status": lambda a: _res_out(query_status(a.host, timeout=a.timeout)),
+        "env": lambda a: _res_out(
+            probe_remote_env(
+                a.host,
+                conda_env=a.conda_env,
+                extra_packages=[p.strip() for p in a.extra_packages.split(",") if p.strip()],
+                timeout=a.timeout,
+            )
+        ),
+        "exec": lambda a: _res_out(
+            exec_remote(
+                a.host,
+                a.remote_cmd,
+                cwd=a.cwd,
+                conda_env=a.conda_env,
+                cuda_devices=a.cuda_devices,
+                tmux_session=a.tmux,
+                timeout=a.timeout,
+            )
+        ),
+        "shell_argv": lambda a: _json_out(
+            {
+                "ok": True,
+                "host": a.host,
+                "argv": build_interactive_ssh_argv(
+                    a.host, cwd=a.cwd, conda_env=a.conda_env, cuda_devices=a.cuda_devices, remote_cmd=a.remote_cmd
+                ),
+            }
+        ),
+        "tmux_tail": lambda a: _res_out(tmux_tail(a.host, a.session, lines=a.lines)),
+        "forward_start": lambda a: _res_out(start_forward(a.host, a.mode, a.local_port, a.remote_port)),
+        "forward_list": _cmd_forward_list,
+        "forward_stop": lambda a: _res_out(stop_forward(a.id)),
+        "upload": lambda a: _res_out(transfer_file(a.host, a.local, a.remote, direction="upload")),
+        "download": lambda a: _res_out(transfer_file(a.host, a.local, a.remote, direction="download")),
+        "model_download": lambda a: _res_out(
+            download_model_remote(
+                a.host,
+                source=a.source,
+                repo_id=a.repo_id,
+                dest_dir=a.dest_dir,
+                include_pattern=a.include_pattern,
+                token=a.token,
+                hf_endpoint=a.hf_endpoint,
+                conda_env=a.conda_env,
+                tmux_session=a.tmux,
+                background=not a.foreground,
+            )
+        ),
+        "model_list_local": lambda a: _res_out(list_local_models_remote(a.host, dest_dir=a.dest_dir, timeout=a.timeout)),
+        "model_serve": lambda a: _res_out(
+            serve_model_remote(
+                a.host,
+                engine=a.engine,
+                model_path=a.model_path,
+                remote_port=a.remote_port,
+                local_port=a.local_port,
+                conda_env=a.conda_env,
+                cuda_devices=a.cuda_devices,
+                tensor_parallel=a.tensor_parallel,
+                gguf_file=a.gguf_file,
+                comfy_dir=a.comfy_dir,
+                extra_args=a.extra_args,
+                tmux_session=a.tmux,
+                auto_forward=not a.no_forward,
+            )
+        ),
+        "model_stop_serve": lambda a: _res_out(stop_serve_remote(a.host, tmux_session=a.session, forward_id=a.forward_id)),
+    }
+    handler = handlers.get(ns.cmd)
+    if handler is None:
+        return _json_out({"ok": False, "error": f"Unknown command: {ns.cmd}"}, 1)
+    return handler(ns)
 
 
 if __name__ == "__main__":
