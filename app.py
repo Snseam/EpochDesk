@@ -1957,7 +1957,7 @@ def fetch_hf_model_detail_core(repo_id: str, hf_token: str = "") -> Dict[str, An
     获取单个 HuggingFace 模型仓库的完整详情：
     参数量、架构、上下文长度、开源协议、基座模型、各权重/量化分片精确体积与单文件 Colab 卡型适配评估，以及 README 摘要。
     """
-    clean_id = _normalize_hf_repo_id(repo_id)
+    clean_id, _ = _normalize_hf_repo_and_pattern(repo_id)
     if not clean_id or "/" not in clean_id:
         return {"ok": False, "error": "Invalid HuggingFace Repo ID"}
 
