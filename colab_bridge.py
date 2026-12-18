@@ -1955,17 +1955,17 @@ def cmd_exec(command: str, mode: str = "shell", timeout: int = 120):
         if norm_mode == "python":
             wrapped_code = (
                 "import io, json, contextlib, traceback\n"
-                "_ec_out, _ec_err = io.StringIO(), io.StringIO()\n"
-                "_ec_rc = 0\n"
+                "_ed_out, _ed_err = io.StringIO(), io.StringIO()\n"
+                "_ed_rc = 0\n"
                 "try:\n"
-                "    with contextlib.redirect_stdout(_ec_out), contextlib.redirect_stderr(_ec_err):\n"
+                "    with contextlib.redirect_stdout(_ed_out), contextlib.redirect_stderr(_ed_err):\n"
                 f"        exec({command!r}, {{'__name__': '__main__'}})\n"
                 "except SystemExit as _se:\n"
-                "    _ec_rc = int(_se.code) if isinstance(_se.code, int) else (0 if _se.code is None else 1)\n"
+                "    _ed_rc = int(_se.code) if isinstance(_se.code, int) else (0 if _se.code is None else 1)\n"
                 "except Exception:\n"
-                "    _ec_rc = 1\n"
-                "    _ec_err.write(traceback.format_exc())\n"
-                "print('__EPOCHDESK_EXEC_JSON__' + json.dumps({'exit_code': _ec_rc, 'stdout': _ec_out.getvalue(), 'stderr': _ec_err.getvalue()}, ensure_ascii=False))\n"
+                "    _ed_rc = 1\n"
+                "    _ed_err.write(traceback.format_exc())\n"
+                "print('__EPOCHDESK_EXEC_JSON__' + json.dumps({'exit_code': _ed_rc, 'stdout': _ed_out.getvalue(), 'stderr': _ed_err.getvalue()}, ensure_ascii=False))\n"
             )
         else:
             wrapped_code = (
@@ -2178,7 +2178,7 @@ def _remote_ports_open(s, ports: list[int]) -> bool:
         "        socket.create_connection(('127.0.0.1', _p), timeout=1).close()\n"
         "    except OSError:\n"
         "        _ok = False\n"
-        "print('__EC_REMOTE_PORTS__' + ('open' if _ok else 'closed'))\n"
+        "print('__EPOCHDESK_REMOTE_PORTS__' + ('open' if _ok else 'closed'))\n"
     )
     with _quiet_colab_cli():
         rt = ColabRuntime(s.url, s.token, kernel_id=s.kernel_id, session_id=s.session_id)
@@ -2189,7 +2189,7 @@ def _remote_ports_open(s, ports: list[int]) -> bool:
                 rt.stop()
             except Exception:
                 pass
-    return any("__EC_REMOTE_PORTS__open" in (out.get("text") or "") for out in outputs)
+    return any("__EPOCHDESK_REMOTE_PORTS__open" in (out.get("text") or "") for out in outputs)
 
 
 def _build_forward_ssh_cmd(ssh_bin: str, key_path: str, account: str, pairs, reverse_pairs) -> list[str]:

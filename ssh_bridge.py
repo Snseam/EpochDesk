@@ -77,7 +77,7 @@ def _pid_alive(pid: int) -> bool:
 def _control_socket_path(alias: str) -> str:
     _ensure_dirs()
     digest = hashlib.sha1(alias.encode("utf-8")).hexdigest()[:16]
-    return str(CONTROL_DIR / f"ec_{digest}.sock")
+    return str(CONTROL_DIR / f"ed_{digest}.sock")
 
 
 def _parse_ssh_config_file(path: Path, visited: set[Path] | None = None) -> list[dict[str, Any]]:

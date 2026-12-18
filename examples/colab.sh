@@ -120,17 +120,17 @@ cmd_logs() {
 cmd_sync() {
     local tmp
     tmp="$(mktemp -d)"
-    remote "cd /root && if [ -d .epochdesk_lab_spool ]; then mv .epochdesk_lab_spool .epochdesk_lab_spool_pull && tar czf /content/ec_spool.tgz .epochdesk_lab_spool_pull && rm -rf .epochdesk_lab_spool_pull && echo packed; else echo none; fi" |
+    remote "cd /root && if [ -d .epochdesk_lab_spool ]; then mv .epochdesk_lab_spool .epochdesk_lab_spool_pull && tar czf /content/ed_spool.tgz .epochdesk_lab_spool_pull && rm -rf .epochdesk_lab_spool_pull && echo packed; else echo none; fi" |
         tee "$tmp/state"
     if ! grep -q packed "$tmp/state"; then
         echo "Nothing to sync: Colab has no spooled runs."
         return 0
     fi
-    bridge download /content/ec_spool.tgz "$tmp/ec_spool.tgz" > /dev/null
-    tar xzf "$tmp/ec_spool.tgz" -C "$tmp"
+    bridge download /content/ed_spool.tgz "$tmp/ed_spool.tgz" > /dev/null
+    tar xzf "$tmp/ed_spool.tgz" -C "$tmp"
     mkdir -p "$HOME/.epochdesk_lab_spool"
     cp "$tmp"/.epochdesk_lab_spool_pull/*.jsonl "$HOME/.epochdesk_lab_spool/"
-    remote "rm -f /content/ec_spool.tgz" > /dev/null
+    remote "rm -f /content/ed_spool.tgz" > /dev/null
     "$PY" "$ROOT/research_sdk.py" sync --server "http://127.0.0.1:$COCKPIT_PORT"
 }
 
