@@ -26,8 +26,15 @@ jobs:
         run: ruff check tests/test_reader_api.py epochdesk_mcp.py
 
   macos-swift-build:
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
+      - name: Select Swift 6.2+ Xcode toolchain
+        run: |
+          LATEST_XCODE=$(ls -d /Applications/Xcode_26*.app /Applications/Xcode.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$LATEST_XCODE" ]; then
+            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          fi
+          swift --version
       - name: Build EpochDesk SwiftPM package
         run: swift build --package-path macos_app
