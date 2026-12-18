@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end & unit tests for EasyColab Research Cockpit (`research_server.py`, `research_sdk.py`, `research_ui/`)."""
+"""End-to-end & unit tests for EpochDesk Research Cockpit (`research_server.py`, `research_sdk.py`, `research_ui/`)."""
 
 import struct
 import sys

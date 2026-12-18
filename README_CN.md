@@ -170,7 +170,7 @@ lab.finish(status="keep", summary="KL 稳定，GSM8K +4.6%")
         └── artifacts/                # 媒体样本与产物元信息
 ```
 
-可通过环境变量 `EPOCHDESK_RESEARCH_ROOT`（兼容 `EASYCOLAB_RESEARCH_ROOT`）自定义工作区根目录。
+可通过环境变量 `EPOCHDESK_RESEARCH_ROOT` 自定义工作区根目录。
 
 </details>
 
@@ -189,7 +189,7 @@ EpochDesk 内置零外部 SDK 依赖的 stdio JSON-RPC 2.0 MCP 服务（`epochde
       "command": "python3",
       "args": ["/path/to/EpochDesk/epochdesk_mcp.py"],
       "env": {
-        "EASYCOLAB_RESEARCH_URL": "http://127.0.0.1:8790"
+        "EPOCHDESK_RESEARCH_URL": "http://127.0.0.1:8790"
       }
     }
   }

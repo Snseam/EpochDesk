@@ -54,7 +54,6 @@ py-modules = [
     "ssh_bridge",
     "colab_bridge",
     "local_gateway",
-    "easycolab_mcp",
     "epochdesk_mcp",
     "runtime_auth",
 ]

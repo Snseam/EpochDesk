@@ -13,52 +13,9 @@ struct EpochDeskApp: App {
     @StateObject private var sharedVM = StudioViewModel()
 
     init() {
-        Self.migrateLegacyDefaultsIfNeeded()
-        EasyColabKeychain.migrateLegacyPlaintextIfNeeded()
+        EpochDeskKeychain.migrateLegacyPlaintextIfNeeded()
         CatalogConfigStore.ensureDefaultConfigsSeeded()
         SleekScrollBarInstaller.install()
-    }
-
-    private static func migrateLegacyDefaultsIfNeeded() {
-        let std = UserDefaults.standard
-        guard !std.bool(forKey: "migratedToEpochDeskSuite") else { return }
-        for suiteName in ["app.easycolab.studio.macos", "app.aevix.studio.macos", "com.colab.aistudio.macos", "com.minimax.h3studio.macos"] {
-            if let legacy = UserDefaults(suiteName: suiteName) {
-                if std.string(forKey: "colabServerURL") == nil,
-                   let url = legacy.string(forKey: "colabServerURL"), !url.isEmpty {
-                    std.set(url, forKey: "colabServerURL")
-                }
-                if std.double(forKey: "totalBudgetCU") == 0 {
-                    let cu = legacy.double(forKey: "totalBudgetCU")
-                    if cu > 0 { std.set(cu, forKey: "totalBudgetCU") }
-                }
-                if std.string(forKey: "apiAccessKey") == nil,
-                   let key = legacy.string(forKey: "apiAccessKey"), !key.isEmpty {
-                    std.set(key, forKey: "apiAccessKey")
-                }
-                if std.object(forKey: "apiKeyEnabled") == nil,
-                   legacy.object(forKey: "apiKeyEnabled") != nil {
-                    std.set(legacy.bool(forKey: "apiKeyEnabled"), forKey: "apiKeyEnabled")
-                }
-                if std.object(forKey: "qwenContextLengthK") == nil,
-                   legacy.integer(forKey: "qwenContextLengthK") >= 4 {
-                    std.set(legacy.integer(forKey: "qwenContextLengthK"), forKey: "qwenContextLengthK")
-                }
-                if std.object(forKey: "idleTimeoutMinutes") == nil,
-                   legacy.object(forKey: "idleTimeoutMinutes") != nil {
-                    std.set(legacy.integer(forKey: "idleTimeoutMinutes"), forKey: "idleTimeoutMinutes")
-                }
-                if std.string(forKey: "reasoningEffort") == nil,
-                   let eff = legacy.string(forKey: "reasoningEffort"), !eff.isEmpty {
-                    std.set(eff, forKey: "reasoningEffort")
-                }
-                if std.dictionary(forKey: "mediaElapsedSecondsMap") == nil,
-                   let map = legacy.dictionary(forKey: "mediaElapsedSecondsMap") {
-                    std.set(map, forKey: "mediaElapsedSecondsMap")
-                }
-            }
-        }
-        std.set(true, forKey: "migratedToEpochDeskSuite")
     }
 
     var body: some Scene {
@@ -67,7 +24,7 @@ struct EpochDeskApp: App {
                 .frame(minWidth: 1300, minHeight: 860)
                 .onAppear {
                     appDelegate.viewModel = sharedVM
-                    EasyColabMenuBarController.shared.attach(to: sharedVM)
+                    EpochDeskMenuBarController.shared.attach(to: sharedVM)
                 }
         }
         .defaultSize(width: 1480, height: 900)
@@ -84,7 +41,7 @@ struct EpochDeskApp: App {
             }
             CommandGroup(replacing: .help) {
                 Button(L("EpochDesk 新手引导与使用指南", "EpochDesk Quick Start & User Guide")) {
-                    NotificationCenter.default.post(name: .openEasyColabGuide, object: nil)
+                    NotificationCenter.default.post(name: .openEpochDeskGuide, object: nil)
                 }
                 .keyboardShortcut("/", modifiers: [.command, .shift])
                 Button(L("打开科研示例", "Open Research Examples")) {

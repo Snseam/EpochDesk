@@ -1,4 +1,4 @@
-/* EasyColab Research Cockpit Utilities: API, Native Bridge, Markdown/Math, Diff, Stats */
+/* EpochDesk Research Cockpit Utilities: API, Native Bridge, Markdown/Math, Diff, Stats */
 
 const Utils = (() => {
   let currentWorkspace = "";
@@ -19,8 +19,8 @@ const Utils = (() => {
       "Content-Type": "application/json",
       ...(opts.headers || {}),
     };
-    if (currentWorkspace && !headers["X-EasyColab-Workspace"])
-      headers["X-EasyColab-Workspace"] = currentWorkspace;
+    if (currentWorkspace && !headers["X-EpochDesk-Workspace"])
+      headers["X-EpochDesk-Workspace"] = currentWorkspace;
     let res;
     try {
       res = await fetch(path, { ...opts, headers });
@@ -39,7 +39,7 @@ const Utils = (() => {
 
   function postNative(action, payload = {}) {
     try {
-      const handler = window.webkit?.messageHandlers?.easycolabNative;
+      const handler = window.webkit?.messageHandlers?.epochdeskNative;
       if (handler) {
         handler.postMessage({ action, payload });
         return true;

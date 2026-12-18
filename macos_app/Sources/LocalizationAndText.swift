@@ -12,7 +12,7 @@ enum AppLanguage: String, CaseIterable {
 }
 
 extension Notification.Name {
-    static let easyColabLanguageDidChange = Notification.Name("EasyColab.LanguageDidChange")
+    static let epochDeskLanguageDidChange = Notification.Name("EpochDesk.LanguageDidChange")
 }
 
 final class LanguageManager: ObservableObject {
@@ -22,7 +22,7 @@ final class LanguageManager: ObservableObject {
         didSet {
             UserDefaults.standard.set(lang.rawValue, forKey: "appLanguage")
             if oldValue != lang {
-                NotificationCenter.default.post(name: .easyColabLanguageDidChange, object: nil)
+                NotificationCenter.default.post(name: .epochDeskLanguageDidChange, object: nil)
             }
         }
     }

@@ -4,7 +4,7 @@ import AppKit
 
 // MARK: - macOS Keychain 安全存储管理密码（替代明文 UserDefaults，自动无损迁移旧数据）
 
-enum EasyColabKeychain {
+enum EpochDeskKeychain {
     private static let service = "dev.snseam.epochdesk.admin"
     private static let oauthService = "dev.snseam.epochdesk.google_oauth"
     private static let legacyDefaultsKey = "adminPasswordsByURL"
@@ -146,22 +146,22 @@ enum EasyColabKeychain {
     }
 }
 
-// MARK: - AI Agent Skill 模板加载与一键安装 (~/.claude/skills/easycolab-gpu/SKILL.md)
+// MARK: - AI Agent Skill 模板加载与一键安装 (~/.claude/skills/epochdesk-gpu/SKILL.md)
 
 enum AgentSkillStore {
     static func loadSkillMarkdown() -> String {
-        if let path = LocalRuntimePaths.resolveBundledOrRepoConfig("easycolab_agent_skill.md"),
+        if let path = LocalRuntimePaths.resolveBundledOrRepoConfig("epochdesk_agent_skill.md"),
            let txt = try? String(contentsOfFile: path, encoding: .utf8),
            !txt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return txt
         }
         return """
         ---
-        name: easycolab-gpu
-        description: Provision and manage Google Colab GPUs via EasyColab MCP with automatic fallback, remote Cost Guard, colab_exec, file sync, and zero-idle release.
+        name: epochdesk-gpu
+        description: Provision and manage Google Colab GPUs via EpochDesk MCP with automatic fallback, remote Cost Guard, colab_exec, file sync, and zero-idle release.
         ---
 
-        # EasyColab Cloud GPU Workflow
+        # EpochDesk Cloud GPU Workflow
         1. Call `colab_status` (or `colab_accounts`) to check remaining CU balance and active VMs.
         2. Call `colab_wake` with fallback chain and remote Cost Guard (`session_cu_cap`, `balance_floor_cu`).
         3. Use `colab_upload`, `colab_exec`, and `colab_download` to run remote GPU tasks and pull artifacts.
@@ -171,7 +171,7 @@ enum AgentSkillStore {
 
     static func installToClaudeSkills() throws -> String {
         let home = FileManager.default.homeDirectoryForCurrentUser
-        let dir = home.appendingPathComponent(".claude/skills/easycolab-gpu", isDirectory: true)
+        let dir = home.appendingPathComponent(".claude/skills/epochdesk-gpu", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let dest = dir.appendingPathComponent("SKILL.md")
         try loadSkillMarkdown().write(to: dest, atomically: true, encoding: .utf8)

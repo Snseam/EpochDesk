@@ -1,11 +1,11 @@
 ---
-name: easycolab-gpu
-description: Orchestrate ML research experiments across Google Colab cloud GPUs (G4 96GB / H100 / A100 / L4) and remote SSH GPU servers (multi-GPU, Conda, tmux, SLURM) while logging runs, ideas, interactive HTML reports, and LaTeX tables directly into the local EasyColab Research Cockpit (http://127.0.0.1:8790).
+name: epochdesk-gpu
+description: Orchestrate ML research experiments across Google Colab cloud GPUs (G4 96GB / H100 / A100 / L4) and remote SSH GPU servers (multi-GPU, Conda, tmux, SLURM) while logging runs, ideas, interactive HTML reports, and LaTeX tables directly into the local EpochDesk Research Cockpit (http://127.0.0.1:8790).
 ---
 
-# EasyColab Research Cockpit & Dual-Backend GPU Skill
+# EpochDesk Research Cockpit & Dual-Backend GPU Skill
 
-Use this skill whenever running ML training, evaluation, ablation studies, or GPU compute tasks with the `easycolab` MCP server.
+Use this skill whenever running ML training, evaluation, ablation studies, or GPU compute tasks with the `epochdesk` MCP server.
 
 ## 1. Choose Compute Backend (`colab` vs `ssh:<alias>`)
 
@@ -21,7 +21,7 @@ Use this skill whenever running ML training, evaluation, ablation studies, or GP
 
 ## 2. Research Cockpit Experiment Loop (`http://127.0.0.1:8790`)
 
-Keep every experiment traceable, reproducible, and visually inspectable in the native EasyColab Research Cockpit:
+Keep every experiment traceable, reproducible, and visually inspectable in the native EpochDesk Research Cockpit:
 
 0. **Orient (`research_overview`)**:
    - Call `research_overview()` first: every workspace (one per project) with run, idea and open-alert counts. Then `research_overview(workspace="<name>")` for its latest runs, ideas and the UI link to show the human.
@@ -40,7 +40,7 @@ Keep every experiment traceable, reproducible, and visually inspectable in the n
    - Query past runs with `research_query_runs(workspace=..., domain=..., group_id=..., idea_id=..., status=...)`.
    - Generate publication-ready LaTeX tables via `research_export_latex(run_ids=[...], metrics=[...])`.
 4. **Publish Interactive Visual Reports (`research_publish_html`)**:
-   - Whenever an experiment produces rich comparisons, error analyses, or interactive charts, publish a self-contained HTML report with `research_publish_html(title=..., html=..., run_id=...)` — it automatically opens in a new tab inside EasyColab's Research Cockpit!
+   - Whenever an experiment produces rich comparisons, error analyses, or interactive charts, publish a self-contained HTML report with `research_publish_html(title=..., html=..., run_id=...)` — it automatically opens in a new tab inside EpochDesk's Research Cockpit!
 
 ## 3. On-Demand Local API & ComfyUI Gateway
 

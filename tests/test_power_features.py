@@ -17,7 +17,7 @@ if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
 import colab_bridge
-import easycolab_mcp
+import epochdesk_mcp
 import local_gateway
 import ssh_bridge
 
@@ -70,7 +70,7 @@ class TestGPUFallbackAndQueue(unittest.TestCase):
 
         with mock.patch.object(colab_bridge, "_allocate_fresh_session", side_effect=fake_alloc):
             sess = colab_bridge._allocate_session_with_fallback(
-                "easycolab", ["G4", "A100", "L4"], retry_rounds=1, retry_delay=0.01
+                "epochdesk", ["G4", "A100", "L4"], retry_rounds=1, retry_delay=0.01
             )
         self.assertEqual(calls, ["G4", "A100"])
         self.assertEqual(sess.accelerator, "A100")
@@ -87,7 +87,7 @@ class TestGPUFallbackAndQueue(unittest.TestCase):
         with mock.patch.object(colab_bridge, "_allocate_fresh_session", side_effect=fake_alloc), \
              mock.patch.object(colab_bridge.time, "sleep", return_value=None) as mock_sleep:
             sess = colab_bridge._allocate_session_with_fallback(
-                "easycolab", ["G4", "A100"], retry_rounds=2, retry_delay=5.0
+                "epochdesk", ["G4", "A100"], retry_rounds=2, retry_delay=5.0
             )
         self.assertEqual(calls, ["G4", "A100", "G4"])
         self.assertEqual(sess.accelerator, "G4")
@@ -135,7 +135,7 @@ class TestRemoteCostGuardAndBalanceFloor(unittest.TestCase):
         buf = io.StringIO()
         with mock.patch.object(colab_bridge, "_has_valid_token", return_value=True), \
              mock.patch.object(colab_bridge.state, "_client", fake_client), \
-             mock.patch.dict(os.environ, {"EASYCOLAB_ADMIN_PASSWORD": "A" * 32, "EASYCOLAB_COST_GUARD_ENABLED": "1"}), \
+             mock.patch.dict(os.environ, {"EPOCHDESK_ADMIN_PASSWORD": "A" * 32, "EPOCHDESK_COST_GUARD_ENABLED": "1"}), \
              mock.patch("sys.stdout", buf):
             colab_bridge.cmd_wake("G4", os.path.join(REPO_ROOT, "app.py"), balance_floor_cu=50.0)
         out = buf.getvalue()
@@ -147,7 +147,7 @@ class TestExternalConfigsAndSkill(unittest.TestCase):
     def test_models_workflows_and_agent_skill_valid(self):
         models_path = os.path.join(REPO_ROOT, "config", "models.json")
         workflows_path = os.path.join(REPO_ROOT, "config", "comfyui_workflows.json")
-        skill_path = os.path.join(REPO_ROOT, "config", "easycolab_agent_skill.md")
+        skill_path = os.path.join(REPO_ROOT, "config", "epochdesk_agent_skill.md")
         with open(models_path, "r", encoding="utf-8") as f:
             models = json.load(f)
         with open(workflows_path, "r", encoding="utf-8") as f:
@@ -158,7 +158,7 @@ class TestExternalConfigsAndSkill(unittest.TestCase):
         self.assertTrue(all("id" in m and "repoId" in m and "modes" in m for m in models))
         self.assertGreaterEqual(len(workflows), 4)
         self.assertTrue(all("id" in w and "workflows" in w for w in workflows))
-        self.assertIn("name: easycolab-gpu", skill_md)
+        self.assertIn("name: epochdesk-gpu", skill_md)
         self.assertIn("colab_exec", skill_md)
         self.assertIn("colab_stop_all", skill_md)
 
@@ -241,7 +241,7 @@ class TestLocalGatewayComfyAndMCP(unittest.TestCase):
             r_sleep = requests.get(f"http://127.0.0.1:{cport}/", headers={"Accept": "text/html"}, timeout=5)
             self.assertEqual(r_sleep.status_code, 200)
             self.assertIn("text/html", r_sleep.headers.get("Content-Type", ""))
-            self.assertIn("EasyColab ComfyUI", r_sleep.text)
+            self.assertIn("EpochDesk ComfyUI", r_sleep.text)
 
             # 2) Once comfy_url is set, GET / transparently proxies to upstream ComfyUI
             gw.update_config({"comfy_url": f"http://127.0.0.1:{up_port}"})
@@ -259,10 +259,10 @@ class TestLocalGatewayComfyAndMCP(unittest.TestCase):
             up_srv.server_close()
 
     def test_mcp_rpc_handshake_and_all_tools(self):
-        init_resp = easycolab_mcp.handle_rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+        init_resp = epochdesk_mcp.handle_rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
         self.assertEqual(init_resp["result"]["serverInfo"]["name"], "epochdesk-mcp")
 
-        tools_resp = easycolab_mcp.handle_rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        tools_resp = epochdesk_mcp.handle_rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         tool_names = [t["name"] for t in tools_resp["result"]["tools"]]
         for expected in (
             "colab_status",
@@ -284,8 +284,8 @@ class TestLocalGatewayComfyAndMCP(unittest.TestCase):
         ):
             self.assertIn(expected, tool_names)
 
-        with mock.patch.object(easycolab_mcp, "USER_CONFIG_DIR", os.path.join(REPO_ROOT, "config")):
-            list_resp = easycolab_mcp.handle_rpc(
+        with mock.patch.object(epochdesk_mcp, "USER_CONFIG_DIR", os.path.join(REPO_ROOT, "config")):
+            list_resp = epochdesk_mcp.handle_rpc(
                 {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "colab_list_models", "arguments": {}}}
             )
         self.assertFalse(list_resp["result"]["isError"])
@@ -295,11 +295,11 @@ class TestLocalGatewayComfyAndMCP(unittest.TestCase):
 
         # Verify colab_exec dispatch passes correct bridge args
         with mock.patch.object(
-            easycolab_mcp,
+            epochdesk_mcp,
             "_run_bridge",
             return_value=(0, json.dumps({"ok": True, "exit_code": 0, "stdout": "GPU OK\n", "stderr": ""}), ""),
         ) as mock_run:
-            exec_resp = easycolab_mcp.handle_rpc(
+            exec_resp = epochdesk_mcp.handle_rpc(
                 {
                     "jsonrpc": "2.0",
                     "id": 4,
@@ -317,11 +317,11 @@ class TestLocalGatewayComfyAndMCP(unittest.TestCase):
     def test_mcp_ssh_routing_and_research_tools(self):
         # 1) SSH routing for colab_exec / colab_status / ssh_hosts
         with mock.patch.object(
-            easycolab_mcp,
+            epochdesk_mcp,
             "_run_ssh_bridge",
             return_value=(0, json.dumps({"ok": True, "exit_code": 0, "stdout": "H100\n", "stderr": ""}), ""),
         ) as mock_ssh:
-            resp = easycolab_mcp.handle_rpc(
+            resp = epochdesk_mcp.handle_rpc(
                 {
                     "jsonrpc": "2.0",
                     "id": 10,
@@ -356,15 +356,15 @@ class TestLocalGatewayComfyAndMCP(unittest.TestCase):
                 return {"ok": True, "workspaces": [{"name": "ppo-clip", "active": False}]}
             return {"ok": True, "method": method, "path": path}
 
-        with mock.patch.object(easycolab_mcp, "_research_request", side_effect=fake_research_req):
-            easycolab_mcp.call_tool("research_log_run", {"name": "exp1", "domain": "llm", "config": {"lr": 1e-4}, "seed": 3})
-            easycolab_mcp.call_tool("research_log_run", {"run_id": "run_1", "update": True, "status": "done", "metrics": {"loss": 0.9}})
-            easycolab_mcp.call_tool("research_query_runs", {"domain": "rl", "limit": 10, "workspace": "ppo-clip"})
-            easycolab_mcp.call_tool("research_idea", {"action": "create", "title": "RoPE scaling", "content": "$\\theta$"})
-            easycolab_mcp.call_tool("research_idea", {"action": "update", "idea_id": "idea_1", "status": "confirmed"})
-            easycolab_mcp.call_tool("research_publish_html", {"title": "Ablation", "html": "<h1>OK</h1>", "run_id": "run_1"})
-            easycolab_mcp.call_tool("research_export_latex", {"run_ids": ["run_1"], "metrics": ["loss"]})
-            typo = easycolab_mcp.call_tool("research_query_runs", {"workspace": "ppo_clip"})
+        with mock.patch.object(epochdesk_mcp, "_research_request", side_effect=fake_research_req):
+            epochdesk_mcp.call_tool("research_log_run", {"name": "exp1", "domain": "llm", "config": {"lr": 1e-4}, "seed": 3})
+            epochdesk_mcp.call_tool("research_log_run", {"run_id": "run_1", "update": True, "status": "done", "metrics": {"loss": 0.9}})
+            epochdesk_mcp.call_tool("research_query_runs", {"domain": "rl", "limit": 10, "workspace": "ppo-clip"})
+            epochdesk_mcp.call_tool("research_idea", {"action": "create", "title": "RoPE scaling", "content": "$\\theta$"})
+            epochdesk_mcp.call_tool("research_idea", {"action": "update", "idea_id": "idea_1", "status": "confirmed"})
+            epochdesk_mcp.call_tool("research_publish_html", {"title": "Ablation", "html": "<h1>OK</h1>", "run_id": "run_1"})
+            epochdesk_mcp.call_tool("research_export_latex", {"run_ids": ["run_1"], "metrics": ["loss"]})
+            typo = epochdesk_mcp.call_tool("research_query_runs", {"workspace": "ppo_clip"})
 
         self.assertEqual([(c[0], c[1]) for c in calls], [
             ("POST", "/api/runs"),

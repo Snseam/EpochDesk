@@ -1,4 +1,4 @@
-/* EasyColab Research Cockpit: Reader view (PDF + paired Markdown note, highlights, arXiv) */
+/* EpochDesk Research Cockpit: Reader view (PDF + paired Markdown note, highlights, arXiv) */
 
 const READER_DIRS = [
   ["papers", "论文"],
@@ -6,8 +6,8 @@ const READER_DIRS = [
   ["ideas", "假设"],
 ];
 const PDFJS_BASE = "/vendor/pdfjs/";
-const READER_MODE_KEY = "easycolab.reader.mode";
-const READER_INVERT_KEY = "easycolab.reader.invert";
+const READER_MODE_KEY = "epochdesk.reader.mode";
+const READER_INVERT_KEY = "epochdesk.reader.invert";
 const NOTE_SAVE_DELAY = 1200;
 const HIGHLIGHT_COLOR = "#fde047";
 const ARXIV_BUTTON_LABEL = "下载到 papers/";
@@ -70,7 +70,7 @@ function writeStore(key, value) {
 function readerApi(ws, path, opts = {}) {
   return Utils.api(path, {
     ...opts,
-    headers: { "X-EasyColab-Workspace": ws },
+    headers: { "X-EpochDesk-Workspace": ws },
   });
 }
 

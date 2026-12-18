@@ -917,7 +917,7 @@ struct PortForwardRule: Identifiable, Codable, Hashable {
     var localURLString: String { "http://127.0.0.1:\(localPort)" }
 
     static let defaults: [PortForwardRule] = [
-        PortForwardRule(id: "easycolab_api", label: "EasyColab API / UI", localPort: 17860, remotePort: 7860, enabled: true),
+        PortForwardRule(id: "epochdesk_api", label: "EpochDesk API / UI", localPort: 17860, remotePort: 7860, enabled: true),
         PortForwardRule(id: "comfyui_direct", label: "ComfyUI Direct", localPort: 18188, remotePort: 28188, enabled: true),
         PortForwardRule(id: "tensorboard", label: "TensorBoard", localPort: 16006, remotePort: 6006, enabled: false),
         PortForwardRule(id: "jupyter", label: "Jupyter Server", localPort: 18888, remotePort: 8888, enabled: false),
@@ -1321,8 +1321,8 @@ struct StudioPalette {
 // MARK: - 跨环境动态路径与自包含运行支撑
 
 enum LocalRuntimePaths {
-    /// 若应用位于源码仓库目录 (<repo>/EasyColab.app)，优先读取仓库内文件以便开发热更新；
-    /// 若被独立安装至 /Applications，自动回退使用 EasyColab.app/Contents/Resources 内置资源。
+    /// 若应用位于源码仓库目录 (<repo>/EpochDesk.app)，优先读取仓库内文件以便开发热更新；
+    /// 若被独立安装至 /Applications，自动回退使用 EpochDesk.app/Contents/Resources 内置资源。
     static var repoRootIfPresent: URL? {
         let fm = FileManager.default
         let bundleParent = Bundle.main.bundleURL.deletingLastPathComponent()
@@ -1353,7 +1353,7 @@ enum LocalRuntimePaths {
 
     static var appSupportDir: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        let dir = base.appendingPathComponent("EasyColab", isDirectory: true)
+        let dir = base.appendingPathComponent("EpochDesk", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }

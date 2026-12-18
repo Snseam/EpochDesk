@@ -1,13 +1,13 @@
 #!/bin/bash
 # Runs one example case on the GPU machine (Colab or your own box) and streams metrics
-# to the Research Cockpit at $EASYCOLAB_RESEARCH_URL (default http://127.0.0.1:8790).
+# to the Research Cockpit at $EPOCHDESK_RESEARCH_URL (default http://127.0.0.1:8790).
 # Usage: bash run_case.sh <resnet|ppo|attention|lora|all>
 # Optional: IDEA=IDEA-001 links every run to a hypothesis in the cockpit.
 set -eo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$HERE"
-export EASYCOLAB_RESEARCH_URL="${EASYCOLAB_RESEARCH_URL:-http://127.0.0.1:8790}"
+export EPOCHDESK_RESEARCH_URL="${EPOCHDESK_RESEARCH_URL:-http://127.0.0.1:8790}"
 PY="${PYTHON:-python3}"
 IDEA_ARGS=()
 if [ -n "${IDEA:-}" ]; then

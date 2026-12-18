@@ -41,7 +41,7 @@ class IngressTest(unittest.TestCase):
             threading.Thread(target=server.serve_forever, daemon=True).start()
             cls.stack.callback(server.shutdown)
         password = secrets.token_urlsafe(32)
-        cls.basic = "Basic " + base64.b64encode(f"easycolab:{password}".encode()).decode()
+        cls.basic = "Basic " + base64.b64encode(f"epochdesk:{password}".encode()).decode()
         cls.stack.enter_context(authenticated_ingress(password))
 
     def request(self, port, path, headers=None, method="GET"):

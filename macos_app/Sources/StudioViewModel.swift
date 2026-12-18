@@ -66,7 +66,7 @@ class StudioViewModel: ObservableObject {
     private static func savedAdminPassword(for address: String) -> String {
         let normalized = normalizeServerURL(address)
         guard !normalized.isEmpty else { return "" }
-        return EasyColabKeychain.loadPassword(for: normalized)
+        return EpochDeskKeychain.loadPassword(for: normalized)
     }
 
     @Published var colabServerURL: String = UserDefaults.standard.string(forKey: "colabServerURL") ?? "" {
@@ -90,7 +90,7 @@ class StudioViewModel: ObservableObject {
         didSet {
             let key = normalizedBaseURL
             guard !key.isEmpty, adminPassword != Self.savedAdminPassword(for: key) else { return }
-            EasyColabKeychain.savePassword(adminPassword, for: key)
+            EpochDeskKeychain.savePassword(adminPassword, for: key)
         }
     }
     @Published var hfToken: String = UserDefaults.standard.string(forKey: "hfToken") ?? "" {
@@ -353,7 +353,7 @@ class StudioViewModel: ObservableObject {
         didSet { UserDefaults.standard.set(preferLocalSSHForward, forKey: "preferLocalSSHForward") }
     }
     @Published var portForwardRules: [PortForwardRule] = {
-        if let data = UserDefaults.standard.data(forKey: "easycolabPortForwardRules_v1"),
+        if let data = UserDefaults.standard.data(forKey: "epochdeskPortForwardRules_v1"),
            let decoded = try? JSONDecoder().decode([PortForwardRule].self, from: data),
            !decoded.isEmpty {
             return decoded
@@ -417,7 +417,7 @@ class StudioViewModel: ObservableObject {
     var sshConnectedAt: Date? = nil
     var sshPollTimer: Timer? = nil
 
-    // 外部可配置模型目录（启动时从 Application Support/EasyColab/config/models.json 加载）
+    // 外部可配置模型目录（启动时从 Application Support/EpochDesk/config/models.json 加载）
     @Published var externalModelsCatalog: [OpenModelSpec] = CatalogConfigStore.loadModelsCatalog()
     @Published var idleTimeoutMinutes: Int = {
         if UserDefaults.standard.object(forKey: "idleTimeoutMinutes") == nil { return 30 }
@@ -461,7 +461,7 @@ class StudioViewModel: ObservableObject {
     @Published var comfyQueuePending: Int = 0
     @Published var comfyPersistenceLabel: String = L(StudioViewModel.defaultComfyPersistZh, StudioViewModel.defaultComfyPersistEn)
     @Published var comfyDrivePersisted: Bool = false
-    @Published var comfyPersistRoot: String = "/content/drive/MyDrive/EasyColab_ComfyUI"
+    @Published var comfyPersistRoot: String = "/content/drive/MyDrive/EpochDesk_ComfyUI"
     @Published var comfyCustomNodesCount: Int = 0
     @Published var comfyModelsCount: Int = 0
     @Published var comfyWorkflowsCount: Int = 0
@@ -867,7 +867,7 @@ class StudioViewModel: ObservableObject {
 
     let localSaveDir: URL = {
         let moviesDir = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first!
-        let dir = moviesDir.appendingPathComponent("EasyColab", isDirectory: true)
+        let dir = moviesDir.appendingPathComponent("EpochDesk", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }()
@@ -912,7 +912,7 @@ class StudioViewModel: ObservableObject {
             || customModels.contains(where: { $0.modality == .llmVLM && loadedModelIds.contains($0.id) })
     }
 
-    let customModelsDefaultsKey = "easycolab.macos.custom_models.v1"
+    let customModelsDefaultsKey = "epochdesk.macos.custom_models.v1"
 
     init() {
         refreshDefaultReadyStatus()
@@ -937,7 +937,7 @@ class StudioViewModel: ObservableObject {
             }
         }
         languageObserver = NotificationCenter.default.addObserver(
-            forName: .easyColabLanguageDidChange,
+            forName: .epochDeskLanguageDidChange,
             object: nil,
             queue: .main
         ) { [weak self] _ in
@@ -1053,7 +1053,7 @@ class StudioViewModel: ObservableObject {
         guard SameOriginAdminRedirect.permits(url, from: URL(string: normalizedBaseURL)),
               !adminPassword.isEmpty else { throw URLError(.userAuthenticationRequired) }
         var request = URLRequest(url: url)
-        let encoded = Data("easycolab:\(adminPassword)".utf8).base64EncodedString()
+        let encoded = Data("epochdesk:\(adminPassword)".utf8).base64EncodedString()
         request.setValue("Basic " + encoded, forHTTPHeaderField: "Authorization")
         return request
     }

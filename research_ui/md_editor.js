@@ -1,4 +1,4 @@
-/* EasyColab Research Cockpit: shared Markdown editor (vendored Vditor, works offline) */
+/* EpochDesk Research Cockpit: shared Markdown editor (vendored Vditor, works offline) */
 
 const MdEditor = (() => {
   const CDN = "/vendor/vditor";
@@ -127,7 +127,7 @@ const MdEditor = (() => {
     }
   }
 
-  document.addEventListener("easycolab-theme", () => {
+  document.addEventListener("epochdesk-theme", () => {
     const args = themeArgs(isDark());
     live.forEach((editor) => editor.setTheme(...args));
   });

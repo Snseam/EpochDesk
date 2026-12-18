@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Local Headless Google Colab Bridge for EasyColab macOS App.
+Local Headless Google Colab Bridge for EpochDesk macOS App.
 Powered by google-colab-cli (inspired by FireTable/comfy-colab-kit).
 Supports:
   - auth_status : Check OAuth login state, real CU balance, hourly burn rate, and active VMs
@@ -157,12 +157,12 @@ def _has_valid_token() -> bool:
 PKCE_VERIFIER_PATH = os.path.expanduser("~/.config/colab-cli/pkce_verifier.txt")
 ACCOUNT_PROFILE_CACHE_PATH = os.path.expanduser("~/.config/colab-cli/account_profile.json")
 ACCOUNTS_STORE_DIR = os.environ.get(
-    "EASYCOLAB_ACCOUNTS_DIR",
-    os.path.expanduser("~/Library/Application Support/EasyColab/accounts"),
+    "EPOCHDESK_ACCOUNTS_DIR",
+    os.path.expanduser("~/Library/Application Support/EpochDesk/accounts"),
 )
 SSH_KEY_DIR = os.environ.get(
-    "EASYCOLAB_SSH_DIR",
-    os.path.expanduser("~/Library/Application Support/EasyColab/ssh"),
+    "EPOCHDESK_SSH_DIR",
+    os.path.expanduser("~/Library/Application Support/EpochDesk/ssh"),
 )
 
 
@@ -279,7 +279,7 @@ def _resolve_account_entry(identifier: str) -> dict | None:
 
 
 def _select_runtime_account(account_id: str):
-    """若指定了 --account / EASYCOLAB_ACCOUNT，临时将当前进程指向该账号的 token 文件。"""
+    """若指定了 --account / EPOCHDESK_ACCOUNT，临时将当前进程指向该账号的 token 文件。"""
     global TOKEN_CONFIG_PATH
     if not account_id:
         return
@@ -522,7 +522,7 @@ def _build_rclone_drive_conf(token_path: str = TOKEN_CONFIG_PATH) -> str:
         if raw.get("expiry"):
             tok_obj["expiry"] = raw["expiry"]
         lines = [
-            "[easycolab_gdrive]",
+            "[epochdesk_gdrive]",
             "type = drive",
             f"client_id = {client_id}",
             f"client_secret = {raw.get('client_secret', '')}",
@@ -702,7 +702,7 @@ def _candidate_shapes_for_accel(accel: Accelerator) -> list:
     return [primary, None] if primary is not None else [None]
 
 
-def _session_from_listed_assignment(a, session_name: str = "easycolab", existing: SessionState | None = None) -> SessionState:
+def _session_from_listed_assignment(a, session_name: str = "epochdesk", existing: SessionState | None = None) -> SessionState:
     return SessionState(
         name=existing.name if existing and getattr(existing, "name", None) else session_name,
         token=a.runtime_proxy_info.token,
@@ -721,7 +721,7 @@ def _session_from_listed_assignment(a, session_name: str = "easycolab", existing
     )
 
 
-def _try_adopt_matching_cloud_assignment(accel: Accelerator, session_name: str = "easycolab") -> SessionState | None:
+def _try_adopt_matching_cloud_assignment(accel: Accelerator, session_name: str = "epochdesk") -> SessionState | None:
     """
     当 POST /tun/m/assign 出现网关 504 / ReadTimeout / 503 重试时，立即核对云端真实 list_assignments()：
     若 Google 后端实际上已在后台完成该型号机器分配，直接纳管返回，杜绝产生孤儿机器占满高配 GPU 名额。
@@ -741,7 +741,7 @@ def _try_adopt_matching_cloud_assignment(accel: Accelerator, session_name: str =
 
 @contextlib.contextmanager
 def _single_shot_colab_assign():
-    """禁用 colab_cli 内部静默阻塞 70 秒的英文重试循环，交由 EasyColab 透明重试并实时对账云端分配"""
+    """禁用 colab_cli 内部静默阻塞 70 秒的英文重试循环，交由 EpochDesk 透明重试并实时对账云端分配"""
     prev_retries = os.environ.get("COLAB_CLI_ASSIGN_RETRIES")
     os.environ["COLAB_CLI_ASSIGN_RETRIES"] = "0"
     try:
@@ -950,7 +950,7 @@ def _acquire_target_session(
     retry_delay: float = 15.0,
 ) -> SessionState:
     """复用账号下匹配回退链的健康实例；否则释放异构/失效实例后按回退链分配新实例。"""
-    session_name = "easycolab"
+    session_name = "epochdesk"
     gpu_chain = _parse_gpu_priority_chain(gpu_type, fallback_gpus)
     allowed_accels = [_resolve_gpu_accel(g) for g in gpu_chain]
     requested_accel = allowed_accels[0]
@@ -1051,7 +1051,7 @@ def cmd_wake(
     max_uptime_minutes: int = 0,
 ):
     """
-    无浏览器一键唤醒 Colab GPU 并自动部署 EasyColab 多模型服务端：
+    无浏览器一键唤醒 Colab GPU 并自动部署 EpochDesk 多模型服务端：
     1. 支持按 GPU 优先级链自动回退与多轮排队重试（例如 G4 → A100 → L4）
     2. 全量云端分配对账：遍历账号下全部云端 assignments（含未在本地登记的孤儿实例），优先复用同型号或链内健康实例，
        并彻底释放异构/残留孤儿实例且等待配额归零，杜绝孤儿机器占满 G4/H100 单实例配额导致 503/412
@@ -1065,36 +1065,36 @@ def cmd_wake(
         return
 
     import getpass
-    password = os.environ.pop("EASYCOLAB_ADMIN_PASSWORD", "")
-    raw_idle_min = os.environ.get("EASYCOLAB_IDLE_TIMEOUT_MINUTES", "").strip()
+    password = os.environ.pop("EPOCHDESK_ADMIN_PASSWORD", "")
+    raw_idle_min = os.environ.get("EPOCHDESK_IDLE_TIMEOUT_MINUTES", "").strip()
     try:
         initial_idle_minutes = int(raw_idle_min) if raw_idle_min != "" else None
     except ValueError:
         initial_idle_minutes = None
-    cost_guard_enabled = os.environ.get("EASYCOLAB_COST_GUARD_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")
+    cost_guard_enabled = os.environ.get("EPOCHDESK_COST_GUARD_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")
     if session_cu_cap <= 0:
         try:
-            session_cu_cap = max(0.0, float(os.environ.get("EASYCOLAB_SESSION_CU_CAP", "0") or 0))
+            session_cu_cap = max(0.0, float(os.environ.get("EPOCHDESK_SESSION_CU_CAP", "0") or 0))
         except ValueError:
             session_cu_cap = 0.0
     if balance_floor_cu <= 0:
         try:
-            balance_floor_cu = max(0.0, float(os.environ.get("EASYCOLAB_BALANCE_FLOOR_CU", "0") or 0))
+            balance_floor_cu = max(0.0, float(os.environ.get("EPOCHDESK_BALANCE_FLOOR_CU", "0") or 0))
         except ValueError:
             balance_floor_cu = 0.0
     if max_uptime_minutes <= 0:
         try:
-            max_uptime_minutes = max(0, int(os.environ.get("EASYCOLAB_MAX_UPTIME_MINUTES", "0") or 0))
+            max_uptime_minutes = max(0, int(os.environ.get("EPOCHDESK_MAX_UPTIME_MINUTES", "0") or 0))
         except ValueError:
             max_uptime_minutes = 0
     if not fallback_gpus:
-        fallback_gpus = os.environ.get("EASYCOLAB_FALLBACK_GPUS", "").strip()
+        fallback_gpus = os.environ.get("EPOCHDESK_FALLBACK_GPUS", "").strip()
     if retry_rounds <= 1:
-        raw_rounds = os.environ.get("EASYCOLAB_RETRY_ROUNDS", "").strip()
+        raw_rounds = os.environ.get("EPOCHDESK_RETRY_ROUNDS", "").strip()
         if raw_rounds.isdigit():
             retry_rounds = max(1, int(raw_rounds))
     if retry_delay == 15.0:
-        raw_delay = os.environ.get("EASYCOLAB_RETRY_DELAY", "").strip()
+        raw_delay = os.environ.get("EPOCHDESK_RETRY_DELAY", "").strip()
         try:
             if raw_delay:
                 retry_delay = float(raw_delay)
@@ -1137,12 +1137,12 @@ def cmd_wake(
         contents.upload(os.path.join(os.path.dirname(app_py_path), "runtime_auth.py"), "content/runtime_auth.py")
         rclone_conf_text = _build_rclone_drive_conf()
         if rclone_conf_text:
-            tmp_rc_fd, tmp_rc_path = tempfile.mkstemp(prefix="easycolab_rc_", suffix=".conf")
+            tmp_rc_fd, tmp_rc_path = tempfile.mkstemp(prefix="epochdesk_rc_", suffix=".conf")
             try:
                 with os.fdopen(tmp_rc_fd, "w", encoding="utf-8") as rcf:
                     rcf.write(rclone_conf_text)
                 os.chmod(tmp_rc_path, 0o600)
-                contents.upload(tmp_rc_path, "content/.easycolab_rclone.conf")
+                contents.upload(tmp_rc_path, "content/.epochdesk_rclone.conf")
             except Exception:
                 pass
             finally:
@@ -1168,7 +1168,7 @@ if not shutil.which("nginx"):
 
 # 0. 清理旧实例可能残留的公共 ADC 失效 rclone 配置；若未通过原生 DriveFS 挂载且用户配置了自有 OAuth rclone，则启用备用挂载
 rc_existing = os.path.expanduser("~/.config/rclone/rclone.conf")
-rc_stage = "/content/.easycolab_rclone.conf"
+rc_stage = "/content/.epochdesk_rclone.conf"
 if os.path.exists(rc_stage):
     rc_dir = os.path.expanduser("~/.config/rclone")
     os.makedirs(rc_dir, mode=0o700, exist_ok=True)
@@ -1194,12 +1194,12 @@ if not _native_drive_ok and os.path.exists(rc_existing):
             check=False,
         )
     if shutil.which("rclone") and not os.path.ismount("/content/drive/MyDrive"):
-        mk_res = subprocess.run(["rclone", "mkdir", "easycolab_gdrive:EasyColab_Drive"], check=False)
+        mk_res = subprocess.run(["rclone", "mkdir", "epochdesk_gdrive:EpochDesk_Drive"], check=False)
         if mk_res.returncode == 0 and os.path.exists("/dev/fuse") and (shutil.which("fusermount3") or shutil.which("fusermount")):
             os.makedirs("/content/drive/MyDrive", exist_ok=True)
             subprocess.Popen(
                 [
-                    "rclone", "mount", "easycolab_gdrive:EasyColab_Drive", "/content/drive/MyDrive",
+                    "rclone", "mount", "epochdesk_gdrive:EpochDesk_Drive", "/content/drive/MyDrive",
                     "--vfs-cache-mode", "writes",
                     "--vfs-write-back", "3s",
                     "--dir-cache-time", "15s",
@@ -1244,22 +1244,22 @@ subprocess.run(["pkill", "-f", "llama-server"], check=False)
 time.sleep(1)
 
 # 3. 后台启动 /content/app.py 并等待 gradio.live 链接生成
-log_path = "/content/easycolab_server.log"
+log_path = "/content/epochdesk_server.log"
 if os.path.exists(log_path):
     os.remove(log_path)
 
 with open(log_path, "w") as out_f:
-    child_env = {**os.environ, "EASYCOLAB_ADMIN_PASSWORD": admin_password}
+    child_env = {**os.environ, "EPOCHDESK_ADMIN_PASSWORD": admin_password}
     if INITIAL_IDLE_MINUTES is not None:
-        child_env["EASYCOLAB_IDLE_TIMEOUT_MINUTES"] = str(INITIAL_IDLE_MINUTES)
-    child_env["EASYCOLAB_COST_GUARD_ENABLED"] = "1" if REMOTE_COST_GUARD_ENABLED else "0"
-    child_env["EASYCOLAB_SESSION_CU_CAP"] = str(REMOTE_SESSION_CU_CAP)
-    child_env["EASYCOLAB_BALANCE_FLOOR_CU"] = str(REMOTE_BALANCE_FLOOR_CU)
-    child_env["EASYCOLAB_INITIAL_BALANCE_CU"] = str(REMOTE_INITIAL_BALANCE_CU)
-    child_env["EASYCOLAB_MAX_UPTIME_MINUTES"] = str(REMOTE_MAX_UPTIME_MINUTES)
+        child_env["EPOCHDESK_IDLE_TIMEOUT_MINUTES"] = str(INITIAL_IDLE_MINUTES)
+    child_env["EPOCHDESK_COST_GUARD_ENABLED"] = "1" if REMOTE_COST_GUARD_ENABLED else "0"
+    child_env["EPOCHDESK_SESSION_CU_CAP"] = str(REMOTE_SESSION_CU_CAP)
+    child_env["EPOCHDESK_BALANCE_FLOOR_CU"] = str(REMOTE_BALANCE_FLOOR_CU)
+    child_env["EPOCHDESK_INITIAL_BALANCE_CU"] = str(REMOTE_INITIAL_BALANCE_CU)
+    child_env["EPOCHDESK_MAX_UPTIME_MINUTES"] = str(REMOTE_MAX_UPTIME_MINUTES)
     subprocess.Popen([sys.executable, "-u", "/content/app.py"], cwd="/content", env=child_env, stdout=out_f, stderr=subprocess.STDOUT)
 
-url_re = re.compile(r"^EasyColab URL: (https://[a-zA-Z0-9-]+\.gradio\.live)$", re.MULTILINE)
+url_re = re.compile(r"^EpochDesk URL: (https://[a-zA-Z0-9-]+\.gradio\.live)$", re.MULTILINE)
 found_url = None
 for _ in range(90):
     time.sleep(2)
@@ -1299,7 +1299,7 @@ else:
             try:
                 # Each retry gets its own single-use file. The password never
                 # enters the execute_request source or the streamed wake log.
-                stage = ".easycolab-management-" + uuid.uuid4().hex
+                stage = ".epochdesk-management-" + uuid.uuid4().hex
                 with tempfile.TemporaryDirectory() as directory:
                     password_file = os.path.join(directory, "management")
                     with open(password_file, "w", encoding="ascii") as stream:
@@ -1343,7 +1343,7 @@ else:
 _BARE_GUARD_CODE = r"""
 import json, os, threading, time
 
-def _easycolab_bare_guard(rate_cu_h, cap_cu, floor_cu, initial_balance, max_minutes):
+def _epochdesk_bare_guard(rate_cu_h, cap_cu, floor_cu, initial_balance, max_minutes):
     t0 = time.time()
     state = {"rate_cu_h": rate_cu_h, "cap_cu": cap_cu, "floor_cu": floor_cu, "max_minutes": max_minutes}
     while True:
@@ -1364,15 +1364,15 @@ def _easycolab_bare_guard(rate_cu_h, cap_cu, floor_cu, initial_balance, max_minu
                 runtime.unassign()
             except Exception as err:
                 state["unassign_failed"] = repr(err)
-        with open("/content/.easycolab_guard.json", "w") as fh:
+        with open("/content/.epochdesk_guard.json", "w") as fh:
             json.dump(state, fh)
         if reason:
             return
 
-if not globals().get("_EASYCOLAB_BARE_GUARD_STARTED"):
-    _EASYCOLAB_BARE_GUARD_STARTED = True
+if not globals().get("_EPOCHDESK_BARE_GUARD_STARTED"):
+    _EPOCHDESK_BARE_GUARD_STARTED = True
     threading.Thread(
-        target=_easycolab_bare_guard,
+        target=_epochdesk_bare_guard,
         args=(GUARD_RATE, GUARD_CAP, GUARD_FLOOR, GUARD_INITIAL_BALANCE, GUARD_MAX_MINUTES),
         daemon=True,
     ).start()
@@ -1475,7 +1475,7 @@ def _sync_and_adopt_sessions():
     if not local_sessions and assignments:
         a0 = assignments[0]
         s_auto = SessionState(
-            name="easycolab",
+            name="epochdesk",
             token=a0.runtime_proxy_info.token,
             url=a0.runtime_proxy_info.url,
             endpoint=a0.endpoint,
@@ -1487,7 +1487,7 @@ def _sync_and_adopt_sessions():
         )
         with _quiet_colab_cli():
             state.store.add(s_auto)
-        local_sessions = {"easycolab": s_auto}
+        local_sessions = {"epochdesk": s_auto}
 
     for s in list(local_sessions.values()):
         changed = False
@@ -1611,7 +1611,7 @@ def _open_colab_proxy_ws(s: SessionState, kernel_id: str, timeout_s: float = 15.
         f"X-Colab-Runtime-Proxy-Token: {s.token}",
         f"Authorization: Bearer {s.token}",
         "X-Colab-Client-Agent: vscode",
-        "User-Agent: EasyColab/2.0",
+        "User-Agent: EpochDesk/0.1.0",
     ]
     return websocket.create_connection(
         ws_url,
@@ -1647,13 +1647,13 @@ def _drain_proxy_ws_frames(ws: websocket.WebSocket, wait_s: float = 1.0, stop_on
 def _send_proxy_ws_heartbeat(ws: websocket.WebSocket, session_id: str, touch_client_hb: bool = False) -> bool:
     """在已打开的外部 Runtime Proxy WebSocket 上发送 Ping 与 Jupyter execute_request，刷新代理与内核活跃度"""
     msg_id = uuid.uuid4().hex
-    hb_file = "/tmp/.easycolab_client_hb" if touch_client_hb else "/tmp/.easycolab_proxy_hb"
-    code = f"import pathlib; pathlib.Path('{hb_file}').touch(); _easycolab_hb = 1"
+    hb_file = "/tmp/.epochdesk_client_hb" if touch_client_hb else "/tmp/.epochdesk_proxy_hb"
+    code = f"import pathlib; pathlib.Path('{hb_file}').touch(); _epochdesk_hb = 1"
     msg = {
         "channel": "shell",
         "header": {
             "msg_id": msg_id,
-            "username": "easycolab",
+            "username": "epochdesk",
             "session": session_id,
             "date": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
             "msg_type": "execute_request",
@@ -1672,7 +1672,7 @@ def _send_proxy_ws_heartbeat(ws: websocket.WebSocket, session_id: str, touch_cli
     }
     try:
         ws.settimeout(10.0)
-        ws.ping("easycolab")
+        ws.ping("epochdesk")
         ws.send(json.dumps(msg))
         return _drain_proxy_ws_frames(ws, wait_s=2.0, stop_on_msg_id=msg_id)
     except Exception:
@@ -1739,7 +1739,7 @@ def cmd_keepalive_daemon():
     - 每 25 秒在长连接上发送一次 WebSocket Ping + Jupyter execute_request 脉冲；
     - 每 45 秒调用 /tun/m/<endpoint>/keep-alive/ 并拉取实时 CU 余额/速率，通过 KEEPALIVE_JSON: 行流式推送给客户端；
     - 在代理 Token 临近过期 (<10 分钟) 或连接断开时自动刷新 runtimeProxyInfo 并无缝重连；
-    - 监听父进程 stdin 管道 EOF 与进程生命周期：一旦 EasyColab.app 断开实例或退出，立即关闭 WebSocket 并零残留退出。
+    - 监听父进程 stdin 管道 EOF 与进程生命周期：一旦 EpochDesk.app 断开实例或退出，立即关闭 WebSocket 并零残留退出。
     """
     stop_event = threading.Event()
     initial_ppid = os.getppid()
@@ -1967,13 +1967,13 @@ def cmd_exec(command: str, mode: str = "shell", timeout: int = 120):
                 "except Exception:\n"
                 "    _ec_rc = 1\n"
                 "    _ec_err.write(traceback.format_exc())\n"
-                "print('__EASYCOLAB_EXEC_JSON__' + json.dumps({'exit_code': _ec_rc, 'stdout': _ec_out.getvalue(), 'stderr': _ec_err.getvalue()}, ensure_ascii=False))\n"
+                "print('__EPOCHDESK_EXEC_JSON__' + json.dumps({'exit_code': _ec_rc, 'stdout': _ec_out.getvalue(), 'stderr': _ec_err.getvalue()}, ensure_ascii=False))\n"
             )
         else:
             wrapped_code = (
                 "import json, subprocess\n"
                 f"_p = subprocess.run({command!r}, shell=True, cwd='/content', capture_output=True, text=True, timeout={max(5, int(timeout))})\n"
-                "print('__EASYCOLAB_EXEC_JSON__' + json.dumps({'exit_code': _p.returncode, 'stdout': _p.stdout, 'stderr': _p.stderr}, ensure_ascii=False))\n"
+                "print('__EPOCHDESK_EXEC_JSON__' + json.dumps({'exit_code': _p.returncode, 'stdout': _p.stdout, 'stderr': _p.stderr}, ensure_ascii=False))\n"
             )
 
         with _quiet_colab_cli():
@@ -2000,9 +2000,9 @@ def cmd_exec(command: str, mode: str = "shell", timeout: int = 120):
             txt = out.get("text", "")
             if txt:
                 for line in txt.splitlines():
-                    if line.startswith("__EASYCOLAB_EXEC_JSON__"):
+                    if line.startswith("__EPOCHDESK_EXEC_JSON__"):
                         try:
-                            parsed_res = json.loads(line[len("__EASYCOLAB_EXEC_JSON__"):])
+                            parsed_res = json.loads(line[len("__EPOCHDESK_EXEC_JSON__"):])
                         except Exception:
                             pass
                     else:
@@ -2095,8 +2095,8 @@ def cmd_download(remote_path: str, local_path: str):
 # P1-4: 本地 SSH / 端口转发模式（免公网 Tunnel，基于 Colab 官方 /colab/ssh WebSocket）
 # ==============================================================================
 
-def _ensure_easycolab_ssh_identity(identity: str = "") -> str:
-    """优先使用指定私钥或用户已有 ~/.ssh/id_ed25519，否则自动生成 EasyColab 专用 ed25519 密钥对。"""
+def _ensure_epochdesk_ssh_identity(identity: str = "") -> str:
+    """优先使用指定私钥或用户已有 ~/.ssh/id_ed25519，否则自动生成 EpochDesk 专用 ed25519 密钥对。"""
     if identity:
         expanded = os.path.abspath(os.path.expanduser(identity))
         if not os.path.exists(expanded):
@@ -2112,7 +2112,7 @@ def _ensure_easycolab_ssh_identity(identity: str = "") -> str:
     key_path = os.path.join(SSH_KEY_DIR, "id_ed25519")
     if not os.path.isfile(key_path):
         subprocess.run(
-            ["ssh-keygen", "-t", "ed25519", "-N", "", "-C", "easycolab-local-tunnel", "-f", key_path],
+            ["ssh-keygen", "-t", "ed25519", "-N", "", "-C", "epochdesk-local-tunnel", "-f", key_path],
             check=True,
             capture_output=True,
             text=True,
@@ -2156,7 +2156,7 @@ def cmd_ssh_proxy(identity: str = ""):
     from colab_cli.commands import ssh as colab_ssh
 
     s = _get_active_session_or_raise()
-    key_path = _ensure_easycolab_ssh_identity(identity)
+    key_path = _ensure_epochdesk_ssh_identity(identity)
     pubkey = colab_ssh._resolve_pubkey(key_path)
     ws = colab_ssh._connect_websocket(colab_ssh._build_ws_url(s), pubkey)
     rc = colab_ssh._bridge_proxy_mode(ws)
@@ -2317,7 +2317,7 @@ def _supervise_forward(proc, err_tail: list[str], stop_event: threading.Event, i
 def cmd_forward(specs: list[str], identity: str = "", account: str = "", reverse_specs: list[str] | None = None):
     """
     启动免公网隧道的本地 SSH 端口转发守护进程：
-    --spec 将远端 Colab 端口（如 7860 EasyColab、28188 ComfyUI、6006 TensorBoard）映射到本地 127.0.0.1；
+    --spec 将远端 Colab 端口（如 7860 EpochDesk、28188 ComfyUI、6006 TensorBoard）映射到本地 127.0.0.1；
     --reverse 把本机端口（如 8790 科研驾驶舱）反向映射到 Colab 的 127.0.0.1，让远端训练脚本把指标实时回传。
     """
     reverse_specs = reverse_specs or []
@@ -2330,7 +2330,7 @@ def cmd_forward(specs: list[str], identity: str = "", account: str = "", reverse
         reverse_pairs = _parse_forward_specs(reverse_specs) if reverse_specs else []
         _require_reverse_targets_listening(reverse_pairs)
         s = _get_active_session_or_raise()
-        key_path = _ensure_easycolab_ssh_identity(identity)
+        key_path = _ensure_epochdesk_ssh_identity(identity)
         ssh_bin = shutil.which("ssh")
         if not ssh_bin:
             raise RuntimeError("本机未找到 OpenSSH 客户端 (ssh)")
@@ -2524,8 +2524,8 @@ def cmd_account_export(identifier: str = ""):
 
 
 def cmd_account_import(email: str, label: str = "", activate: bool = False):
-    """从环境变量 EASYCOLAB_IMPORT_TOKEN_JSON 或 stdin 安全导入账号凭证（供 Keychain 恢复）。"""
-    tok_txt = os.environ.pop("EASYCOLAB_IMPORT_TOKEN_JSON", "").strip()
+    """从环境变量 EPOCHDESK_IMPORT_TOKEN_JSON 或 stdin 安全导入账号凭证（供 Keychain 恢复）。"""
+    tok_txt = os.environ.pop("EPOCHDESK_IMPORT_TOKEN_JSON", "").strip()
     if not tok_txt and not sys.stdin.isatty():
         tok_txt = sys.stdin.read().strip()
     if not tok_txt:
@@ -2572,7 +2572,7 @@ def main(argv=None):
     parser.add_argument(
         "--account",
         type=str,
-        default=os.environ.get("EASYCOLAB_ACCOUNT", ""),
+        default=os.environ.get("EPOCHDESK_ACCOUNT", ""),
         help="Optional saved Google account email or label",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)

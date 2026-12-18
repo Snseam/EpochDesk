@@ -47,7 +47,7 @@ final class ResearchWebViewController: NSObject, WKNavigationDelegate, WKUIDeleg
 
         let config = WKWebViewConfiguration()
         let contentController = WKUserContentController()
-        contentController.add(WeakScriptMessageHandler(self), name: "easycolabNative")
+        contentController.add(WeakScriptMessageHandler(self), name: "epochdeskNative")
         config.userContentController = contentController
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
         config.defaultWebpagePreferences.allowsContentJavaScript = true
@@ -71,7 +71,7 @@ final class ResearchWebViewController: NSObject, WKNavigationDelegate, WKUIDeleg
     func pruneClosedTabs(keeping ids: Set<UUID>) {
         for key in Array(webViews.keys) where !ids.contains(key) {
             if let wv = webViews.removeValue(forKey: key) {
-                wv.configuration.userContentController.removeScriptMessageHandler(forName: "easycolabNative")
+                wv.configuration.userContentController.removeScriptMessageHandler(forName: "epochdeskNative")
                 wv.stopLoading()
             }
             loadedURLs.removeValue(forKey: key)
@@ -82,7 +82,7 @@ final class ResearchWebViewController: NSObject, WKNavigationDelegate, WKUIDeleg
     func applyThemeToAllWebViews(isDark: Bool) {
         let theme = isDark ? "dark" : "light"
         currentTheme = theme
-        let js = "window.setEasyColabTheme?.('\(theme)');"
+        let js = "window.setEpochDeskTheme?.('\(theme)');"
         for wv in webViews.values {
             wv.evaluateJavaScript(js, completionHandler: nil)
         }
@@ -100,7 +100,7 @@ final class ResearchWebViewController: NSObject, WKNavigationDelegate, WKUIDeleg
     // MARK: - WKNavigationDelegate
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        let js = "window.setEasyColabTheme?.('\(currentTheme)');"
+        let js = "window.setEpochDeskTheme?.('\(currentTheme)');"
         webView.evaluateJavaScript(js, completionHandler: nil)
     }
 
@@ -148,10 +148,10 @@ final class ResearchWebViewController: NSObject, WKNavigationDelegate, WKUIDeleg
         completionHandler(response == .OK ? panel.urls : nil)
     }
 
-    // MARK: - WKScriptMessageHandler ("easycolabNative")
+    // MARK: - WKScriptMessageHandler ("epochdeskNative")
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.name == "easycolabNative" else { return }
+        guard message.name == "epochdeskNative" else { return }
         var bodyDict: [String: Any]?
         if let dict = message.body as? [String: Any] {
             bodyDict = dict

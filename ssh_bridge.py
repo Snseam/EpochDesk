@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-EasyColab Agentless SSH Compute Provider (`ssh_bridge.py`)
+EpochDesk Agentless SSH Compute Provider (`ssh_bridge.py`)
 
 Features:
   - Zero server-side installation required (pure OpenSSH + ControlMaster multiplexing)
   - Auto-parses `~/.ssh/config` (including `Include`, `ProxyJump`, `IdentityFile`) and
-    merges custom profiles saved in `~/Library/Application Support/EasyColab/config/ssh_hosts.json`
+    merges custom profiles saved in `~/Library/Application Support/EpochDesk/config/ssh_hosts.json`
   - Single-command batched hardware telemetry: multi-GPU `nvidia-smi` (index, name, util,
     VRAM, temp, power, per-GPU user processes), RAM, Disk, `tmux` sessions, `SLURM` jobs,
     and `conda` environments
@@ -38,15 +38,15 @@ from typing import Any
 
 APP_SUPPORT_DIR = Path(
     os.environ.get(
-        "EASYCOLAB_APP_SUPPORT_DIR",
-        os.path.expanduser("~/Library/Application Support/EasyColab"),
+        "EPOCHDESK_APP_SUPPORT_DIR",
+        os.path.expanduser("~/Library/Application Support/EpochDesk"),
     )
 )
 CONFIG_DIR = APP_SUPPORT_DIR / "config"
 CUSTOM_HOSTS_FILE = CONFIG_DIR / "ssh_hosts.json"
 FORWARDS_STATE_FILE = APP_SUPPORT_DIR / "ssh_forwards.json"
 # Keep ControlPath short (<104 bytes on macOS) to avoid Unix domain socket length errors
-CONTROL_DIR = Path(os.environ.get("EASYCOLAB_SSH_CTL_DIR", "/tmp/easycolab_ssh_ctl"))
+CONTROL_DIR = Path(os.environ.get("EPOCHDESK_SSH_CTL_DIR", "/tmp/epochdesk_ssh_ctl"))
 
 
 def _ensure_dirs() -> None:
@@ -194,7 +194,7 @@ def save_custom_hosts(hosts_map: dict[str, dict[str, Any]]) -> None:
 
 
 def list_hosts(ssh_config_path: str | None = None) -> list[dict[str, Any]]:
-    cfg = Path(ssh_config_path or os.environ.get("EASYCOLAB_SSH_CONFIG", "~/.ssh/config"))
+    cfg = Path(ssh_config_path or os.environ.get("EPOCHDESK_SSH_CONFIG", "~/.ssh/config"))
     parsed = _parse_ssh_config_file(cfg)
     custom = load_custom_hosts()
 
@@ -877,7 +877,7 @@ def transfer_file(alias: str, local_path: str, remote_path: str, *, direction: s
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="EasyColab Agentless SSH Compute Bridge")
+    parser = argparse.ArgumentParser(description="EpochDesk Agentless SSH Compute Bridge")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("hosts")

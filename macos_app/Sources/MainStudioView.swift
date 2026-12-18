@@ -101,7 +101,7 @@ struct MainStudioView: View {
                 }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openEasyColabGuide)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .openEpochDeskGuide)) { _ in
             vm.openOnboardingGuide(step: 0)
         }
         .alert(L("释放所有 Colab 实例？", "Release All Colab Instances?"), isPresented: $vm.showDisconnectConfirm) {

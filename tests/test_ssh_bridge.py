@@ -59,7 +59,7 @@ def test_custom_hosts_merge_and_delete(tmp_path, monkeypatch):
     monkeypatch.setattr(ssh_bridge, "CUSTOM_HOSTS_FILE", tmp_path / "config" / "ssh_hosts.json")
     cfg = tmp_path / "ssh_config"
     cfg.write_text("Host uni-gpu\n  HostName 192.168.1.9\n  User alice\n", encoding="utf-8")
-    monkeypatch.setenv("EASYCOLAB_SSH_CONFIG", str(cfg))
+    monkeypatch.setenv("EPOCHDESK_SSH_CONFIG", str(cfg))
 
     rc = ssh_bridge.main(
         [

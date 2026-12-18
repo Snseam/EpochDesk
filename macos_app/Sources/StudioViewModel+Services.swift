@@ -82,8 +82,8 @@ extension StudioViewModel {
             "Initializing local Colab bridge Python dependencies for first-time setup (~15–30s)..."
         )
         liveConsoleLines.append(L(
-            "[本地初始化] 正在于 ~/Library/Application Support/EasyColab/venv 安装 google-colab-cli 依赖...",
-            "[Local Init] Installing google-colab-cli dependencies in ~/Library/Application Support/EasyColab/venv..."
+            "[本地初始化] 正在于 ~/Library/Application Support/EpochDesk/venv 安装 google-colab-cli 依赖...",
+            "[Local Init] Installing google-colab-cli dependencies in ~/Library/Application Support/EpochDesk/venv..."
         ))
 
         let ok = await Task.detached(priority: .userInitiated) { () -> Bool in
@@ -376,11 +376,11 @@ extension StudioViewModel {
         let effectiveCap = self.costGuardEnabled ? self.sessionCULimit : 0.0
         let effectiveFloor = self.costGuardEnabled ? self.balanceFloorCU : 0.0
         proc.environment = ProcessInfo.processInfo.environment.merging([
-            "EASYCOLAB_ADMIN_PASSWORD": password,
-            "EASYCOLAB_IDLE_TIMEOUT_MINUTES": "\(idleMin)",
-            "EASYCOLAB_COST_GUARD_ENABLED": self.costGuardEnabled ? "1" : "0",
-            "EASYCOLAB_SESSION_CU_CAP": "\(effectiveCap)",
-            "EASYCOLAB_BALANCE_FLOOR_CU": "\(effectiveFloor)"
+            "EPOCHDESK_ADMIN_PASSWORD": password,
+            "EPOCHDESK_IDLE_TIMEOUT_MINUTES": "\(idleMin)",
+            "EPOCHDESK_COST_GUARD_ENABLED": self.costGuardEnabled ? "1" : "0",
+            "EPOCHDESK_SESSION_CU_CAP": "\(effectiveCap)",
+            "EPOCHDESK_BALANCE_FLOOR_CU": "\(effectiveFloor)"
         ]) { _, new in new }
         proc.arguments = [
             script, "wake",
@@ -964,7 +964,7 @@ extension StudioViewModel {
                 guard let url = URL(string: "\(host)\(qpath)") else { continue }
                 var req = URLRequest(url: url)
                 req.timeoutInterval = 10
-                req.setValue("EasyColab-macOS/2.0", forHTTPHeaderField: "User-Agent")
+                req.setValue("EpochDesk-macOS/0.1.0", forHTTPHeaderField: "User-Agent")
                 if !tok.isEmpty {
                     req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
                 }
@@ -1070,7 +1070,7 @@ extension StudioViewModel {
             guard let url = URL(string: "\(host)/api/models/\(cleanId)?blobs=true") else { continue }
             var req = URLRequest(url: url)
             req.timeoutInterval = 12
-            req.setValue("EasyColab-macOS/2.0", forHTTPHeaderField: "User-Agent")
+            req.setValue("EpochDesk-macOS/0.1.0", forHTTPHeaderField: "User-Agent")
             if !tok.isEmpty {
                 req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
             }
@@ -1184,7 +1184,7 @@ extension StudioViewModel {
             guard let rURL = URL(string: "\(host)/\(rid)/raw/main/README.md") else { continue }
             var rReq = URLRequest(url: rURL)
             rReq.timeoutInterval = 6
-            rReq.setValue("EasyColab-macOS/2.0", forHTTPHeaderField: "User-Agent")
+            rReq.setValue("EpochDesk-macOS/0.1.0", forHTTPHeaderField: "User-Agent")
             if !tok.isEmpty {
                 rReq.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
             }

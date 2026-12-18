@@ -1,4 +1,4 @@
-/* EasyColab Research Cockpit: routing, live sync and the eight research views */
+/* EpochDesk Research Cockpit: routing, live sync and the eight research views */
 
 const $ = (id) => document.getElementById(id);
 const esc = Utils.esc;
@@ -30,7 +30,7 @@ const SECTION_ORDER = [
   "sys",
 ];
 const OTHER_SECTION = "其他";
-const THEME_KEY = "easycolab.theme";
+const THEME_KEY = "epochdesk.theme";
 const X_AXES = [
   ["step", "step"],
   ["epoch", "epoch"],
@@ -161,7 +161,7 @@ const runById = (id) => State.runs.find((r) => r.id === id);
 const byCreatedDesc = (a, b) => (b.created_at || 0) - (a.created_at || 0);
 const workspaceMeta = () =>
   State.workspaces.find((w) => w.name === State.activeWorkspace) || {};
-const hasNativeHost = () => !!window.webkit?.messageHandlers?.easycolabNative;
+const hasNativeHost = () => !!window.webkit?.messageHandlers?.epochdeskNative;
 const terminalBtn = (text, testid) =>
   hasNativeHost()
     ? `<button type="button" class="btn btn-xs" data-action="send-to-terminal" data-arg="${esc(text)}" data-testid="${testid}" title="粘贴到当前终端会话的输入行，不会自动回车">发送到终端</button>`
@@ -308,16 +308,16 @@ function pickMetric(current, keys, preferred) {
 // Theme & native host hooks
 // ---------------------------------------------------------------------------
 
-window.setEasyColabTheme = function (theme) {
+window.setEpochDeskTheme = function (theme) {
   document.documentElement.setAttribute(
     "data-theme",
     theme === "light" ? "light" : "dark",
   );
-  document.dispatchEvent(new CustomEvent("easycolab-theme"));
+  document.dispatchEvent(new CustomEvent("epochdesk-theme"));
 };
 
-window.onEasyColabHostUpdate = function (info) {
-  if (info && info.theme) window.setEasyColabTheme(info.theme);
+window.onEpochDeskHostUpdate = function (info) {
+  if (info && info.theme) window.setEpochDeskTheme(info.theme);
 };
 
 function initTheme() {
@@ -330,13 +330,13 @@ function initTheme() {
   const prefersLight = window.matchMedia?.(
     "(prefers-color-scheme: light)",
   ).matches;
-  window.setEasyColabTheme(saved || (prefersLight ? "light" : "dark"));
+  window.setEpochDeskTheme(saved || (prefersLight ? "light" : "dark"));
   btn.addEventListener("click", () => {
     const next =
       document.documentElement.getAttribute("data-theme") === "light"
         ? "dark"
         : "light";
-    window.setEasyColabTheme(next);
+    window.setEpochDeskTheme(next);
     localStorage.setItem(THEME_KEY, next);
   });
 }

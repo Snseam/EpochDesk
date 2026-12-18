@@ -5,8 +5,8 @@ import SwiftUI
 // MARK: - macOS 菜单栏常驻状态栏控制器（实时显示 CU 燃烧速率、预算告警与一键释放实例）
 
 @MainActor
-final class EasyColabMenuBarController: NSObject {
-    static let shared = EasyColabMenuBarController()
+final class EpochDeskMenuBarController: NSObject {
+    static let shared = EpochDeskMenuBarController()
 
     private var statusItem: NSStatusItem?
     private weak var vm: StudioViewModel?

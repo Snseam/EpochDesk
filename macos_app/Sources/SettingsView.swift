@@ -640,7 +640,7 @@ struct ColabServerSection: View {
             .onSubmit { Task { await vm.checkColabStatus() } }
             .accessibilityIdentifier("colab.serverURLField")
             .accessibilityLabel(L("Colab 服务地址（Gradio URL）", "Colab server URL (Gradio)"))
-            LabeledContent(L("用户名", "Username"), value: "easycolab")
+            LabeledContent(L("用户名", "Username"), value: "epochdesk")
             LabeledContent(L("管理密码", "Admin password")) {
                 HStack(spacing: 6) {
                     SecureField(L("管理密码", "Admin password"), text: $vm.adminPassword)
@@ -829,7 +829,7 @@ struct AgentSettingsTab: View {
                     vm.installAgentSkillToClaude()
                     skillInstallResult = vm.statusMessage
                 }
-                .help(L("把 EasyColab GPU 调度 Skill 写入 ~/.claude/skills/easycolab-gpu/SKILL.md", "Writes the EasyColab GPU skill to ~/.claude/skills/easycolab-gpu/SKILL.md"))
+                .help(L("把 EpochDesk GPU 调度 Skill 写入 ~/.claude/skills/epochdesk-gpu/SKILL.md", "Writes the EpochDesk GPU skill to ~/.claude/skills/epochdesk-gpu/SKILL.md"))
                 .accessibilityIdentifier("settings.agent.installSkillButton")
                 CopyButton(title: L("复制 Skill 模板", "Copy Skill MD"), text: vm.agentSkillMarkdown)
                     .accessibilityIdentifier("settings.agent.copySkillButton")

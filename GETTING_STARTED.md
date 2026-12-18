@@ -1,6 +1,6 @@
-# EasyColab 上手指南
+# EpochDesk 上手指南
 
-EasyColab 用你自己的 Google Colab 额度跑 GPU 实验，训练指标实时回到本机的科研驾驶舱（`http://127.0.0.1:8790`）。这份指南用仓库自带的四个论文复现案例，带你从安装到看到第一组实验结果，大约 30 分钟。
+EpochDesk 用你自己的 Google Colab 额度跑 GPU 实验，训练指标实时回到本机的科研驾驶舱（`http://127.0.0.1:8790`）。这份指南用仓库自带的四个论文复现案例，带你从安装到看到第一组实验结果，大约 30 分钟。
 
 四个案例都在 Colab T4 上实测跑通过，脚本在 [`examples/`](examples/)：
 
@@ -17,17 +17,17 @@ EasyColab 用你自己的 Google Colab 额度跑 GPU 实验，训练指标实时
 
 需要 macOS 13 或更高版本，以及一个有 CU 额度的 Google Colab 账号（Pro、Pro+ 等）。
 
-**直接下载 App**：从 GitHub Releases 下载 `EasyColab.app`，拖进「应用程序」。如果首次打开提示「无法验证开发者」或「已损坏」，在终端执行一次：
+**直接下载 App**：从 GitHub Releases 下载 `EpochDesk.app`，拖进「应用程序」。如果首次打开提示「无法验证开发者」或「已损坏」，在终端执行一次：
 
 ```bash
-xattr -cr /Applications/EasyColab.app
+xattr -cr /Applications/EpochDesk.app
 ```
 
 **从源码编译**：只需要 Xcode Command Line Tools（没有就先执行 `xcode-select --install`）。
 
 ```bash
-git clone https://github.com/wy51ai/easycolab.git
-cd easycolab
+git clone https://github.com/Snseam/EpochDesk.git
+cd EpochDesk
 bash macos_app/build_macos_app.sh --install --run
 ```
 
@@ -36,18 +36,18 @@ bash macos_app/build_macos_app.sh --install --run
 ## 2. 找到示例
 
 - **源码用户**：示例就在仓库的 `examples/` 里，下面的命令都在仓库根目录执行。
-- **App 用户**：在菜单栏选「帮助 → 打开科研示例」。App 会把示例、`research_sdk.py` 和这份指南复制到 `~/Library/Application Support/EasyColab/quickstart/`，并在访达里打开。之后在终端进入这个目录，执行下面的命令：
+- **App 用户**：在菜单栏选「帮助 → 打开科研示例」。App 会把示例、`research_sdk.py` 和这份指南复制到 `~/Library/Application Support/EpochDesk/quickstart/`，并在访达里打开。之后在终端进入这个目录，执行下面的命令：
 
 ```bash
-cd ~/Library/Application\ Support/EasyColab/quickstart
+cd ~/Library/Application\ Support/EpochDesk/quickstart
 ```
 
 复制只在第一次进行，之后你改过的脚本不会被覆盖。想拿到新版 App 自带的示例，删掉 `quickstart` 文件夹后再点一次菜单即可。
 
 ## 3. 打开 App，绑定 Google 账号
 
-1. 打开 EasyColab。驾驶舱服务会自动在 `127.0.0.1:8790` 启动，在 App 的「科研驾驶舱」页面就能看到。
-2. 在左侧边栏「Colab 算力实例」卡片里点「绑定」，在浏览器里授权，再把授权码贴回 App。第一次绑定时，App 会在 `~/Library/Application Support/EasyColab/venv` 安装连接组件，需要一两分钟。
+1. 打开 EpochDesk。驾驶舱服务会自动在 `127.0.0.1:8790` 启动，在 App 的「科研驾驶舱」页面就能看到。
+2. 在左侧边栏「Colab 算力实例」卡片里点「绑定」，在浏览器里授权，再把授权码贴回 App。第一次绑定时，App 会在 `~/Library/Application Support/EpochDesk/venv` 安装连接组件，需要一两分钟。
 
 只用命令行也可以：先执行 `python colab_bridge.py auth_url`，打开输出里的链接授权，再执行 `python colab_bridge.py auth_code <授权码>`。
 
@@ -76,7 +76,7 @@ bash examples/colab.sh tunnel
 ## 6. 上传并开跑
 
 ```bash
-bash examples/colab.sh push        # 上传 research_sdk.py 和示例脚本到 Colab 的 /content/easycolab
+bash examples/colab.sh push        # 上传 research_sdk.py 和示例脚本到 Colab 的 /content/epochdesk
 bash examples/colab.sh run ppo     # 在 Colab 后台启动，立刻返回
 bash examples/colab.sh logs ppo    # 看最近 40 行输出
 ```
@@ -109,7 +109,7 @@ bash examples/colab.sh stop
 
 ## 隧道断了怎么办
 
-驾驶舱连不上时，SDK 会把数据先存在 Colab 的 `~/.easycolab_lab_spool`，训练本身不会中断。重新执行 `bash examples/colab.sh tunnel` 后，再执行：
+驾驶舱连不上时，SDK 会把数据先存在 Colab 的 `~/.epochdesk_lab_spool`，训练本身不会中断。重新执行 `bash examples/colab.sh tunnel` 后，再执行：
 
 ```bash
 bash examples/colab.sh sync
@@ -131,7 +131,7 @@ python3 -m venv .venv-examples
 
 ## 让 Agent 来跑
 
-EasyColab 自带 MCP 服务和 Agent Skill，Claude Code 等 Agent 可以替你完成整个流程：
+EpochDesk 自带 MCP 服务和 Agent Skill，Claude Code 等 Agent 可以替你完成整个流程：
 
 1. 在 App 的「设置 → Agent 与 API」里点「复制 MCP JSON 配置」，粘贴到 Agent 的 MCP 配置里；或点「安装 Agent Skill (~/.claude)」。
 2. 让 Agent 执行上面的 `examples/colab.sh` 命令。出错时脚本会说明原因和修复办法（例如没有运行中的实例、驾驶舱没启动），Agent 可以据此决定下一步。
@@ -157,11 +157,11 @@ run.finish(summary="top1 err 0.12")
 
 | 变量                      | 作用                                  | 默认值                                                              |
 | ------------------------- | ------------------------------------- | ------------------------------------------------------------------- |
-| `EASYCOLAB_RESEARCH_URL`  | 训练脚本把指标发到哪里                | `http://127.0.0.1:8790`                                             |
-| `EASYCOLAB_RESEARCH_PORT` | 本机驾驶舱的端口                      | `8790`                                                              |
-| `EASYCOLAB_HOME`          | `colab.sh` 去哪里找 `colab_bridge.py` | 仓库根目录，其次是 `/Applications/EasyColab.app/Contents/Resources` |
-| `EASYCOLAB_PYTHON`        | `colab.sh` 用哪个 Python              | 仓库 `.venv`，其次是 App 自带的 venv                                |
-| `EASYCOLAB_REMOTE_DIR`    | 示例上传到 Colab 的哪个目录           | `/content/easycolab`                                                |
+| `EPOCHDESK_RESEARCH_URL`  | 训练脚本把指标发到哪里                | `http://127.0.0.1:8790`                                             |
+| `EPOCHDESK_RESEARCH_PORT` | 本机驾驶舱的端口                      | `8790`                                                              |
+| `EPOCHDESK_HOME`          | `colab.sh` 去哪里找 `colab_bridge.py` | 仓库根目录，其次是 `/Applications/EpochDesk.app/Contents/Resources` |
+| `EPOCHDESK_PYTHON`        | `colab.sh` 用哪个 Python              | 仓库 `.venv`，其次是 App 自带的 venv                                |
+| `EPOCHDESK_REMOTE_DIR`    | 示例上传到 Colab 的哪个目录           | `/content/epochdesk`                                                |
 | `IDEA`                    | 启动的 run 关联到哪条假设             | 不关联                                                              |
 
 ## examples/ 里有什么

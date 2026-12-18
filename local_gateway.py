@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-EasyColab Local On-Demand API & ComfyUI Zero-GPU-Idle Gateway
+EpochDesk Local On-Demand API & ComfyUI Zero-GPU-Idle Gateway
 
 Features:
   1. LLM API On-Demand Proxy (default http://127.0.0.1:8787):
@@ -113,7 +113,7 @@ class GatewayState:
             pw = self.admin_password
         if not pw:
             return {}
-        tok = base64.b64encode(f"easycolab:{pw}".encode("utf-8")).decode("ascii")
+        tok = base64.b64encode(f"epochdesk:{pw}".encode("utf-8")).decode("ascii")
         headers = {"Authorization": f"Basic {tok}"}
         if target_url:
             parsed = urllib.parse.urlparse(target_url)
@@ -247,12 +247,12 @@ class GatewayState:
                 self.app_py,
             ]
             env = os.environ.copy()
-            env["EASYCOLAB_ADMIN_PASSWORD"] = password
-            env["EASYCOLAB_IDLE_TIMEOUT_MINUTES"] = str(idle_min)
-            env["EASYCOLAB_COST_GUARD_ENABLED"] = "1" if (cu_cap > 0 or bal_floor > 0 or max_up > 0) else "0"
-            env["EASYCOLAB_SESSION_CU_CAP"] = str(cu_cap)
-            env["EASYCOLAB_BALANCE_FLOOR_CU"] = str(bal_floor)
-            env["EASYCOLAB_MAX_UPTIME_MINUTES"] = str(max_up)
+            env["EPOCHDESK_ADMIN_PASSWORD"] = password
+            env["EPOCHDESK_IDLE_TIMEOUT_MINUTES"] = str(idle_min)
+            env["EPOCHDESK_COST_GUARD_ENABLED"] = "1" if (cu_cap > 0 or bal_floor > 0 or max_up > 0) else "0"
+            env["EPOCHDESK_SESSION_CU_CAP"] = str(cu_cap)
+            env["EPOCHDESK_BALANCE_FLOOR_CU"] = str(bal_floor)
+            env["EPOCHDESK_MAX_UPTIME_MINUTES"] = str(max_up)
 
             new_url = ""
             actual_gpu = gpu
@@ -397,7 +397,7 @@ class GatewayState:
             pass
 
     def _post_wake_bootstrap(self, base_url: str, password: str, api_key: str, auto_model: str):
-        tok = base64.b64encode(f"easycolab:{password}".encode("utf-8")).decode("ascii")
+        tok = base64.b64encode(f"epochdesk:{password}".encode("utf-8")).decode("ascii")
         headers = {"Authorization": f"Basic {tok}", "Content-Type": "application/json"}
         parsed = urllib.parse.urlparse(base_url)
         if parsed.scheme == "https" and parsed.netloc:
@@ -580,7 +580,7 @@ def render_comfy_wake_page(state: GatewayState) -> bytes:
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>EasyColab ComfyUI · Zero-GPU-Idle Gateway</title>
+<title>EpochDesk ComfyUI · Zero-GPU-Idle Gateway</title>
 <style>
   body {{ margin:0; font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display',sans-serif; background:#0d1117; color:#e6edf3; display:flex; min-height:100vh; align-items:center; justify-content:center; }}
   .card {{ width:min(680px,92vw); background:#161b22; border:1px solid #30363d; border-radius:16px; padding:28px; box-shadow:0 20px 60px rgba(0,0,0,.45); }}
@@ -598,7 +598,7 @@ def render_comfy_wake_page(state: GatewayState) -> bytes:
 </head>
 <body>
 <div class="card">
-  <h1>⚡ EasyColab ComfyUI 按需冷启动网关</h1>
+  <h1>⚡ EpochDesk ComfyUI 按需冷启动网关</h1>
   <div class="sub">Zero-GPU-Idle 模式：当前未占用任何 Colab GPU（<b>0.00 CU/h</b>）。点击下方按钮自动唤醒云端 GPU 并启动 ComfyUI，就绪后页面会自动跳转进入完整节点画布，队列空闲 <b>{idle_m} 分钟</b>后自动释放。</div>
   <div class="pills">
     <span class="pill">首选机型: {gpu}</span>
@@ -771,7 +771,7 @@ def make_handler(state: GatewayState):
                     503,
                     {
                         "error": {
-                            "message": f"EasyColab on-demand wake failed: {e}",
+                            "message": f"EpochDesk on-demand wake failed: {e}",
                             "type": "colab_wake_error",
                         }
                     },
@@ -968,7 +968,7 @@ def make_comfy_handler(state: GatewayState):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="EasyColab Local On-Demand API & ComfyUI Gateway")
+    parser = argparse.ArgumentParser(description="EpochDesk Local On-Demand API & ComfyUI Gateway")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--comfy-port", type=int, default=8188, help="Local ComfyUI Zero-GPU-Idle gateway port (0 to disable)")
@@ -979,11 +979,11 @@ def main(argv=None):
     parser.add_argument("--session-cu-cap", type=float, default=0.0)
     parser.add_argument("--balance-floor-cu", type=float, default=0.0)
     parser.add_argument("--max-uptime-minutes", type=int, default=0)
-    parser.add_argument("--account", default=os.environ.get("EASYCOLAB_ACCOUNT", ""))
+    parser.add_argument("--account", default=os.environ.get("EPOCHDESK_ACCOUNT", ""))
     parser.add_argument("--upstream-url", default="")
     parser.add_argument("--comfy-url", default="")
-    parser.add_argument("--admin-password", default=os.environ.get("EASYCOLAB_ADMIN_PASSWORD", ""))
-    parser.add_argument("--api-key", default=os.environ.get("EASYCOLAB_API_KEY", ""))
+    parser.add_argument("--admin-password", default=os.environ.get("EPOCHDESK_ADMIN_PASSWORD", ""))
+    parser.add_argument("--api-key", default=os.environ.get("EPOCHDESK_API_KEY", ""))
     parser.add_argument("--auto-load-model", default="")
     parser.add_argument("--bridge-script", default=os.path.join(SCRIPT_DIR, "colab_bridge.py"))
     parser.add_argument("--app-py", default=os.path.join(SCRIPT_DIR, "app.py"))

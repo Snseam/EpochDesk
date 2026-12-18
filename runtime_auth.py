@@ -35,7 +35,7 @@ def nginx_config(directory):
         return f"""
         server {{
             listen 127.0.0.1:{port};
-            auth_basic "EasyColab";
+            auth_basic "EpochDesk";
             auth_basic_user_file "{directory}/users";
             if ($http_sec_fetch_site = cross-site) {{ return 403; }}
             set $origin_check $http_origin;
@@ -79,13 +79,13 @@ def authenticated_ingress(password):
         raise ValueError("Management password must contain at least 24 URL-safe ASCII characters")
     nginx = shutil.which("nginx")
     if not nginx:
-        raise RuntimeError("Install nginx on the runtime before starting EasyColab")
-    with tempfile.TemporaryDirectory(prefix="easycolab-auth-") as directory:
+        raise RuntimeError("Install nginx on the runtime before starting EpochDesk")
+    with tempfile.TemporaryDirectory(prefix="epochdesk-auth-") as directory:
         digest = subprocess.run(
             ["openssl", "passwd", "-6", "-stdin"], input=password, text=True,
             capture_output=True, check=True,
         ).stdout.strip()
-        Path(directory, "users").write_text(f"easycolab:{digest}\n", encoding="ascii")
+        Path(directory, "users").write_text(f"epochdesk:{digest}\n", encoding="ascii")
         config = Path(directory, "nginx.conf")
         config.write_text(nginx_config(directory), encoding="utf-8")
         with subprocess.Popen([nginx, "-p", directory, "-c", str(config)]) as proxy:

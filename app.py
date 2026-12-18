@@ -1,7 +1,7 @@
 import os
 
 # Remove the deployment secret before any model installer starts subprocesses.
-_DEPLOY_PASSWORD = os.environ.pop("EASYCOLAB_ADMIN_PASSWORD", "") if __name__ == "__main__" else ""
+_DEPLOY_PASSWORD = os.environ.pop("EPOCHDESK_ADMIN_PASSWORD", "") if __name__ == "__main__" else ""
 import io
 import gc
 import re
@@ -1085,7 +1085,7 @@ from pydantic import BaseModel
 BOOT_TIME = time.time()
 LAST_ACTIVE_TIME = time.time()
 try:
-    IDLE_TIMEOUT_MINUTES = int(os.environ.get("EASYCOLAB_IDLE_TIMEOUT_MINUTES", "30").strip())
+    IDLE_TIMEOUT_MINUTES = int(os.environ.get("EPOCHDESK_IDLE_TIMEOUT_MINUTES", "30").strip())
 except Exception:
     IDLE_TIMEOUT_MINUTES = 30  # 默认闲置 30 分钟自动释放 Colab 虚拟机，可在 Mac 端调节
 
@@ -1107,11 +1107,11 @@ def _parse_env_int(name: str, default: int = 0) -> int:
 
 
 # 远端 Runtime 侧双保险 Cost Guard（即使本地 Mac 休眠/断网/退出也能在云端独立止损）
-REMOTE_COST_GUARD_ENABLED = os.environ.get("EASYCOLAB_COST_GUARD_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")
-REMOTE_SESSION_CU_CAP = max(0.0, _parse_env_float("EASYCOLAB_SESSION_CU_CAP", 0.0))
-REMOTE_BALANCE_FLOOR_CU = max(0.0, _parse_env_float("EASYCOLAB_BALANCE_FLOOR_CU", 0.0))
-REMOTE_INITIAL_BALANCE_CU = _parse_env_float("EASYCOLAB_INITIAL_BALANCE_CU", -1.0)
-REMOTE_MAX_UPTIME_MINUTES = max(0, _parse_env_int("EASYCOLAB_MAX_UPTIME_MINUTES", 0))
+REMOTE_COST_GUARD_ENABLED = os.environ.get("EPOCHDESK_COST_GUARD_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")
+REMOTE_SESSION_CU_CAP = max(0.0, _parse_env_float("EPOCHDESK_SESSION_CU_CAP", 0.0))
+REMOTE_BALANCE_FLOOR_CU = max(0.0, _parse_env_float("EPOCHDESK_BALANCE_FLOOR_CU", 0.0))
+REMOTE_INITIAL_BALANCE_CU = _parse_env_float("EPOCHDESK_INITIAL_BALANCE_CU", -1.0)
+REMOTE_MAX_UPTIME_MINUTES = max(0, _parse_env_int("EPOCHDESK_MAX_UPTIME_MINUTES", 0))
 REMOTE_COST_GUARD_TRIGGERED_REASON = ""
 
 import gc
@@ -1284,7 +1284,7 @@ def setup_colab_ramdisk() -> Optional[str]:
         shm_stat = shutil.disk_usage("/dev/shm")
         shm_free_gb = shm_stat.free / (1024 ** 3)
         if shm_free_gb >= 22.5:
-            ram_root = "/dev/shm/EasyColab_Models"
+            ram_root = "/dev/shm/EpochDesk_Models"
             os.makedirs(ram_root, exist_ok=True)
             print(f"⚡ [RAMDisk 内存盘加速已开启] /dev/shm 可用空间 {shm_free_gb:.1f} GB (2.4GB/s 零延迟读写)")
             return ram_root
@@ -1295,7 +1295,7 @@ def setup_colab_ramdisk() -> Optional[str]:
 
 RAM_ROOT_DIR = setup_colab_ramdisk()
 
-# 如果挂载了 Google Drive，优先将模型持久化保存在云盘 EasyColab_Models（并自动兼容读取历史 Aevix_Models / MiniMax_H3_Models 目录）
+# 如果挂载了 Google Drive，优先将模型持久化保存在云盘 EpochDesk_Models（并自动兼容读取历史 Aevix_Models / MiniMax_H3_Models 目录）
 def _is_drive_mounted_live() -> bool:
     if not os.path.isdir("/content/drive/MyDrive"):
         return False
@@ -1319,7 +1319,7 @@ def _has_rclone_drive_remote() -> bool:
         st_mtime = os.path.getmtime(rc_path)
         with open(rc_path, "r", encoding="utf-8", errors="ignore") as f:
             txt = f.read()
-        if "[easycolab_gdrive]" not in txt:
+        if "[epochdesk_gdrive]" not in txt:
             return False
         # 公共 ADC Client (764086051850-*) 无 quota_project 时会被 Google Drive API 403 拒绝，不可视为有效云盘远程
         if "client_id = 764086051850-" in txt:
@@ -1331,7 +1331,7 @@ def _has_rclone_drive_remote() -> bool:
         ):
             return bool(_RCLONE_DRIVE_PROBE_CACHE["ok"])
         probe = subprocess.run(
-            ["rclone", "about", "easycolab_gdrive:", "--json"],
+            ["rclone", "about", "epochdesk_gdrive:", "--json"],
             capture_output=True,
             text=True,
             timeout=8,
@@ -1371,7 +1371,7 @@ COMFYUI_STATE: Dict[str, Any] = {
     "tunnel_proc": None,
 }
 MODEL_BASE_ROOT = (
-    "/content/drive/MyDrive/EasyColab_Models"
+    "/content/drive/MyDrive/EpochDesk_Models"
     if DRIVE_MOUNTED
     else os.path.join(os.getcwd(), "models")
 )
@@ -1849,7 +1849,7 @@ def fetch_hf_trending_models_core(
                 return list(cached[1])
 
     token = (hf_token or os.environ.get("HF_TOKEN") or "").strip()
-    headers = {"User-Agent": "EasyColab/2.0", "Accept": "application/json"}
+    headers = {"User-Agent": "EpochDesk/0.1.0", "Accept": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
 
@@ -1962,7 +1962,7 @@ def fetch_hf_model_detail_core(repo_id: str, hf_token: str = "") -> Dict[str, An
         return {"ok": False, "error": "Invalid HuggingFace Repo ID"}
 
     token = (hf_token or os.environ.get("HF_TOKEN") or "").strip()
-    headers = {"User-Agent": "EasyColab/2.0", "Accept": "application/json"}
+    headers = {"User-Agent": "EpochDesk/0.1.0", "Accept": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
 
@@ -2071,7 +2071,7 @@ def fetch_hf_model_detail_core(repo_id: str, hf_token: str = "") -> Dict[str, An
     for host in ("https://huggingface.co", "https://hf-mirror.com"):
         try:
             r_url = f"{host}/{rid}/raw/main/README.md"
-            r_req = urllib.request.Request(r_url, headers={"User-Agent": "EasyColab/2.0"})
+            r_req = urllib.request.Request(r_url, headers={"User-Agent": "EpochDesk/0.1.0"})
             if token:
                 r_req.add_header("Authorization", f"Bearer {token}")
             with urllib.request.urlopen(r_req, timeout=6) as r_resp:
@@ -2177,7 +2177,7 @@ def inspect_and_resolve_hf_repo(
     token = (hf_token or os.environ.get("HF_TOKEN") or "").strip()
     if token:
         os.environ["HF_TOKEN"] = token
-    headers = {"User-Agent": "EasyColab/2.0", "Accept": "application/json"}
+    headers = {"User-Agent": "EpochDesk/0.1.0", "Accept": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
 
@@ -2529,7 +2529,7 @@ def remove_custom_hf_model_core(model_id: str, delete_files: bool = False) -> Tu
 _load_persisted_custom_models()
 
 DEFAULT_OUTPUT_DIR = (
-    "/content/drive/MyDrive/EasyColab_Outputs"
+    "/content/drive/MyDrive/EpochDesk_Outputs"
     if DRIVE_MOUNTED
     else os.path.join(os.getcwd(), "outputs")
 )
@@ -2549,13 +2549,13 @@ def _refresh_drive_mount_state() -> bool:
     if mounted != DRIVE_MOUNTED:
         DRIVE_MOUNTED = mounted
         MODEL_BASE_ROOT = (
-            "/content/drive/MyDrive/EasyColab_Models"
+            "/content/drive/MyDrive/EpochDesk_Models"
             if mounted
             else os.path.join(os.getcwd(), "models")
         )
         os.environ["DIFFSYNTH_MODEL_BASE_PATH"] = MODEL_BASE_ROOT
         DEFAULT_OUTPUT_DIR = (
-            "/content/drive/MyDrive/EasyColab_Outputs"
+            "/content/drive/MyDrive/EpochDesk_Outputs"
             if mounted
             else os.path.join(os.getcwd(), "outputs")
         )
@@ -2595,7 +2595,7 @@ def _persist_generated_output_to_drive(output_path: str) -> str:
     mounted = _refresh_drive_mount_state()
     if mounted:
         if not output_path.startswith("/content/drive/MyDrive/"):
-            drive_out_dir = "/content/drive/MyDrive/EasyColab_Outputs"
+            drive_out_dir = "/content/drive/MyDrive/EpochDesk_Outputs"
             os.makedirs(drive_out_dir, exist_ok=True)
             dst_path = os.path.join(drive_out_dir, os.path.basename(output_path))
             shutil.copy2(output_path, dst_path)
@@ -2609,7 +2609,7 @@ def _persist_generated_output_to_drive(output_path: str) -> str:
                 [
                     "rclone", "copy",
                     output_path,
-                    "easycolab_gdrive:EasyColab_Drive/EasyColab_Outputs",
+                    "epochdesk_gdrive:EpochDesk_Drive/EpochDesk_Outputs",
                     "--drive-chunk-size", "64M",
                 ],
                 capture_output=True,
@@ -2618,7 +2618,7 @@ def _persist_generated_output_to_drive(output_path: str) -> str:
                 check=False,
             )
             if cp_res.returncode == 0:
-                print(f"[Google Drive 同步完成] {os.path.basename(output_path)} -> EasyColab_Drive/EasyColab_Outputs")
+                print(f"[Google Drive 同步完成] {os.path.basename(output_path)} -> EpochDesk_Drive/EpochDesk_Outputs")
             else:
                 err_tail = (cp_res.stderr or cp_res.stdout or "").strip()[-200:]
                 print(f"[Google Drive 同步失败] {os.path.basename(output_path)}: {err_tail}")
@@ -2659,7 +2659,7 @@ def fast_parallel_hf_download(
 
     url = f"https://huggingface.co/{repo_id}/resolve/main/{filename}"
     opener = urllib.request.build_opener(_StripAuthRedirectHandler())
-    headers = {"User-Agent": "EasyColab/2.0"}
+    headers = {"User-Agent": "EpochDesk/0.1.0"}
     token = (hf_token or os.environ.get("HF_TOKEN") or "").strip()
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -2700,7 +2700,7 @@ def fast_parallel_hf_download(
             start_b, end_b = byte_range
             chunk_req = urllib.request.Request(
                 cdn_url,
-                headers={"User-Agent": "EasyColab/2.0", "Range": f"bytes={start_b}-{end_b}"},
+                headers={"User-Agent": "EpochDesk/0.1.0", "Range": f"bytes={start_b}-{end_b}"},
             )
             with urllib.request.urlopen(chunk_req, timeout=60) as r, open(temp_path, "r+b") as wf:
                 wf.seek(start_b)
@@ -2939,7 +2939,7 @@ def _send_jupyter_ws_execute_heartbeat(sock: socket.socket, session_id: str) -> 
         "channel": "shell",
         "header": {
             "msg_id": uuid.uuid4().hex,
-            "username": "easycolab",
+            "username": "epochdesk",
             "session": session_id,
             "date": datetime.utcnow().isoformat() + "Z",
             "msg_type": "execute_request",
@@ -2948,7 +2948,7 @@ def _send_jupyter_ws_execute_heartbeat(sock: socket.socket, session_id: str) -> 
         "parent_header": {},
         "metadata": {},
         "content": {
-            "code": "_easycolab_hb = 1",
+            "code": "_epochdesk_hb = 1",
             "silent": False,
             "store_history": False,
             "user_expressions": {},
@@ -3138,8 +3138,8 @@ def _idle_watchdog_loop():
 
         # 检查客户端桥接层 (cmd_keepalive) 写入的保活时间戳文件
         try:
-            if os.path.exists("/tmp/.easycolab_client_hb"):
-                hb_mtime = os.path.getmtime("/tmp/.easycolab_client_hb")
+            if os.path.exists("/tmp/.epochdesk_client_hb"):
+                hb_mtime = os.path.getmtime("/tmp/.epochdesk_client_hb")
                 if hb_mtime > LAST_ACTIVE_TIME:
                     touch_activity()
         except Exception:
@@ -3221,13 +3221,13 @@ def _get_model_dirs(model_id: str) -> Tuple[Optional[str], str, str]:
             shm_free_gb = _safe_shm_available_bytes(reserve_ram_gb=34.0) / (1024 ** 3)
             # 仅当 /dev/shm 配额与容器真实可用物理内存均足以容纳模型时才把新模型放入内存盘
             if shm_free_gb >= spec["approx_size_gb"] + 3.0:
-                ram_dir = f"/dev/shm/EasyColab_Models/{model_id}"
+                ram_dir = f"/dev/shm/EpochDesk_Models/{model_id}"
             elif spec["approx_size_gb"] <= 60.0 and (
-                os.path.exists(f"/dev/shm/EasyColab_Models/{model_id}")
+                os.path.exists(f"/dev/shm/EpochDesk_Models/{model_id}")
                 or os.path.exists(f"/dev/shm/Aevix_Models/{model_id}")
                 or os.path.exists(f"/dev/shm/OpenModels/{model_id}")
             ):
-                ram_dir = f"/dev/shm/EasyColab_Models/{model_id}"
+                ram_dir = f"/dev/shm/EpochDesk_Models/{model_id}"
         except Exception:
             pass
     nvme_dir = os.path.join(os.getcwd(), "models", repo_sub)
@@ -3244,7 +3244,7 @@ def _find_existing_model_file(model_id: str, fname: str, _allow_peer_share: bool
     candidates = []
     if ram_dir:
         candidates.append(os.path.join(ram_dir, fname))
-    candidates.append(os.path.join(f"/dev/shm/EasyColab_Models/{model_id}", fname))
+    candidates.append(os.path.join(f"/dev/shm/EpochDesk_Models/{model_id}", fname))
     candidates.append(os.path.join(f"/dev/shm/Aevix_Models/{model_id}", fname))
     candidates.append(os.path.join(f"/dev/shm/OpenModels/{model_id}", fname))
     candidates.append(os.path.join(nvme_dir, fname))
@@ -4254,7 +4254,7 @@ def _build_llama_ld_env(install_dir: str) -> Dict[str, str]:
 
 
 def _download_file_to_path(url: str, dst_path: str, desc: str = ""):
-    req = urllib.request.Request(url, headers={"User-Agent": "EasyColab-Engine/1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "EpochDesk-Engine/0.1.0"})
     with urllib.request.urlopen(req, timeout=60) as resp, open(dst_path, "wb") as wf:
         total = int(resp.headers.get("Content-Length") or 0)
         done = 0
@@ -4345,7 +4345,7 @@ def _ensure_llama_server_binary() -> Tuple[str, Dict[str, str]]:
     try:
         api_req = urllib.request.Request(
             "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=8",
-            headers={"Accept": "application/vnd.github+json", "User-Agent": "EasyColab-Engine/1.0"},
+            headers={"Accept": "application/vnd.github+json", "User-Agent": "EpochDesk-Engine/0.1.0"},
         )
         with urllib.request.urlopen(api_req, timeout=10) as resp:
             releases = json.loads(resp.read().decode("utf-8"))
@@ -5857,7 +5857,7 @@ _COMFY_PROTECTED_PIP_PKGS = re.compile(
 )
 _COMFY_BG_SYNC_STARTED = False
 _COMFY_ADOPT_CHECKED = False
-_COMFY_STATE_FILE = "/tmp/.easycolab_comfy_state.json"
+_COMFY_STATE_FILE = "/tmp/.epochdesk_comfy_state.json"
 _COMFY_STATUS_CACHE: Dict[str, Any] = {"ts": 0.0, "counts": (0, 0, 0), "outputs": [], "packs": []}
 
 COMFY_TEMPLATE_RAW_BASE = "https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates/"
@@ -5967,8 +5967,8 @@ def _ensure_comfyui_beginner_assets(comfy_root: str, persist_root: str):
         if os.path.isdir(comfy_root):
             _safe_symlink_dir(input_persist, os.path.join(comfy_root, "input"))
 
-        start_img_p = os.path.join(input_persist, "easycolab_sample_start.png")
-        end_img_p = os.path.join(input_persist, "easycolab_sample_end.png")
+        start_img_p = os.path.join(input_persist, "epochdesk_sample_start.png")
+        end_img_p = os.path.join(input_persist, "epochdesk_sample_end.png")
 
         if not os.path.isfile(start_img_p):
             w, h = 1280, 720
@@ -6009,7 +6009,7 @@ def _ensure_comfyui_beginner_assets(comfy_root: str, persist_root: str):
 
 def _fetch_official_comfy_template(template_filename: str) -> Dict[str, Any]:
     url = COMFY_TEMPLATE_RAW_BASE + template_filename
-    req = urllib.request.Request(url, headers={"User-Agent": "EasyColab/2.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "EpochDesk/0.1.0"})
     with urllib.request.urlopen(req, timeout=25) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
@@ -6034,17 +6034,17 @@ def _make_zh_guide_note(node_id: int, pos: List[float], title: str, steps_md: st
     }
 
 
-def _ensure_easycolab_comfy_preset_helper(comfy_root: str, persist_root: str):
+def _ensure_epochdesk_comfy_preset_helper(comfy_root: str, persist_root: str):
     """
     预置轻量前端扩展：每次通过全新 *.trycloudflare.com 域名首次打开 ComfyUI 时，
     由于新域名 localStorage 为空，ComfyUI 默认会加载内置的 Z-Image Turbo 文生图模板，
     并把缺失的模型自动替换成目录里字母序第一个文件（例如把 minimax_h3_audio_vae 塞进图像 VAEDecode 导致维度 24!=32 报错）。
-    本扩展会在检测到默认 Z-Image Turbo 占位图时，自动切换为用户已安装的 EasyColab 中文预置工作流。
+    本扩展会在检测到默认 Z-Image Turbo 占位图时，自动切换为用户已安装的 EpochDesk 中文预置工作流。
     """
     if not os.path.isdir(comfy_root):
         return
     try:
-        helper_dir = os.path.join(comfy_root, "custom_nodes", "easycolab_preset_helper")
+        helper_dir = os.path.join(comfy_root, "custom_nodes", "epochdesk_preset_helper")
         js_dir = os.path.join(helper_dir, "js")
         os.makedirs(js_dir, exist_ok=True)
 
@@ -6060,8 +6060,8 @@ NODE_DISPLAY_NAME_MAPPINGS = {}
 
 try:
     if getattr(PromptServer, "instance", None) is not None:
-        @PromptServer.instance.routes.get("/easycolab/default_workflow")
-        async def _easycolab_get_default_workflow(request):
+        @PromptServer.instance.routes.get("/epochdesk/default_workflow")
+        async def _epochdesk_get_default_workflow(request):
             try:
                 get_ud = getattr(folder_paths, "get_user_directory", None)
                 user_dir = get_ud() if callable(get_ud) else os.path.join(
@@ -6071,7 +6071,7 @@ try:
                 default_dir = os.path.join(user_dir, "default")
                 wf_dir = os.path.join(default_dir, "workflows")
                 target_fn = ""
-                ptr_path = os.path.join(default_dir, "easycolab_active_preset.json")
+                ptr_path = os.path.join(default_dir, "epochdesk_active_preset.json")
                 if os.path.isfile(ptr_path):
                     try:
                         with open(ptr_path, "r", encoding="utf-8") as pf:
@@ -6114,30 +6114,30 @@ function isBuiltInZImageStarterGraph(graph) {
 }
 
 app.registerExtension({
-    name: "EasyColab.PresetWorkflowAutoLoader",
+    name: "EpochDesk.PresetWorkflowAutoLoader",
     async setup() {
-        if (sessionStorage.getItem("easycolab_preset_autoloaded_v1") === "1") {
+        if (sessionStorage.getItem("epochdesk_preset_autoloaded_v1") === "1") {
             return;
         }
         const tryAutoLoad = async (allowEmpty) => {
-            if (sessionStorage.getItem("easycolab_preset_autoloaded_v1") === "1") return true;
+            if (sessionStorage.getItem("epochdesk_preset_autoloaded_v1") === "1") return true;
             const g = app.graph;
             const isStarter = isBuiltInZImageStarterGraph(g);
             const isEmpty = allowEmpty && g && Array.isArray(g._nodes) && g._nodes.length === 0;
             if (!isStarter && !isEmpty) return false;
 
-            sessionStorage.setItem("easycolab_preset_autoloaded_v1", "1");
+            sessionStorage.setItem("epochdesk_preset_autoloaded_v1", "1");
             try {
-                const resp = await fetch("/easycolab/default_workflow", { cache: "no-store" });
+                const resp = await fetch("/epochdesk/default_workflow", { cache: "no-store" });
                 if (!resp.ok) return true;
                 const data = await resp.json();
                 if (data && data.ok && data.workflow) {
-                    const wfTitle = String(data.filename || "EasyColab_Preset").replace(/\\.json$/i, "");
+                    const wfTitle = String(data.filename || "EpochDesk_Preset").replace(/\\.json$/i, "");
                     await app.loadGraphData(data.workflow, true, true, wfTitle);
-                    console.log("[EasyColab] 已自动载入预置中文工作流:", data.filename);
+                    console.log("[EpochDesk] 已自动载入预置中文工作流:", data.filename);
                 }
             } catch (err) {
-                console.warn("[EasyColab] 自动载入预置工作流跳过:", err);
+                console.warn("[EpochDesk] 自动载入预置工作流跳过:", err);
             }
             return true;
         };
@@ -6152,7 +6152,7 @@ app.registerExtension({
         with open(os.path.join(js_dir, "autoload.js"), "w", encoding="utf-8") as f_js:
             f_js.write(autoload_js)
     except Exception as e:
-        print(f"[ComfyUI] 写入 EasyColab 默认工作流引导扩展提示: {e}")
+        print(f"[ComfyUI] 写入 EpochDesk 默认工作流引导扩展提示: {e}")
 
 
 def _prune_workflow_dangling_links(wf_data: Dict[str, Any]):
@@ -6194,7 +6194,7 @@ def _build_and_install_comfy_preset_workflows(
                     continue
                 if n.get("id") == 97 and ntype == "LoadImage":
                     n["title"] = "① 点击此处选择起始图片 (Choose file to upload)"
-                    n["widgets_values"] = ["easycolab_sample_start.png", "image"]
+                    n["widgets_values"] = ["epochdesk_sample_start.png", "image"]
                     n.pop("widgets_values_named", None)
                 elif n.get("id") == 129:
                     n["title"] = "② 填写画面动作与镜头描述 (G4 已预设 1280×720 · 4步极速)"
@@ -6213,12 +6213,12 @@ def _build_and_install_comfy_preset_workflows(
             kept_nodes.append(_make_zh_guide_note(
                 501,
                 [-520, -420],
-                "【EasyColab 三步傻瓜出片指南 · 单图生视频】",
+                "【EpochDesk 三步傻瓜出片指南 · 单图生视频】",
                 "## 三步直接出片（无需连线！）\n\n"
                 "1. **传图**：点击右侧 **「① 点击此处选择起始图片」** 节点底部的上传按钮，选一张你的图片。\n"
                 "2. **写动作**：在中间 **「② 填写画面动作与镜头描述」** 第一个文本框里用中文或英文写希望画面怎么动（如：镜头推进、人物转头微笑、发丝随风飘动）。\n"
                 "3. **点运行**：点击网页右上角蓝色的 **「运行 (Run)」** 按钮，G4 显卡约 **25 秒** 即可在右侧直接预览成片！\n\n"
-                "> 提示：所有生成的视频都会自动同步至你的 Google Drive，也可回到 EasyColab 客户端一键拉取到 Mac 本地。",
+                "> 提示：所有生成的视频都会自动同步至你的 Google Drive，也可回到 EpochDesk 客户端一键拉取到 Mac 本地。",
             ))
             d_i2v["nodes"] = kept_nodes
             d_i2v["last_node_id"] = max(int(d_i2v.get("last_node_id") or 200), 505)
@@ -6246,12 +6246,12 @@ def _build_and_install_comfy_preset_workflows(
                 if nid == 68 and n.get("type") == "LoadImage":
                     # link 157 -> node 67 slot 5 (start_image)
                     n["title"] = "① 点击上传起始首帧图片 (Start Frame)"
-                    n["widgets_values"] = ["easycolab_sample_start.png", "image"]
+                    n["widgets_values"] = ["epochdesk_sample_start.png", "image"]
                     n.pop("widgets_values_named", None)
                 elif nid == 62 and n.get("type") == "LoadImage":
                     # link 158 -> node 67 slot 6 (end_image)
                     n["title"] = "② 点击上传结束尾帧图片 (End Frame)"
-                    n["widgets_values"] = ["easycolab_sample_end.png", "image"]
+                    n["widgets_values"] = ["epochdesk_sample_end.png", "image"]
                     n.pop("widgets_values_named", None)
                 elif nid == 6 and n.get("type") == "CLIPTextEncode":
                     n["title"] = "③ 输入首尾帧过渡动作与运镜描述 (正向提示词)"
@@ -6274,7 +6274,7 @@ def _build_and_install_comfy_preset_workflows(
             flf_nodes.append(_make_zh_guide_note(
                 502,
                 [-430, 490],
-                "【EasyColab 三步傻瓜出片指南 · 首尾帧过渡】",
+                "【EpochDesk 三步傻瓜出片指南 · 首尾帧过渡】",
                 "## 首尾两张图丝滑变形/运镜（4步极速已开启）\n\n"
                 "1. **传首尾两张图**：在右侧 **「① 起始首帧图片」** 和 **「② 结束尾帧图片」** 分别上传开头和结尾画面。\n"
                 "2. **写过渡过程**：在 **「③ 输入首尾帧过渡动作与运镜描述」** 写清楚从图 1 怎么变化/运镜到图 2。\n"
@@ -6329,8 +6329,8 @@ def _build_and_install_comfy_preset_workflows(
                         continue
                     if nid == 114 and ntype == "LoadImage":
                         n["title"] = "① 点击上传起始首帧图片 (First Frame)"
-                        n["widgets_values"] = ["easycolab_sample_start.png", "image"]
-                        n["widgets_values_named"] = {"image": "easycolab_sample_start.png", "upload": "image"}
+                        n["widgets_values"] = ["epochdesk_sample_start.png", "image"]
+                        n["widgets_values_named"] = {"image": "epochdesk_sample_start.png", "upload": "image"}
                         n["pos"] = [-1320, 4820]
                     elif nid == 115 and ntype == "ResolutionSelector":
                         n["title"] = "画幅比例与清晰度 (0.6≈1056×608 · 0.98=1344×768)"
@@ -6389,8 +6389,8 @@ def _build_and_install_comfy_preset_workflows(
                         "outputs": [{"name": "IMAGE", "type": "IMAGE", "links": [new_link_id]}, {"name": "MASK", "type": "MASK", "links": None}],
                         "title": "② 点击上传结束尾帧图片 (Last Frame)",
                         "properties": {"Node name for S&R": "LoadImage"},
-                        "widgets_values": ["easycolab_sample_end.png", "image"],
-                        "widgets_values_named": {"image": "easycolab_sample_end.png", "upload": "image"},
+                        "widgets_values": ["epochdesk_sample_end.png", "image"],
+                        "widgets_values_named": {"image": "epochdesk_sample_end.png", "upload": "image"},
                     })
                     for n in nodes_out:
                         if n.get("id") == 105:
@@ -6403,7 +6403,7 @@ def _build_and_install_comfy_preset_workflows(
                 nodes_out.append(_make_zh_guide_note(
                     503,
                     [-1800, 4820],
-                    "【EasyColab 三步出片指南 · MiniMax-H3 原生有声视频】",
+                    "【EpochDesk 三步出片指南 · MiniMax-H3 原生有声视频】",
                     "## 画面 + 立体声音效/配乐一次生成！\n\n"
                     + (
                         "1. **传首尾两张图**：在 **「① 起始首帧」** 与 **「② 结束尾帧」** 上传起止图片。\n"
@@ -6446,11 +6446,11 @@ def _build_and_install_comfy_preset_workflows(
                     continue
                 if nid == 31 and ntype == "LoadImage":
                     n["title"] = "① 点击上传起始首帧图片 (First Frame)"
-                    n["widgets_values"] = ["easycolab_sample_start.png", "image"]
+                    n["widgets_values"] = ["epochdesk_sample_start.png", "image"]
                     n.pop("widgets_values_named", None)
                 elif nid == 39 and ntype == "LoadImage":
                     n["title"] = "② 点击上传结束尾帧图片 (Last Frame)"
-                    n["widgets_values"] = ["easycolab_sample_end.png", "image"]
+                    n["widgets_values"] = ["epochdesk_sample_end.png", "image"]
                     n.pop("widgets_values_named", None)
                 elif nid == 129:
                     n["title"] = "③ 首尾帧电影运镜与音轨参数 (LTX-2.3 22B Distilled)"
@@ -6463,7 +6463,7 @@ def _build_and_install_comfy_preset_workflows(
             ltx_nodes.append(_make_zh_guide_note(
                 504,
                 [-490, 2250],
-                "【EasyColab 三步傻瓜出片指南 · LTX-2.3 首尾帧运镜】",
+                "【EpochDesk 三步傻瓜出片指南 · LTX-2.3 首尾帧运镜】",
                 "## 电影级大幅度推拉摇移运镜（自带音效配乐）\n\n"
                 "1. **传首尾帧**：在右侧 **「① 起始首帧」** 与 **「② 结束尾帧」** 上传两张不同机位或状态的画面。\n"
                 "2. **写运镜轨迹**：在中间 **「③ 首尾帧电影运镜与音轨参数」** 文本框描述镜头怎么移动（建议英文描述运镜 + `Music:` 描述音乐）。\n"
@@ -6495,7 +6495,7 @@ def _build_and_install_comfy_preset_workflows(
                     n["mode"] = 0
                 if nid == 80 and n.get("type") == "LoadImage":
                     n["title"] = "① 点击上传起始首帧图片 (720P → 1080P 超分)"
-                    n["widgets_values"] = ["easycolab_sample_start.png", "image"]
+                    n["widgets_values"] = ["epochdesk_sample_start.png", "image"]
                     n.pop("widgets_values_named", None)
                 elif nid == 44 and n.get("type") == "CLIPTextEncode":
                     n["title"] = "② 输入画面动作与光影描述 (中英文皆可)"
@@ -6518,7 +6518,7 @@ def _build_and_install_comfy_preset_workflows(
             hy_nodes.append(_make_zh_guide_note(
                 506,
                 [-1120, 480],
-                "【EasyColab 三步傻瓜出片指南 · 混元 1.5 直出 1080P】",
+                "【EpochDesk 三步傻瓜出片指南 · 混元 1.5 直出 1080P】",
                 "## 单图直出 1920×1080 超高清视频（超分管线已激活）\n\n"
                 "1. **传图片**：在右侧 **「① 点击上传起始首帧图片」** 选择你的原图。\n"
                 "2. **改提示词**：在上方 **「② 输入画面动作与光影描述」** 输入动态描述。\n"
@@ -6548,9 +6548,9 @@ def _build_and_install_comfy_preset_workflows(
 
     if installed_files:
         try:
-            with open(os.path.join(wf_dir, ".easycolab_wf_schema_v2"), "w", encoding="utf-8") as sf:
+            with open(os.path.join(wf_dir, ".epochdesk_wf_schema_v2"), "w", encoding="utf-8") as sf:
                 sf.write("v2")
-            ptr_path = os.path.join(persist_root, "user", "default", "easycolab_active_preset.json")
+            ptr_path = os.path.join(persist_root, "user", "default", "epochdesk_active_preset.json")
             if (pack_ids and len(pack_ids) == 1) or not os.path.isfile(ptr_path):
                 with open(ptr_path, "w", encoding="utf-8") as pf:
                     json.dump({"workflow_filename": installed_files[0]}, pf, ensure_ascii=False, indent=2)
@@ -6592,15 +6592,15 @@ def _get_comfy_preset_packs_status(persist_root: str) -> List[Dict[str, Any]]:
 def _resolve_comfyui_persistence_paths() -> Tuple[str, str, str, str, bool]:
     comfy_root = "/content/ComfyUI" if os.path.exists("/content") else os.path.join(os.getcwd(), "ComfyUI")
     if _refresh_drive_mount_state():
-        persist_root = "/content/drive/MyDrive/EasyColab_ComfyUI"
+        persist_root = "/content/drive/MyDrive/EpochDesk_ComfyUI"
         return comfy_root, persist_root, "drive_symlink", "Google Drive 实时软链直连", True
     if _has_rclone_drive_remote():
-        persist_root = "/content/drive_mirror/EasyColab_ComfyUI"
+        persist_root = "/content/drive_mirror/EpochDesk_ComfyUI"
         return comfy_root, persist_root, "rclone_drive_sync", "Google Drive 自动软链持久化", True
     persist_root = (
-        "/content/EasyColab_ComfyUI_Data"
+        "/content/EpochDesk_ComfyUI_Data"
         if os.path.exists("/content")
-        else os.path.join(os.getcwd(), "EasyColab_ComfyUI_Data")
+        else os.path.join(os.getcwd(), "EpochDesk_ComfyUI_Data")
     )
     return comfy_root, persist_root, "local_only", "实例本地高速存储", False
 
@@ -6976,7 +6976,7 @@ def sync_comfyui_to_drive_core(quiet: bool = False) -> Tuple[bool, str]:
                 [
                     "rclone", "copy",
                     persist_root,
-                    "easycolab_gdrive:EasyColab_Drive/EasyColab_ComfyUI",
+                    "epochdesk_gdrive:EpochDesk_Drive/EpochDesk_ComfyUI",
                     "--transfers", "8",
                     "--checkers", "16",
                     "--drive-chunk-size", "64M",
@@ -7062,7 +7062,7 @@ def _install_persisted_custom_node_requirements(comfy_root: str):
     if not collected_reqs:
         return
     digest = hashlib.sha256("\n".join(collected_reqs).encode("utf-8")).hexdigest()
-    stamp_file = "/tmp/.easycolab_comfy_node_reqs.sha256"
+    stamp_file = "/tmp/.epochdesk_comfy_node_reqs.sha256"
     if os.path.exists(stamp_file):
         try:
             if open(stamp_file, "r").read().strip() == digest:
@@ -7071,7 +7071,7 @@ def _install_persisted_custom_node_requirements(comfy_root: str):
             pass
 
     print(f"[ComfyUI] 正在为已持久化的自定义节点自动恢复 {len(collected_reqs)} 项 Python 依赖...")
-    tmp_req = "/tmp/easycolab_comfy_merged_reqs.txt"
+    tmp_req = "/tmp/epochdesk_comfy_merged_reqs.txt"
     with open(tmp_req, "w", encoding="utf-8") as wf:
         wf.write("\n".join(collected_reqs) + "\n")
     rc = subprocess.call([sys.executable, "-m", "pip", "install", "-q", "-r", tmp_req])
@@ -7150,7 +7150,7 @@ def start_comfyui_core(unload_existing: bool = False, force_restart: bool = Fals
         comfy_root, persist_root, mode, label, is_drive = _resolve_comfyui_persistence_paths()
 
         # 1. 若为 rclone 云盘同步模式且本实例首次拉起，先从 Google Drive 高速拉取已持久化的节点、模型与工作流
-        pull_flag = "/tmp/.easycolab_comfy_drive_pulled"
+        pull_flag = "/tmp/.epochdesk_comfy_drive_pulled"
         if mode == "rclone_drive_sync" and _has_rclone_drive_remote() and not os.path.exists(pull_flag):
             COMFYUI_STATE["progress"] = 0.14
             COMFYUI_STATE["status_message"] = "正在从 Google Drive 恢复历史持久化的 ComfyUI 节点、模型与工作流..."
@@ -7159,7 +7159,7 @@ def start_comfyui_core(unload_existing: bool = False, force_restart: bool = Fals
             subprocess.run(
                 [
                     "rclone", "copy",
-                    "easycolab_gdrive:EasyColab_Drive/EasyColab_ComfyUI",
+                    "epochdesk_gdrive:EpochDesk_Drive/EpochDesk_ComfyUI",
                     persist_root,
                     "--transfers", "8",
                     "--checkers", "16",
@@ -7214,7 +7214,7 @@ def start_comfyui_core(unload_existing: bool = False, force_restart: bool = Fals
 
         # 若云盘中已有任何预置包的全部权重，但缺少中文工作流文件或工作流版本尚未升级至 v2 (修复 widgets_values_named 兼容)，自动重新生成
         wf_dir_chk = os.path.join(persist_root, "user", "default", "workflows")
-        schema_v2_ok = os.path.isfile(os.path.join(wf_dir_chk, ".easycolab_wf_schema_v2"))
+        schema_v2_ok = os.path.isfile(os.path.join(wf_dir_chk, ".epochdesk_wf_schema_v2"))
         for pk in COMFY_PRESET_WORKFLOW_PACKS:
             if all(
                 os.path.isfile(os.path.join(persist_root, "models", sub, fn))
@@ -7232,7 +7232,7 @@ def start_comfyui_core(unload_existing: bool = False, force_restart: bool = Fals
         os.makedirs(cn_persist, exist_ok=True)
 
         for entry in sorted(os.listdir(cn_persist)):
-            if entry.startswith(".") or entry in ("__pycache__", "easycolab_preset_helper"):
+            if entry.startswith(".") or entry in ("__pycache__", "epochdesk_preset_helper"):
                 continue
             src_p = os.path.join(cn_persist, entry)
             dst_p = os.path.join(cn_local, entry)
@@ -7265,7 +7265,7 @@ def start_comfyui_core(unload_existing: bool = False, force_restart: bool = Fals
                 print(f"[ComfyUI] 正在预装核心插件 {node_dir_name}...")
                 subprocess.run(["git", "clone", "--depth", "1", repo_url, target_node_dir], check=False)
 
-        _ensure_easycolab_comfy_preset_helper(comfy_root, persist_root)
+        _ensure_epochdesk_comfy_preset_helper(comfy_root, persist_root)
         _ensure_comfyui_manager_tunnel_config(comfy_root, persist_root)
 
         COMFYUI_STATE["progress"] = 0.70
@@ -7273,7 +7273,7 @@ def start_comfyui_core(unload_existing: bool = False, force_restart: bool = Fals
         _install_persisted_custom_node_requirements(comfy_root)
         sync_comfyui_to_drive_core(quiet=True)
 
-        # 5. 启动 ComfyUI 服务进程 (loopback) 并实时镜像输出至 EasyColab 日志面板
+        # 5. 启动 ComfyUI 服务进程 (loopback) 并实时镜像输出至 EpochDesk 日志面板
         COMFYUI_STATE["progress"] = 0.80
         COMFYUI_STATE["status_message"] = "正在拉起 ComfyUI 节点推理引擎 (本地后端)..."
         subprocess.run(["pkill", "-f", "ComfyUI/main.py"], check=False)
@@ -7435,7 +7435,7 @@ def download_comfyui_model_core(
             final_path = os.path.join(dest_dir, base_name)
             COMFYUI_STATE["status_message"] = f"正在下载 {base_name} 至 models/{clean_sub}..."
             print(f"[ComfyUI 直链下载] {raw_src} -> models/{clean_sub}/{base_name}")
-            headers = {"User-Agent": "EasyColab/2.0"}
+            headers = {"User-Agent": "EpochDesk/0.1.0"}
             if token and urllib.parse.urlsplit(raw_src).scheme == "https" and urllib.parse.urlsplit(raw_src).hostname == "huggingface.co":
                 headers["Authorization"] = f"Bearer {token}"
             req = urllib.request.Request(raw_src, headers=headers)
@@ -7514,14 +7514,14 @@ def install_comfyui_preset_pack_core(
     try:
         token = (hf_token or "").strip() or ""
         # 若为 rclone 模式且尚未拉取过云盘历史权重，先快速检查恢复，避免重复下载已持久化的权重
-        pull_flag = "/tmp/.easycolab_comfy_drive_pulled"
+        pull_flag = "/tmp/.epochdesk_comfy_drive_pulled"
         if mode == "rclone_drive_sync" and _has_rclone_drive_remote() and not os.path.exists(pull_flag):
             COMFYUI_STATE["status_message"] = "正在先从 Google Drive 检查已持久化的历史模型权重..."
             os.makedirs(persist_root, exist_ok=True)
             subprocess.run(
                 [
                     "rclone", "copy",
-                    "easycolab_gdrive:EasyColab_Drive/EasyColab_ComfyUI",
+                    "epochdesk_gdrive:EpochDesk_Drive/EpochDesk_ComfyUI",
                     persist_root,
                     "--transfers", "8",
                     "--checkers", "16",
@@ -10443,14 +10443,14 @@ CUSTOM_CSS = """
 
 WEBUI_HEADER_ZH = """
 <div class="header-banner">
-    <h1>⚡ EasyColab · Google Colab 多模态 AI 推理与生成服务端</h1>
+    <h1>⚡ EpochDesk · Google Colab 多模态 AI 推理与生成服务端</h1>
     <p>支持 <b>ComfyUI 节点工作台 (云盘软链持久化) · MiniMax-H3 · Qwen3.8-27B (GGUF+MTP / BF16) · Qwen-Image-2.1 · Z-Image-Turbo</b> · 自动关机看门狗</p>
 </div>
 """
 
 WEBUI_HEADER_EN = """
 <div class="header-banner">
-    <h1>⚡ EasyColab · Google Colab Multimodal AI Inference & Generation Server</h1>
+    <h1>⚡ EpochDesk · Google Colab Multimodal AI Inference & Generation Server</h1>
     <p>Supports <b>ComfyUI Node Studio (Google Drive Persistence) · MiniMax-H3 · Qwen3.8-27B (GGUF+MTP / BF16) · Qwen-Image-2.1 · Z-Image-Turbo</b> · Idle Auto-Shutdown Watchdog</p>
 </div>
 """
@@ -10473,7 +10473,7 @@ RESOLUTION_CHOICES_EN = [
 
 
 def create_ui() -> gr.Blocks:
-    with gr.Blocks(title="EasyColab · Colab 多模型 AI 服务端") as demo:
+    with gr.Blocks(title="EpochDesk · Colab 多模型 AI 服务端") as demo:
         ui_lang_state = gr.State(value="zh")
 
         with gr.Row():
@@ -10905,7 +10905,7 @@ if __name__ == "__main__":
             share_server_address=None, share_server_tls_certificate=None,
         )
         share_url = urllib.parse.urlsplit(tunnel)._replace(scheme="https").geturl()
-        print(f"EasyColab URL: {share_url}", flush=True)
+        print(f"EpochDesk URL: {share_url}", flush=True)
         try:
             ui.block_thread()
         finally:

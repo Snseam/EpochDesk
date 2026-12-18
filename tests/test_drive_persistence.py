@@ -79,7 +79,7 @@ class ColabBridgeDriveMountTest(unittest.TestCase):
                 json.dump(custom_payload, f)
 
             conf = colab_bridge._build_rclone_drive_conf(tok_file)
-            self.assertIn("[easycolab_gdrive]", conf)
+            self.assertIn("[epochdesk_gdrive]", conf)
             self.assertIn("1234567890-customapp.apps.googleusercontent.com", conf)
 
 
@@ -118,7 +118,7 @@ class AppDrivePersistenceHelpersTest(unittest.TestCase):
             ns = _load_app_drive_helpers(tmp)
             rc_file = os.path.join(tmp, "rclone.conf")
             with open(rc_file, "w", encoding="utf-8") as f:
-                f.write("[easycolab_gdrive]\ntype = drive\nclient_id = 764086051850-abc.apps.googleusercontent.com\n")
+                f.write("[epochdesk_gdrive]\ntype = drive\nclient_id = 764086051850-abc.apps.googleusercontent.com\n")
 
             with (
                 mock.patch("os.path.expanduser", return_value=rc_file),
@@ -128,7 +128,7 @@ class AppDrivePersistenceHelpersTest(unittest.TestCase):
 
             # Write a custom OAuth client config and verify rclone probe + output copy
             with open(rc_file, "w", encoding="utf-8") as f:
-                f.write("[easycolab_gdrive]\ntype = drive\nclient_id = 998877-custom.apps.googleusercontent.com\n")
+                f.write("[epochdesk_gdrive]\ntype = drive\nclient_id = 998877-custom.apps.googleusercontent.com\n")
 
             local_img = os.path.join(tmp, "outputs", "sample.png")
             os.makedirs(os.path.dirname(local_img), exist_ok=True)
@@ -154,7 +154,7 @@ class AppDrivePersistenceHelpersTest(unittest.TestCase):
             self.assertTrue(
                 any(
                     cmd[:2] == ["rclone", "copy"]
-                    and "easycolab_gdrive:EasyColab_Drive/EasyColab_Outputs" in cmd
+                    and "epochdesk_gdrive:EpochDesk_Drive/EpochDesk_Outputs" in cmd
                     for cmd in ran_cmds
                 )
             )
@@ -174,8 +174,8 @@ class AppDrivePersistenceHelpersTest(unittest.TestCase):
                 mock.patch("os.makedirs"),
             ):
                 self.assertTrue(ns["_refresh_drive_mount_state"]())
-                self.assertEqual(ns["DEFAULT_OUTPUT_DIR"], "/content/drive/MyDrive/EasyColab_Outputs")
-                self.assertEqual(ns["MODEL_BASE_ROOT"], "/content/drive/MyDrive/EasyColab_Models")
+                self.assertEqual(ns["DEFAULT_OUTPUT_DIR"], "/content/drive/MyDrive/EpochDesk_Outputs")
+                self.assertEqual(ns["MODEL_BASE_ROOT"], "/content/drive/MyDrive/EpochDesk_Models")
 
             drive_file = os.path.join(fake_drive_outputs, "clip.mp4")
             os.makedirs(fake_drive_outputs, exist_ok=True)

@@ -16,7 +16,7 @@ from typing import Any, Self
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import easycolab_mcp
+import epochdesk_mcp
 import research_server
 
 
@@ -114,7 +114,7 @@ class ReaderAPITestCase(unittest.TestCase):
         status2, _, data2 = self._req(
             "GET",
             "/api/files/tree?dir=notes",
-            headers={"X-EasyColab-Workspace": "other_ws"},
+            headers={"X-EpochDesk-Workspace": "other_ws"},
         )
         self.assertEqual(status2, 200)
         self.assertEqual([e["path"] for e in json.loads(data2)["entries"]], ["notes/memo.md"])
@@ -395,8 +395,8 @@ class ReaderAPITestCase(unittest.TestCase):
             body={"items": [{"id": "a1", "page": 2, "kind": "highlight", "rects": [[0.1, 0.1, 0.2, 0.05]], "text": "Eq 2"}]},
         )
 
-        with mock.patch.object(easycolab_mcp, "RESEARCH_URL", self.base_url):
-            listed = easycolab_mcp.call_tool("research_list_papers", {"workspace": "reader_ws"})
+        with mock.patch.object(epochdesk_mcp, "RESEARCH_URL", self.base_url):
+            listed = epochdesk_mcp.call_tool("research_list_papers", {"workspace": "reader_ws"})
             self.assertTrue(listed["ok"])
             self.assertEqual(listed["total"], 2)
             by_name = {p["name"]: p for p in listed["papers"]}
@@ -405,7 +405,7 @@ class ReaderAPITestCase(unittest.TestCase):
             self.assertFalse(by_name["beta.pdf"]["has_notes"])
             self.assertEqual(by_name["beta.pdf"]["annotation_count"], 0)
 
-            read_alpha = easycolab_mcp.call_tool(
+            read_alpha = epochdesk_mcp.call_tool(
                 "research_read_paper_notes",
                 {"workspace": "reader_ws", "path": "papers/alpha.pdf"},
             )
@@ -415,7 +415,7 @@ class ReaderAPITestCase(unittest.TestCase):
             self.assertEqual(read_alpha["annotation_count"], 1)
             self.assertEqual(read_alpha["annotations"][0]["text"], "Eq 2")
 
-            read_beta = easycolab_mcp.call_tool(
+            read_beta = epochdesk_mcp.call_tool(
                 "research_read_paper_notes",
                 {"workspace": "reader_ws", "path": "beta.pdf"},
             )
@@ -425,7 +425,7 @@ class ReaderAPITestCase(unittest.TestCase):
             self.assertEqual(read_beta["annotations"], [])
 
             # Verify JSON-RPC tools/list exposes both tools
-            rpc = easycolab_mcp.handle_rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+            rpc = epochdesk_mcp.handle_rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
             names = {t["name"] for t in rpc["result"]["tools"]}
             self.assertIn("research_list_papers", names)
             self.assertIn("research_read_paper_notes", names)

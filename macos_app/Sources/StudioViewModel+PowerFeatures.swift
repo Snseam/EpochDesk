@@ -12,7 +12,7 @@ extension StudioViewModel {
     }
 
     static func monthlySpendDefaultsKey() -> String {
-        "easycolab_monthly_cu_\(currentMonthKey())"
+        "epochdesk_monthly_cu_\(currentMonthKey())"
     }
 
     static func loadCurrentMonthCUSpend() -> Double {
@@ -316,7 +316,7 @@ extension StudioViewModel {
     }
 
     var mcpServerScriptPath: String {
-        LocalRuntimePaths.resolveBundledOrRepoFile("easycolab_mcp.py")
+        LocalRuntimePaths.resolveBundledOrRepoFile("epochdesk_mcp.py")
     }
 
     var localGatewayBaseURL: String {
@@ -335,8 +335,8 @@ extension StudioViewModel {
         do {
             let dest = try AgentSkillStore.installToClaudeSkills()
             statusMessage = L(
-                "已安装 EasyColab GPU Agent Skill 到 \(dest)",
-                "Installed EasyColab GPU Agent Skill to \(dest)"
+                "已安装 EpochDesk GPU Agent Skill 到 \(dest)",
+                "Installed EpochDesk GPU Agent Skill to \(dest)"
             )
             liveConsoleLines.append("[Agent Skill] Installed: \(dest)")
         } catch {
@@ -367,15 +367,15 @@ extension StudioViewModel {
         return """
         {
           "mcpServers": {
-            "easycolab": {
+            "epochdesk": {
               "command": "\(py)",
               "args": ["\(mcpScript)"],
               "env": {
-                "EASYCOLAB_BRIDGE_SCRIPT": "\(bridge)",
-                "EASYCOLAB_SSH_BRIDGE_SCRIPT": "\(sshBridge)",
-                "EASYCOLAB_APP_PY": "\(appPy)",
-                "EASYCOLAB_GATEWAY_URL": "\(localGatewayBaseURL)",
-                "EASYCOLAB_RESEARCH_URL": "\(researchServerBaseURL)"
+                "EPOCHDESK_BRIDGE_SCRIPT": "\(bridge)",
+                "EPOCHDESK_SSH_BRIDGE_SCRIPT": "\(sshBridge)",
+                "EPOCHDESK_APP_PY": "\(appPy)",
+                "EPOCHDESK_GATEWAY_URL": "\(localGatewayBaseURL)",
+                "EPOCHDESK_RESEARCH_URL": "\(researchServerBaseURL)"
               }
             }
           }
@@ -427,8 +427,8 @@ extension StudioViewModel {
         }
         proc.arguments = args
         proc.environment = ProcessInfo.processInfo.environment.merging([
-            "EASYCOLAB_ADMIN_PASSWORD": adminPassword,
-            "EASYCOLAB_API_KEY": apiKeyEnabled ? apiAccessKey : ""
+            "EPOCHDESK_ADMIN_PASSWORD": adminPassword,
+            "EPOCHDESK_API_KEY": apiKeyEnabled ? apiAccessKey : ""
         ]) { _, new in new }
 
         let pipe = Pipe()
@@ -534,7 +534,7 @@ extension StudioViewModel {
 
     func savePortForwardRules() {
         if let data = try? JSONEncoder().encode(portForwardRules) {
-            UserDefaults.standard.set(data, forKey: "easycolabPortForwardRules_v1")
+            UserDefaults.standard.set(data, forKey: "epochdeskPortForwardRules_v1")
         }
     }
 
@@ -680,7 +680,7 @@ extension StudioViewModel {
               let tokJSON = json["token_json"] as? String, !tokJSON.isEmpty else {
             return
         }
-        EasyColabKeychain.saveGoogleOAuthToken(tokJSON, forEmail: email)
+        EpochDeskKeychain.saveGoogleOAuthToken(tokJSON, forEmail: email)
     }
 
     func refreshMultiAccountDashboard(queryLiveBalances: Bool = true) async {
@@ -715,7 +715,7 @@ extension StudioViewModel {
         if let data = out.data(using: .utf8),
            let decoded = try? JSONDecoder().decode(BridgeAuthStatusResponse.self, from: data),
            decoded.ok == false {
-            let kcTok = EasyColabKeychain.loadGoogleOAuthToken(forEmail: clean)
+            let kcTok = EpochDeskKeychain.loadGoogleOAuthToken(forEmail: clean)
             if !kcTok.isEmpty, let pyBin = await ensureBridgePythonBin(installIfMissing: false) {
                 let script = self.bridgeScript
                 out = await withCheckedContinuation { continuation in
@@ -724,7 +724,7 @@ extension StudioViewModel {
                         proc.executableURL = URL(fileURLWithPath: pyBin)
                         proc.arguments = [script, "account_import", clean, "--activate"]
                         proc.environment = ProcessInfo.processInfo.environment.merging(
-                            ["EASYCOLAB_IMPORT_TOKEN_JSON": kcTok]
+                            ["EPOCHDESK_IMPORT_TOKEN_JSON": kcTok]
                         ) { _, new in new }
                         let outPipe = Pipe()
                         proc.standardOutput = outPipe
@@ -771,7 +771,7 @@ extension StudioViewModel {
         let clean = email.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
         _ = await runBridgeCommand(["account_remove", clean], installIfMissing: false)
-        EasyColabKeychain.deleteGoogleOAuthToken(forEmail: clean)
+        EpochDeskKeychain.deleteGoogleOAuthToken(forEmail: clean)
         savedGoogleAccounts.removeAll { $0.email.lowercased() == clean.lowercased() }
         statusMessage = L("已从多账号列表移除 \(clean)", "Removed \(clean) from saved accounts")
         await refreshMultiAccountDashboard(queryLiveBalances: false)

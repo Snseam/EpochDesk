@@ -37,7 +37,7 @@ RESOURCES_DIR="${CONTENTS_DIR}/Resources"
 mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 
 # Bundle backend services, bridges, local gateway, MCP, Research Cockpit UI, and configs
-for res_file in "VERSION" "app.py" "runtime_auth.py" "colab_bridge.py" "local_gateway.py" "epochdesk_mcp.py" "easycolab_mcp.py" "research_server.py" "research_sdk.py" "ssh_bridge.py" "requirements.txt" "GETTING_STARTED.md"; do
+for res_file in "VERSION" "app.py" "runtime_auth.py" "colab_bridge.py" "local_gateway.py" "epochdesk_mcp.py" "research_server.py" "research_sdk.py" "ssh_bridge.py" "requirements.txt" "GETTING_STARTED.md"; do
     if [ -f "${PROJECT_ROOT}/${res_file}" ]; then
         cp -f "${PROJECT_ROOT}/${res_file}" "${RESOURCES_DIR}/${res_file}"
     fi
@@ -241,12 +241,7 @@ cp -R "${BIN_DIR}/${GHOSTTY_BUNDLE_NAME}" "${RESOURCES_DIR}/${GHOSTTY_BUNDLE_NAM
 # 有固定的本机代码签名证书时用它签名：钥匙串按证书而不是每次构建的 CDHash 记住授权，重编后不再弹窗。
 # 钥匙串助理建的自签名证书默认不受信任，不会出现在 `find-identity -v` 里，但 codesign 照样能用，所以这里不加 -v。
 xattr -cr "${BUNDLE_DIR}" 2>/dev/null || true
-SIGN_IDENTITY="${EPOCHDESK_CODESIGN_IDENTITY:-${EASYCOLAB_CODESIGN_IDENTITY:-EpochDesk Dev}}"
-if ! security find-identity -p codesigning 2>/dev/null | grep -Fq "\"${SIGN_IDENTITY}\""; then
-    if [ -z "${EPOCHDESK_CODESIGN_IDENTITY}" ] && security find-identity -p codesigning 2>/dev/null | grep -Fq "\"EasyColab Dev\""; then
-        SIGN_IDENTITY="EasyColab Dev"
-    fi
-fi
+SIGN_IDENTITY="${EPOCHDESK_CODESIGN_IDENTITY:-EpochDesk Dev}"
 if security find-identity -p codesigning 2>/dev/null | grep -Fq "\"${SIGN_IDENTITY}\""; then
     echo "🔐 Signing with certificate: ${SIGN_IDENTITY}"
     codesign --force --deep --sign "${SIGN_IDENTITY}" "${BUNDLE_DIR}"

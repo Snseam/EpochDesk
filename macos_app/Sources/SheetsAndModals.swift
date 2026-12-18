@@ -7,7 +7,7 @@ import ObjectiveC.runtime
 // MARK: - 新手入门引导与分步使用指南弹窗
 
 extension Notification.Name {
-    static let openEasyColabGuide = Notification.Name("EasyColab.OpenOnboardingGuide")
+    static let openEpochDeskGuide = Notification.Name("EpochDesk.OpenOnboardingGuide")
 }
 
 private struct GuideStepMeta: Identifiable {
@@ -80,16 +80,16 @@ struct ColabGuideSheet: View {
     private func revealServerNotebookInFinder() {
         let fm = FileManager.default
         if let repo = LocalRuntimePaths.repoRootIfPresent {
-            let repoNb = repo.appendingPathComponent("EasyColab_Server.ipynb")
+            let repoNb = repo.appendingPathComponent("EpochDesk_Server.ipynb")
             if fm.fileExists(atPath: repoNb.path) {
                 NSWorkspace.shared.activateFileViewerSelecting([repoNb])
                 return
             }
         }
-        let bundledPath = LocalRuntimePaths.resolveBundledOrRepoFile("EasyColab_Server.ipynb")
+        let bundledPath = LocalRuntimePaths.resolveBundledOrRepoFile("EpochDesk_Server.ipynb")
         if fm.fileExists(atPath: bundledPath),
            let downloadsDir = fm.urls(for: .downloadsDirectory, in: .userDomainMask).first {
-            let dest = downloadsDir.appendingPathComponent("EasyColab_Server.ipynb")
+            let dest = downloadsDir.appendingPathComponent("EpochDesk_Server.ipynb")
             try? fm.removeItem(at: dest)
             try? fm.copyItem(atPath: bundledPath, toPath: dest.path)
             if fm.fileExists(atPath: dest.path) {
@@ -418,8 +418,8 @@ struct ColabGuideSheet: View {
             number: "3",
             title: L("备选方案：通过 Google Colab 网页端手动运行笔记本", "Alternative: Run the Notebook Manually in Google Colab Web"),
             detail: L(
-                "若你希望在浏览器里查看原生 Notebook，也可以把同步生成的 EasyColab_Server.ipynb 上传至 Colab 网页运行，再把生成的 https://xxxx.gradio.live 地址粘贴到「设置 → Colab」的服务地址栏，按回车即可连接。",
-                "Prefer running a notebook in your browser? Upload EasyColab_Server.ipynb to Google Colab, run the cell, then paste the generated https://xxxx.gradio.live URL into the Server URL field in Settings → Colab and press Return to connect."
+                "若你希望在浏览器里查看原生 Notebook，也可以把同步生成的 EpochDesk_Server.ipynb 上传至 Colab 网页运行，再把生成的 https://xxxx.gradio.live 地址粘贴到「设置 → Colab」的服务地址栏，按回车即可连接。",
+                "Prefer running a notebook in your browser? Upload EpochDesk_Server.ipynb to Google Colab, run the cell, then paste the generated https://xxxx.gradio.live URL into the Server URL field in Settings → Colab and press Return to connect."
             ),
             palette: palette
         ) {
@@ -559,8 +559,8 @@ struct ColabGuideSheet: View {
             number: "1",
             title: L("生成作品自动回传 Mac 本地 + 云盘双保险", "Auto-Save Outputs to Local Mac + Google Drive Backup"),
             detail: L(
-                "所有生成的 MP4 有声视频和 PNG 高清大图都会自动下载回你的 Mac 本地影片目录（Movies/EasyColab），中间预览区可直接播放或切换历史缩略图；ComfyUI 跑出的视频也能在「极速下权重与回传成片」页一键拉回本地。",
-                "Every generated MP4 video and PNG image downloads automatically to your Mac (`~/Movies/EasyColab`) for instant playback and history browsing; ComfyUI renders can also be pulled to your Mac in one click."
+                "所有生成的 MP4 有声视频和 PNG 高清大图都会自动下载回你的 Mac 本地影片目录（Movies/EpochDesk），中间预览区可直接播放或切换历史缩略图；ComfyUI 跑出的视频也能在「极速下权重与回传成片」页一键拉回本地。",
+                "Every generated MP4 video and PNG image downloads automatically to your Mac (`~/Movies/EpochDesk`) for instant playback and history browsing; ComfyUI renders can also be pulled to your Mac in one click."
             ),
             palette: palette
         ) {

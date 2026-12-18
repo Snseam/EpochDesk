@@ -135,7 +135,7 @@ class ColabBridgeKeepaliveTest(unittest.TestCase):
 
     def test_resolve_remote_kernel_never_deletes_other_kernels_and_detects_401(self):
         sess = SessionState(
-            name="easycolab",
+            name="epochdesk",
             token="tok_abc",
             url="https://8080-gpu-test.prod.r.colab.dev",
             endpoint="m-s-test",
@@ -164,7 +164,7 @@ class ColabBridgeKeepaliveTest(unittest.TestCase):
 
     def test_open_colab_proxy_ws_includes_token_query_and_headers(self):
         sess = SessionState(
-            name="easycolab",
+            name="epochdesk",
             token="proxy_tok_123",
             url="https://8080-gpu-test.prod.r.colab.dev/",
             endpoint="m-s-test",
@@ -239,7 +239,7 @@ class HighTierAllocationReconciliationTest(unittest.TestCase):
 
         with mock.patch.object(colab_bridge.state, "_client", fake_client), \
              mock.patch.object(colab_bridge.state.store, "add") as m_add:
-            sess = colab_bridge._allocate_fresh_session("easycolab", "G4")
+            sess = colab_bridge._allocate_fresh_session("epochdesk", "G4")
             self.assertEqual(sess.endpoint, "gpu-g4-s-use5a1-orphan1")
             self.assertEqual(sess.accelerator, "G4")
             self.assertEqual(sess.token, "tok_g4")
@@ -259,7 +259,7 @@ class HighTierAllocationReconciliationTest(unittest.TestCase):
         with mock.patch.object(colab_bridge.state, "_client", fake_client), \
              mock.patch("colab_bridge.time.sleep"):
             with self.assertRaises(RuntimeError) as ctx:
-                colab_bridge._allocate_fresh_session("easycolab", "H100")
+                colab_bridge._allocate_fresh_session("epochdesk", "H100")
 
         self.assertIn("算力池库存不足", str(ctx.exception))
         self.assertIn("HTTP 503", str(ctx.exception))
@@ -270,7 +270,7 @@ class HighTierAllocationReconciliationTest(unittest.TestCase):
         from colab_cli.client import Accelerator, Shape
 
         s_a100 = SessionState(
-            name="easycolab",
+            name="epochdesk",
             token="tok_a100",
             url="https://8080-a100.prod.r.colab.dev",
             endpoint="gpu-a100-hm-1",
@@ -284,8 +284,8 @@ class HighTierAllocationReconciliationTest(unittest.TestCase):
         stop_after_reconcile = RuntimeError("STOP_BEFORE_UPLOAD")
 
         with mock.patch("colab_bridge._has_valid_token", return_value=True), \
-             mock.patch.dict(os.environ, {"EASYCOLAB_ADMIN_PASSWORD": "pw_" + "x" * 28}), \
-             mock.patch("colab_bridge._safe_sync_sessions", return_value=({"easycolab": s_a100}, [a_a100, a_g4_orphan])), \
+             mock.patch.dict(os.environ, {"EPOCHDESK_ADMIN_PASSWORD": "pw_" + "x" * 28}), \
+             mock.patch("colab_bridge._safe_sync_sessions", return_value=({"epochdesk": s_a100}, [a_a100, a_g4_orphan])), \
              mock.patch("colab_bridge._wait_for_runtime_ready", return_value=True), \
              mock.patch("colab_bridge._allocate_fresh_session") as m_alloc, \
              mock.patch("colab_bridge.ContentsClient", side_effect=stop_after_reconcile), \
@@ -305,7 +305,7 @@ class HighTierAllocationReconciliationTest(unittest.TestCase):
         from colab_cli.client import Accelerator, Shape
 
         s_a100 = SessionState(
-            name="easycolab",
+            name="epochdesk",
             token="tok_a100",
             url="https://8080-a100.prod.r.colab.dev",
             endpoint="gpu-a100-hm-1",
@@ -319,8 +319,8 @@ class HighTierAllocationReconciliationTest(unittest.TestCase):
         stop_at_alloc = RuntimeError("REACHED_FRESH_ALLOC")
 
         with mock.patch("colab_bridge._has_valid_token", return_value=True), \
-             mock.patch.dict(os.environ, {"EASYCOLAB_ADMIN_PASSWORD": "pw_" + "x" * 28}), \
-             mock.patch("colab_bridge._safe_sync_sessions", return_value=({"easycolab": s_a100}, [a_a100, a_l4_orphan])), \
+             mock.patch.dict(os.environ, {"EPOCHDESK_ADMIN_PASSWORD": "pw_" + "x" * 28}), \
+             mock.patch("colab_bridge._safe_sync_sessions", return_value=({"epochdesk": s_a100}, [a_a100, a_l4_orphan])), \
              mock.patch("colab_bridge._allocate_fresh_session", side_effect=stop_at_alloc) as m_alloc, \
              mock.patch.object(colab_bridge.state, "prune_session"), \
              mock.patch.object(colab_bridge.state, "_client", fake_client):
@@ -328,7 +328,7 @@ class HighTierAllocationReconciliationTest(unittest.TestCase):
             with mock.patch.object(sys, "stdout", out_buf):
                 colab_bridge.cmd_wake("G4", APP_PY_PATH)
 
-        m_alloc.assert_called_once_with("easycolab", "G4")
+        m_alloc.assert_called_once_with("epochdesk", "G4")
         unassigned = [c.args[0] for c in fake_client.unassign.call_args_list]
         self.assertEqual(set(unassigned), {"gpu-a100-hm-1", "gpu-l4-s-orphan"})
         self.assertEqual(len(unassigned), 2)

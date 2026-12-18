@@ -21,7 +21,7 @@ SSH compute provider (`ssh_bridge.py`), native Metal Ghostty terminal workspace
 (`macos_app/Sources/TerminalWorkspace.swift`), offline PDF.js & Vditor paper
 reader (`research_ui/reader.js`, `research_ui/md_editor.js`), remote Cost Guard
 and balance floor, Zero-GPU-Idle local gateway (`local_gateway.py`), and the
-EpochDesk MCP server (`epochdesk_mcp.py`, `easycolab_mcp.py`).
+EpochDesk MCP server (`epochdesk_mcp.py`).
 
 -------------------------------------------------------------------------------
 Third-Party Open-Source Components

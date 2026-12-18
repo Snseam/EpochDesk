@@ -162,7 +162,7 @@ ML and CS researchers typically split one experiment across five disconnected ap
         └── artifacts/                # Media samples, images, and checkpoints metadata
 ```
 
-Override the default root directory with `EPOCHDESK_RESEARCH_ROOT` (also supports `EASYCOLAB_RESEARCH_ROOT`).
+Override the default root directory with `EPOCHDESK_RESEARCH_ROOT`.
 
 </details>
 
@@ -181,7 +181,7 @@ EpochDesk ships a zero-SDK stdio JSON-RPC 2.0 MCP server (`epochdesk_mcp.py`, 18
       "command": "python3",
       "args": ["/path/to/EpochDesk/epochdesk_mcp.py"],
       "env": {
-        "EASYCOLAB_RESEARCH_URL": "http://127.0.0.1:8790"
+        "EPOCHDESK_RESEARCH_URL": "http://127.0.0.1:8790"
       }
     }
   }

@@ -259,9 +259,9 @@ extension StudioViewModel {
     /// research_sdk.py and the MCP server read, so `claude` / `codex` log to the same place.
     private func localTerminalOptions(_ preset: TerminalPreset) async -> TerminalSurfaceOptions {
         let workspace = await fetchActiveResearchWorkspace()
-        var env = ["EASYCOLAB_RESEARCH_URL": researchServerBaseURL]
+        var env = ["EPOCHDESK_RESEARCH_URL": researchServerBaseURL]
         if let name = workspace?.active, !name.isEmpty {
-            env["EASYCOLAB_RESEARCH_WORKSPACE"] = name
+            env["EPOCHDESK_RESEARCH_WORKSPACE"] = name
         }
         var cwd = NSHomeDirectory()
         if let path = workspace?.active_path, FileManager.default.fileExists(atPath: path) {
@@ -485,8 +485,8 @@ struct TerminalPanelView: View {
             Text(L("内嵌终端", "Embedded Terminal"))
                 .font(.system(size: 13, weight: .semibold))
             Text(L(
-                "在应用里运行 Claude Code、Codex、本机 Shell 或 SSH。本机会话从当前科研工作区目录启动，并带上 EASYCOLAB_RESEARCH_URL 和 EASYCOLAB_RESEARCH_WORKSPACE。",
-                "Run Claude Code, Codex, a local shell or SSH inside the app. Local sessions start in the active research workspace with EASYCOLAB_RESEARCH_URL and EASYCOLAB_RESEARCH_WORKSPACE set."
+                "在应用里运行 Claude Code、Codex、本机 Shell 或 SSH。本机会话从当前科研工作区目录启动，并带上 EPOCHDESK_RESEARCH_URL 和 EPOCHDESK_RESEARCH_WORKSPACE。",
+                "Run Claude Code, Codex, a local shell or SSH inside the app. Local sessions start in the active research workspace with EPOCHDESK_RESEARCH_URL and EPOCHDESK_RESEARCH_WORKSPACE set."
             ))
             .font(.system(size: 11.5))
             .foregroundStyle(.secondary)

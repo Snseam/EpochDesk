@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-EasyColab Local-First Research Cockpit Server (`research_server.py`)
+EpochDesk Local-First Research Cockpit Server (`research_server.py`)
 
 Zero-dependency (Python stdlib + SQLite) local HTTP + SSE server (default 127.0.0.1:8790)
 hosting the Research Cockpit HTML UI and managing local-first research workspaces:
@@ -47,12 +47,9 @@ from typing import Any
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 DEFAULT_WORKSPACE_ROOT = Path(
-    os.environ.get(
-        "EPOCHDESK_RESEARCH_ROOT",
-        os.environ.get("EASYCOLAB_RESEARCH_ROOT", os.path.expanduser("~/EpochDeskWorkspaces")),
-    )
+    os.environ.get("EPOCHDESK_RESEARCH_ROOT", os.path.expanduser("~/EpochDeskWorkspaces"))
 )
-UI_DIR = Path(os.environ.get("EASYCOLAB_RESEARCH_UI_DIR", str(SCRIPT_DIR / "research_ui")))
+UI_DIR = Path(os.environ.get("EPOCHDESK_RESEARCH_UI_DIR", str(SCRIPT_DIR / "research_ui")))
 
 LOWER_IS_BETTER_HINTS = (
     "loss",
@@ -191,7 +188,7 @@ def _iqm(values: list[float]) -> float:
 
 API_INDEX: dict[str, Any] = {
     "workspace_routing": (
-        "Send header 'X-EasyColab-Workspace: <name>' (or ?workspace=<name>) on any /api call to read or write "
+        "Send header 'X-EpochDesk-Workspace: <name>' (or ?workspace=<name>) on any /api call to read or write "
         "that workspace without changing the one the human is looking at."
     ),
     "ui_deep_link": "/#/<view>?ws=<workspace>[&run=<run_id>][&idea=<idea_id>]; view = live|runs|ideas|llm|cv|rl|sys|reports",
@@ -702,7 +699,7 @@ class ResearchStore:
         self._telemetry_window: list[dict[str, Any]] = []
         self._stdout_step_counter: dict[str, int] = {}
         self.sse = SSEHub()
-        self.webhook_url = os.environ.get("EASYCOLAB_ALERT_WEBHOOK", "").strip()
+        self.webhook_url = os.environ.get("EPOCHDESK_ALERT_WEBHOOK", "").strip()
 
         self.active_workspace = _safe_name(active_workspace, "default")
         self.ensure_workspace(self.active_workspace)
@@ -1914,8 +1911,8 @@ class ResearchStore:
             payload = json.dumps(
                 {
                     "msg_type": "text",
-                    "content": {"text": f"[EasyColab {alert['level'].upper()}] {alert['title']}\n{alert['body']}"},
-                    "text": f"[EasyColab {alert['level'].upper()}] {alert['title']}: {alert['body']}",
+                    "content": {"text": f"[EpochDesk {alert['level'].upper()}] {alert['title']}\n{alert['body']}"},
+                    "text": f"[EpochDesk {alert['level'].upper()}] {alert['title']}: {alert['body']}",
                 }
             ).encode("utf-8")
             req = urllib.request.Request(
@@ -2485,7 +2482,6 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
         def _request_workspace(self, qs: dict[str, list[str]]) -> str | None:
             name = (
                 self.headers.get("X-EpochDesk-Workspace", "")
-                or self.headers.get("X-EasyColab-Workspace", "")
                 or qs.get("workspace", [""])[0]
             )
             return store.resolve_workspace(name)
@@ -2507,7 +2503,7 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-EpochDesk-Workspace, X-EasyColab-Workspace")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-EpochDesk-Workspace")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
@@ -2533,7 +2529,7 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
         def do_OPTIONS(self) -> None:
             self.send_response(204)
             self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-EpochDesk-Workspace, X-EasyColab-Workspace, Range")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-EpochDesk-Workspace, Range")
             self.send_header("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -3103,13 +3099,13 @@ def create_server(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="EasyColab Local-First Research Cockpit Server")
+    parser = argparse.ArgumentParser(description="EpochDesk Local-First Research Cockpit Server")
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=int(os.environ.get("EASYCOLAB_RESEARCH_PORT", "8790")))
+    parser.add_argument("--port", type=int, default=int(os.environ.get("EPOCHDESK_RESEARCH_PORT", "8790")))
     parser.add_argument("--workspace-root", default=str(DEFAULT_WORKSPACE_ROOT))
-    parser.add_argument("--workspace", default=os.environ.get("EASYCOLAB_RESEARCH_WORKSPACE", "default"))
+    parser.add_argument("--workspace", default=os.environ.get("EPOCHDESK_RESEARCH_WORKSPACE", "default"))
     parser.add_argument("--ui-dir", default=str(UI_DIR))
-    parser.add_argument("--token", default=os.environ.get("EASYCOLAB_RESEARCH_TOKEN", ""))
+    parser.add_argument("--token", default=os.environ.get("EPOCHDESK_RESEARCH_TOKEN", ""))
     ns = parser.parse_args(argv)
 
     httpd, _ = create_server(

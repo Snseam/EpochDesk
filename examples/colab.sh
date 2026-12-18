@@ -1,12 +1,12 @@
 #!/bin/bash
 # Local helper that drives the example cases on a Colab GPU through colab_bridge.py.
-# Works from a git checkout or from an installed /Applications/EasyColab.app.
+# Works from a git checkout or from an installed /Applications/EpochDesk.app.
 # Run `bash examples/colab.sh help` for the full flow.
 set -eo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REMOTE_DIR="${EASYCOLAB_REMOTE_DIR:-/content/easycolab}"
-COCKPIT_PORT="${EASYCOLAB_RESEARCH_PORT:-8790}"
+REMOTE_DIR="${EPOCHDESK_REMOTE_DIR:-/content/epochdesk}"
+COCKPIT_PORT="${EPOCHDESK_RESEARCH_PORT:-8790}"
 
 usage() {
     cat <<'EOF'
@@ -20,25 +20,25 @@ Usage: bash examples/colab.sh <command> [args]
   sync                       Pull runs Colab spooled while the tunnel was down and replay them locally
   stop                       Release every Colab instance of the active account
 
-Env: EASYCOLAB_HOME (checkout or app Resources), EASYCOLAB_PYTHON, IDEA (hypothesis id for run)
+Env: EPOCHDESK_HOME (checkout or app Resources), EPOCHDESK_PYTHON, IDEA (hypothesis id for run)
 EOF
 }
 
 find_root() {
     local cand
-    for cand in "${EASYCOLAB_HOME:-}" "$HERE/.." "/Applications/EasyColab.app/Contents/Resources"; do
+    for cand in "${EPOCHDESK_HOME:-}" "$HERE/.." "/Applications/EpochDesk.app/Contents/Resources"; do
         if [ -n "$cand" ] && [ -f "$cand/colab_bridge.py" ]; then
             (cd "$cand" && pwd)
             return 0
         fi
     done
-    echo "colab_bridge.py not found. Set EASYCOLAB_HOME to your EasyColab checkout, or install EasyColab.app into /Applications." >&2
+    echo "colab_bridge.py not found. Set EPOCHDESK_HOME to your EpochDesk checkout, or install EpochDesk.app into /Applications." >&2
     return 1
 }
 
 find_python() {
     local cand
-    for cand in "${EASYCOLAB_PYTHON:-}" "$ROOT/.venv/bin/python" "$HOME/Library/Application Support/EasyColab/venv/bin/python"; do
+    for cand in "${EPOCHDESK_PYTHON:-}" "$ROOT/.venv/bin/python" "$HOME/Library/Application Support/EpochDesk/venv/bin/python"; do
         if [ -n "$cand" ] && [ -x "$cand" ]; then
             echo "$cand"
             return 0
@@ -120,7 +120,7 @@ cmd_logs() {
 cmd_sync() {
     local tmp
     tmp="$(mktemp -d)"
-    remote "cd /root && if [ -d .easycolab_lab_spool ]; then mv .easycolab_lab_spool .easycolab_lab_spool_pull && tar czf /content/ec_spool.tgz .easycolab_lab_spool_pull && rm -rf .easycolab_lab_spool_pull && echo packed; else echo none; fi" |
+    remote "cd /root && if [ -d .epochdesk_lab_spool ]; then mv .epochdesk_lab_spool .epochdesk_lab_spool_pull && tar czf /content/ec_spool.tgz .epochdesk_lab_spool_pull && rm -rf .epochdesk_lab_spool_pull && echo packed; else echo none; fi" |
         tee "$tmp/state"
     if ! grep -q packed "$tmp/state"; then
         echo "Nothing to sync: Colab has no spooled runs."
@@ -128,8 +128,8 @@ cmd_sync() {
     fi
     bridge download /content/ec_spool.tgz "$tmp/ec_spool.tgz" > /dev/null
     tar xzf "$tmp/ec_spool.tgz" -C "$tmp"
-    mkdir -p "$HOME/.easycolab_lab_spool"
-    cp "$tmp"/.easycolab_lab_spool_pull/*.jsonl "$HOME/.easycolab_lab_spool/"
+    mkdir -p "$HOME/.epochdesk_lab_spool"
+    cp "$tmp"/.epochdesk_lab_spool_pull/*.jsonl "$HOME/.epochdesk_lab_spool/"
     remote "rm -f /content/ec_spool.tgz" > /dev/null
     "$PY" "$ROOT/research_sdk.py" sync --server "http://127.0.0.1:$COCKPIT_PORT"
 }
@@ -143,7 +143,7 @@ shift
 ROOT="$(find_root)"
 PY="$(find_python)"
 if ! "$PY" -c "import colab_cli" 2> /dev/null; then
-    echo "Python at $PY cannot import colab_cli. Open EasyColab.app once (it installs its bridge venv)," >&2
+    echo "Python at $PY cannot import colab_cli. Open EpochDesk.app once (it installs its bridge venv)," >&2
     echo "or run: python3 -m venv .venv && .venv/bin/pip install -r requirements.txt" >&2
     exit 1
 fi

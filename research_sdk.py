@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-EasyColab Research Cockpit Python SDK & Zero-Code-Change CLI Wrapper (`research_sdk.py`)
+EpochDesk Research Cockpit Python SDK & Zero-Code-Change CLI Wrapper (`research_sdk.py`)
 
 Features:
   - Drop-in `wandb`-compatible interface (`init`, `log`, `finish`) + 4-domain helpers
@@ -34,13 +34,8 @@ from pathlib import Path
 from typing import Any
 
 
-DEFAULT_SERVER_URL = (
-    os.environ.get("EPOCHDESK_URL")
-    or os.environ.get("EPOCHDESK_RESEARCH_URL")
-    or os.environ.get("EASYCOLAB_RESEARCH_URL")
-    or "http://127.0.0.1:8790"
-).rstrip("/")
-SPOOL_DIR = Path(os.path.expanduser("~/.easycolab_lab_spool"))
+DEFAULT_SERVER_URL = os.environ.get("EPOCHDESK_RESEARCH_URL", "http://127.0.0.1:8790").rstrip("/")
+SPOOL_DIR = Path(os.path.expanduser("~/.epochdesk_lab_spool"))
 
 
 def _http_json(
@@ -57,7 +52,7 @@ def _http_json(
     if token:
         headers["Authorization"] = f"Bearer {token}"
     if workspace:
-        headers["X-EasyColab-Workspace"] = workspace
+        headers["X-EpochDesk-Workspace"] = workspace
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
@@ -116,7 +111,7 @@ def capture_env_fingerprint() -> dict[str, Any]:
     return env
 
 
-_GUARD_FILE = "/content/.easycolab_guard.json"
+_GUARD_FILE = "/content/.epochdesk_guard.json"
 
 
 def sample_system_metrics(source: str) -> dict[str, Any] | None:
@@ -180,8 +175,8 @@ class Run:
         system_metrics_interval: float = 10.0,
     ) -> None:
         self.server_url = (server_url or DEFAULT_SERVER_URL).rstrip("/")
-        self.token = token or os.environ.get("EASYCOLAB_RESEARCH_TOKEN", "")
-        self.project = project or os.environ.get("EASYCOLAB_RESEARCH_WORKSPACE", "") or "default"
+        self.token = token or os.environ.get("EPOCHDESK_RESEARCH_TOKEN", "")
+        self.project = project or os.environ.get("EPOCHDESK_RESEARCH_WORKSPACE", "") or "default"
         self.config = dict(config or {})
         self.domain = domain or "general"
         self.group = group or ""
@@ -859,7 +854,7 @@ def _replay_spool_record(server_url: str, token: str, rec: dict[str, Any], fallb
 
 def sync_spool(server_url: str = DEFAULT_SERVER_URL, token: str = "") -> dict[str, Any]:
     """Replay offline-spooled records. Replayed lines are removed, so a retry never duplicates points."""
-    token = token or os.environ.get("EASYCOLAB_RESEARCH_TOKEN", "")
+    token = token or os.environ.get("EPOCHDESK_RESEARCH_TOKEN", "")
     files = sorted(SPOOL_DIR.glob("*.jsonl")) if SPOOL_DIR.is_dir() else []
     replayed = 0
     pending: dict[str, str] = {}
@@ -885,11 +880,11 @@ def sync_spool(server_url: str = DEFAULT_SERVER_URL, token: str = "") -> dict[st
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="EasyColab Research SDK CLI")
+    parser = argparse.ArgumentParser(description="EpochDesk Research SDK CLI")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_wrap = sub.add_parser("wrap", help="Zero-code-change wrapper for any training command")
-    p_wrap.add_argument("--project", default="", help="Workspace name (default: $EASYCOLAB_RESEARCH_WORKSPACE or 'default')")
+    p_wrap.add_argument("--project", default="", help="Workspace name (default: $EPOCHDESK_RESEARCH_WORKSPACE or 'default')")
     p_wrap.add_argument("--name", default="")
     p_wrap.add_argument("--domain", default="general", choices=["general", "llm", "cv", "rl", "sys"])
     p_wrap.add_argument("--group", default="")

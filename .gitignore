@@ -1,7 +1,6 @@
 # macOS / Xcode / SwiftPM build artifacts
 .DS_Store
 EpochDesk.app/
-EasyColab.app/
 *.zip
 *.dmg
 macos_app/.build/
