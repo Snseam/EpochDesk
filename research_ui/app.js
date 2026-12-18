@@ -3397,6 +3397,7 @@ const ACTIONS = {
   },
   "open-tool": (url, el) => openExternal(el.dataset.title, url),
   ...READER_ACTIONS,
+  ...SYNC_ACTIONS,
 };
 
 function onDocumentClick(ev) {
@@ -3420,6 +3421,7 @@ function initEvents() {
   $("btnNewWorkspace").addEventListener("click", openNewWorkspaceModal);
   $("btnRevealWs").addEventListener("click", revealWorkspace);
   $("btnImport").addEventListener("click", openImportModal);
+  $("btnSync").addEventListener("click", openSyncModal);
   $("modalClose").addEventListener("click", closeModal);
   $("modal").addEventListener("click", (ev) => {
     if (ev.target === $("modal")) closeModal();

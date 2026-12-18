@@ -975,6 +975,15 @@ class SyncHttpAndMcpTests(unittest.TestCase):
         status, listed = self.req("GET", "/api/sync/list?workspace=ws")
         self.assertEqual(len(listed["bindings"]), 1)
 
+    def test_ui_assets_include_sync_panel(self) -> None:
+        status, index = self.req("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertIn('id="btnSync"', index)
+        self.assertIn('<script src="/sync.js"></script>', index)
+        status, script = self.req("GET", "/sync.js")
+        self.assertEqual(status, 200)
+        self.assertIn("SYNC_ACTIONS", script)
+
     def test_urllib_transport_against_local_server(self) -> None:
         resp = research_sync.urllib_transport("GET", self.base_url + "/api/sync/list", {}, None, 5.0)
         self.assertEqual(resp.status, 200)
