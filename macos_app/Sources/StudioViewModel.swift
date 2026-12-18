@@ -684,7 +684,7 @@ class StudioViewModel: ObservableObject {
     @Published var currentPreviewImage: NSImage? = nil
     @Published var player: AVPlayer? = nil
     @Published var localMediaItems: [LocalMediaItem] = []
-    @Published var showColabGuideSheet: Bool = false
+    @Published var showOnboardingGuide: Bool = false
     @Published var guideInitialStep: Int = 0
     @Published var showDisconnectConfirm: Bool = false
     @Published var settingsTab: SettingsTab = .general
@@ -730,7 +730,7 @@ class StudioViewModel: ObservableObject {
 
     func openOnboardingGuide(step: Int = 0) {
         guideInitialStep = max(0, min(3, step))
-        showColabGuideSheet = true
+        showOnboardingGuide = true
     }
 
     var heartbeatTask: Task<Void, Never>? = nil
