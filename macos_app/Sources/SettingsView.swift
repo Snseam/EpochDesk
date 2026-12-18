@@ -1,0 +1,986 @@
+import SwiftUI
+import AppKit
+
+// MARK: - 设置窗口：低频配置集中在这里，主界面左栏只保留高频操作和一行摘要
+
+enum SettingsTab: String, CaseIterable, Identifiable {
+    case general
+    case account
+    case colab
+    case agent
+    case catalog
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .general: return L("通用", "General")
+        case .account: return L("账号", "Accounts")
+        case .colab: return "Colab"
+        case .agent: return L("Agent 与 API", "Agent & API")
+        case .catalog: return L("模型目录", "Models")
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .general: return "gearshape"
+        case .account: return "person.crop.circle"
+        case .colab: return "cpu"
+        case .agent: return "terminal"
+        case .catalog: return "square.stack.3d.up"
+        }
+    }
+}
+
+enum SettingsWindow {
+    static let id = "settings"
+}
+
+struct SettingsMenuButton: View {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button(L("设置…", "Settings…")) {
+            openWindow(id: SettingsWindow.id)
+        }
+        .keyboardShortcut(",", modifiers: .command)
+    }
+}
+
+extension StudioViewModel {
+    static let gpuFallbackChainPresets = ["G4,A100,L4", "H100,G4,A100", "G4,H100,A100,L4", "A100,L4,T4"]
+
+    func effectiveGPUChainLabel(_ fallbackPreset: String) -> String {
+        var chain = [wakeGPUChoice]
+        for raw in fallbackPreset.split(separator: ",") {
+            let gpu = raw.trimmingCharacters(in: .whitespaces).uppercased()
+            if !gpu.isEmpty && !chain.contains(gpu) {
+                chain.append(gpu)
+            }
+        }
+        return chain.joined(separator: " → ")
+    }
+
+    var fallbackSummaryText: String {
+        guard gpuFallbackEnabled else {
+            return L("缺货回退：关闭，只试 \(wakeGPUChoice)", "Fallback: off, \(wakeGPUChoice) only")
+        }
+        let chain = effectiveGPUChainLabel(gpuFallbackChain)
+        return L("缺货回退：\(chain) · \(gpuRetryRounds) 轮", "Fallback: \(chain) · \(gpuRetryRounds)x")
+    }
+
+    var costGuardSummaryText: String {
+        let month = String(format: "%.1f/%.0f CU", monthlyCUUsed, monthlyCUWarnThreshold)
+        guard costGuardEnabled else {
+            return L("费用保护：关闭 · 本月 \(month)", "Cost guard: off · month \(month)")
+        }
+        let cap = sessionCULimit > 0
+            ? L("单次 \(Int(sessionCULimit))", "cap \(Int(sessionCULimit))")
+            : L("单次不限", "no cap")
+        let floor = balanceFloorCU > 0
+            ? L("底线 \(Int(balanceFloorCU))", "floor \(Int(balanceFloorCU))")
+            : L("无底线", "no floor")
+        return L("费用保护：\(cap) · \(floor) · 本月 \(month)", "Cost guard: \(cap) · \(floor) · month \(month)")
+    }
+
+    var gatewayDisplayKey: String {
+        apiKeyEnabled ? apiAccessKey : "sk-no-key-required"
+    }
+
+    var activeLLMRepoId: String {
+        if selectedModelId == "qwen38_27b_gguf" { return "unsloth/Qwen3.8-27B-GGUF" }
+        if selectedModelId == "qwen38_27b" { return "Qwen/Qwen3.8-27B" }
+        if loadedModelIds.contains("qwen38_27b_gguf") && !loadedModelIds.contains("qwen38_27b") {
+            return "unsloth/Qwen3.8-27B-GGUF"
+        }
+        return "Qwen/Qwen3.8-27B"
+    }
+}
+
+// MARK: - 科研示例：源码仓库直接用 examples/，安装版复制一份到可编辑目录
+
+enum QuickstartExamples {
+    static let bundledItems = ["examples", "research_sdk.py", "GETTING_STARTED.md"]
+
+    static var userCopyDir: URL {
+        LocalRuntimePaths.appSupportDir.appendingPathComponent("quickstart", isDirectory: true)
+    }
+
+    @MainActor
+    static func reveal() {
+        do {
+            NSWorkspace.shared.activateFileViewerSelecting(try locate())
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = L("无法打开科研示例", "Cannot open the research examples")
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+        }
+    }
+
+    static func locate() throws -> [URL] {
+        let fm = FileManager.default
+        if let repo = LocalRuntimePaths.repoRootIfPresent,
+           fm.fileExists(atPath: repo.appendingPathComponent("examples").path) {
+            return [repo.appendingPathComponent("examples"), repo.appendingPathComponent("GETTING_STARTED.md")]
+        }
+        let dest = userCopyDir
+        try copyBundledItemsIfMissing(to: dest)
+        return [dest.appendingPathComponent("examples"), dest.appendingPathComponent("GETTING_STARTED.md")]
+    }
+
+    static func copyBundledItemsIfMissing(to dest: URL) throws {
+        let fm = FileManager.default
+        guard let resources = Bundle.main.resourceURL,
+              fm.fileExists(atPath: resources.appendingPathComponent("examples").path) else {
+            throw QuickstartError.missingFromBundle(Bundle.main.bundlePath)
+        }
+        do {
+            try fm.createDirectory(at: dest, withIntermediateDirectories: true)
+            for name in bundledItems where !fm.fileExists(atPath: dest.appendingPathComponent(name).path) {
+                try fm.copyItem(at: resources.appendingPathComponent(name), to: dest.appendingPathComponent(name))
+            }
+        } catch {
+            throw QuickstartError.copyFailed(dest.path, error.localizedDescription)
+        }
+    }
+}
+
+enum QuickstartError: LocalizedError {
+    case missingFromBundle(String)
+    case copyFailed(String, String)
+
+    var errorDescription: String? {
+        switch self {
+        case .missingFromBundle(let appPath):
+            return L(
+                "App 包里没有 examples 目录（\(appPath)）。请用最新的 macos_app/build_macos_app.sh 重新构建，或直接使用源码仓库里的 examples/。",
+                "The app bundle has no examples folder (\(appPath)). Rebuild with the latest macos_app/build_macos_app.sh, or use examples/ from the source repo."
+            )
+        case .copyFailed(let destPath, let reason):
+            return L(
+                "复制科研示例到 \(destPath) 失败：\(reason)。请检查这个目录的写权限，或删除它后再试一次。",
+                "Copying the research examples to \(destPath) failed: \(reason). Check that the folder is writable, or delete it and try again."
+            )
+        }
+    }
+}
+
+// MARK: - 窗口外壳与公共小部件
+
+struct SettingsView: View {
+    @ObservedObject var vm: StudioViewModel
+    @ObservedObject var i18n = LanguageManager.shared
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                ForEach(SettingsTab.allCases) { tab in
+                    SettingsTabButton(tab: tab, isSelected: vm.settingsTab == tab) {
+                        vm.settingsTab = tab
+                    }
+                }
+            }
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+
+            Divider()
+
+            Group {
+                switch vm.settingsTab {
+                case .general: GeneralSettingsTab(vm: vm)
+                case .account: AccountSettingsTab(vm: vm)
+                case .colab: ColabSettingsTab(vm: vm)
+                case .agent: AgentSettingsTab(vm: vm)
+                case .catalog: CatalogSettingsTab(vm: vm)
+                }
+            }
+            .formStyle(.grouped)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(width: 640, height: 620)
+        .navigationTitle("\(L("设置", "Settings")) – \(vm.settingsTab.title)")
+        .id(i18n.lang)
+    }
+}
+
+struct SettingsTabButton: View {
+    let tab: SettingsTab
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: tab.icon)
+                    .font(.system(size: 17))
+                    .frame(height: 20)
+                Text(tab.title)
+                    .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+            .frame(width: 96, height: 48)
+            .background(
+                RoundedRectangle(cornerRadius: 7)
+                    .fill(isSelected ? Color.primary.opacity(0.07) : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("settings.tab.\(tab.rawValue)")
+        .accessibilityLabel(tab.title)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+struct SettingsFootnote: View {
+    let text: String
+
+    init(_ text: String) {
+        self.text = text
+    }
+
+    var body: some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+struct CopyButton: View {
+    let title: String
+    let text: String
+    @State private var copied = false
+
+    var body: some View {
+        Button(copied ? L("已复制", "Copied") : title) {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            copied = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                copied = false
+            }
+        }
+    }
+}
+
+struct OAuthCodeInputRow: View {
+    @ObservedObject var vm: StudioViewModel
+
+    var body: some View {
+        HStack(spacing: 6) {
+            TextField(
+                L("授权码", "Auth Code"),
+                text: $vm.oauthCodeText,
+                prompt: Text(L("粘贴浏览器显示的授权码", "Paste auth code from browser"))
+            )
+            .textFieldStyle(.roundedBorder)
+            .labelsHidden()
+            .accessibilityIdentifier("colab.oauthCodeField")
+            Button(L("确认", "Confirm")) { Task { await vm.submitGoogleOAuthCode() } }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            Button(L("取消", "Cancel")) {
+                vm.showOAuthCodeInput = false
+                vm.oauthCodeText = ""
+            }
+            .controlSize(.small)
+        }
+    }
+}
+
+// MARK: - 通用
+
+struct GeneralSettingsTab: View {
+    @ObservedObject var vm: StudioViewModel
+    @ObservedObject var i18n = LanguageManager.shared
+
+    var body: some View {
+        Form {
+            Section {
+                Picker(L("界面语言", "Language"), selection: $i18n.lang) {
+                    Text("简体中文").tag(AppLanguage.zh)
+                    Text("English").tag(AppLanguage.en)
+                }
+                .accessibilityIdentifier("settings.languagePicker")
+            } footer: {
+                SettingsFootnote(L("随时可以按 ⌘⇧L 切换。", "Press ⌘⇧L to switch at any time."))
+            }
+
+            Section {
+                Toggle(L("录屏 / 截图打码", "Redact for recordings & screenshots"), isOn: $vm.maskServerURL)
+                    .accessibilityIdentifier("colab.serverURLMaskToggle")
+            } header: {
+                Text(L("隐私", "Privacy"))
+            } footer: {
+                SettingsFootnote(L(
+                    "开启后，服务地址和 Google 账号邮箱在界面上会打码。录屏、直播或分享截图前建议打开，别人拿不到你的隧道地址，就蹭不了你的 GPU。",
+                    "Masks the server URL and Google account emails in the UI. Turn it on before recording or sharing screenshots so nobody can reuse your tunnel."
+                ))
+            }
+
+            Section {
+                LabeledContent(L("科研示例与上手指南", "Research examples & guide")) {
+                    Button(L("在 Finder 中显示", "Show in Finder")) {
+                        QuickstartExamples.reveal()
+                    }
+                    .accessibilityIdentifier("settings.openExamplesButton")
+                }
+            } header: {
+                Text(L("上手", "Getting Started"))
+            } footer: {
+                SettingsFootnote(L(
+                    "四个能在 Colab T4 上跑通的论文复现案例（ResNet、PPO、FlashAttention、LoRA），附一键脚本 colab.sh 和上手指南 GETTING_STARTED.md。菜单「帮助 → 打开科研示例」也能打开。",
+                    "Four paper reproductions that run on a Colab T4 (ResNet, PPO, FlashAttention, LoRA), with the colab.sh helper and GETTING_STARTED.md. Also under Help → Open Research Examples."
+                ))
+            }
+        }
+    }
+}
+
+// MARK: - 账号
+
+struct AccountSettingsTab: View {
+    @ObservedObject var vm: StudioViewModel
+
+    var body: some View {
+        Form {
+            currentAccountSection
+            if vm.cliLoggedIn {
+                savedAccountsSection
+            }
+            Section {
+                SecureField("HF Token", text: $vm.hfToken, prompt: Text("hf_xxxxxxxxxxxxxxxx"))
+                    .accessibilityIdentifier("settings.account.hfTokenField")
+            } header: {
+                Text("Hugging Face")
+            } footer: {
+                SettingsFootnote(L(
+                    "可选。填了下载更快，也能访问需要同意协议的受限仓库。和「添加自定义模型」弹窗里的是同一个值。",
+                    "Optional. Speeds up downloads and unlocks gated repos. Same value as in the Add Custom Model sheet."
+                ))
+            }
+        }
+        .task {
+            guard vm.cliLoggedIn, !vm.isRefreshingMultiAccounts else { return }
+            await vm.refreshMultiAccountDashboard(queryLiveBalances: true)
+        }
+    }
+
+    var currentAccountSection: some View {
+        Section {
+            LabeledContent(L("当前账号", "Current account")) {
+                Text(vm.displayAccountLabel)
+                    .foregroundStyle(vm.cliLoggedIn ? Color.green : Color.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            if vm.showOAuthCodeInput {
+                OAuthCodeInputRow(vm: vm)
+            }
+            HStack {
+                if vm.cliLoggedIn {
+                    Button(L("添加 / 切换其他账号…", "Add / Switch Account…")) {
+                        Task { await vm.startGoogleOAuthLogin(switchingAccount: true) }
+                    }
+                    .accessibilityIdentifier("settings.account.addButton")
+                    Spacer()
+                    Button(L("退出当前账号", "Sign Out"), role: .destructive) {
+                        Task { await vm.logoutGoogleAccount() }
+                    }
+                    .accessibilityIdentifier("settings.account.signOutButton")
+                } else {
+                    Button(L("绑定 Google 账号", "Bind Google Account")) {
+                        Task { await vm.startGoogleOAuthLogin() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("settings.account.bindButton")
+                }
+            }
+        } header: {
+            Text("Google")
+        } footer: {
+            SettingsFootnote(L(
+                "用开通了 Colab Pro 或 AI Ultra 的 Google 账号授权。授权过的账号凭证加密备份在 macOS 钥匙串里，可以一键切换。",
+                "Authorize a Google account with Colab Pro or AI Ultra. Authorized credentials are backed up in the macOS Keychain for one-click switching."
+            ))
+        }
+    }
+
+    var savedAccountsSection: some View {
+        Section {
+            LabeledContent(L("全部账号总余额", "Combined balance")) {
+                HStack(spacing: 8) {
+                    Text(String(format: "%.2f CU", vm.totalMultiAccountCU))
+                        .monospacedDigit()
+                    Button {
+                        Task { await vm.refreshMultiAccountDashboard(queryLiveBalances: true) }
+                    } label: {
+                        if vm.isRefreshingMultiAccounts {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Label(L("刷新全部余额", "Refresh All"), systemImage: "arrow.clockwise")
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(vm.isRefreshingMultiAccounts)
+                    .accessibilityIdentifier("settings.account.refreshAllButton")
+                }
+            }
+            LabeledContent(L("全局实时消耗", "Global burn rate")) {
+                Text(String(
+                    format: L("%.2f CU/h · %d 台实例", "%.2f CU/h · %d VMs"),
+                    vm.totalMultiAccountBurnRate, vm.totalMultiAccountActiveVMs
+                ))
+                .monospacedDigit()
+                .foregroundStyle(vm.totalMultiAccountBurnRate > 0 ? Color.orange : Color.primary)
+            }
+            if vm.savedGoogleAccounts.isEmpty {
+                Text(L("还没有保存的账号。", "No saved accounts yet."))
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(vm.savedGoogleAccounts) { acct in
+                    SavedAccountRow(vm: vm, account: acct)
+                }
+            }
+        } header: {
+            Text(L("已保存账号（\(vm.savedGoogleAccounts.count)）", "Saved accounts (\(vm.savedGoogleAccounts.count))"))
+        }
+    }
+}
+
+struct SavedAccountRow: View {
+    @ObservedObject var vm: StudioViewModel
+    let account: GoogleAccountBalanceItem
+
+    var isCurrent: Bool {
+        account.active == true || account.email.lowercased() == vm.accountEmail.lowercased()
+    }
+
+    var detailText: String {
+        if let err = account.error, !err.isEmpty {
+            return "⚠️ \(err)"
+        }
+        let bal = account.paid_balance ?? 0.0
+        return String(
+            format: L(
+                "余额 %.2f CU（约 G4 %.1fh / A100 %.1fh）· 速率 %.2f CU/h · %d 台实例",
+                "Balance %.2f CU (~%.1fh G4 / %.1fh A100) · %.2f CU/h · %d VMs"
+            ),
+            bal, bal / 10.05, bal / 5.37, account.burn_rate_hourly ?? 0.0, account.active_assignments ?? 0
+        )
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(vm.maskedEmail(account.email))
+                        .font(.system(size: 12.5, weight: .semibold))
+                    if isCurrent {
+                        Text(L("当前使用", "Active"))
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Color.green))
+                    }
+                }
+                Text(detailText)
+                    .font(.caption)
+                    .foregroundStyle(account.error?.isEmpty == false ? Color.orange : Color.secondary)
+                    .monospacedDigit()
+            }
+            Spacer()
+            if !isCurrent {
+                Button(L("切换使用", "Switch")) {
+                    Task { await vm.switchToSavedGoogleAccount(account.email) }
+                }
+                .controlSize(.small)
+            }
+            Button(role: .destructive) {
+                Task { await vm.removeSavedGoogleAccount(account.email) }
+            } label: {
+                Image(systemName: "trash")
+            }
+            .buttonStyle(.borderless)
+            .help(L("从已保存账号和钥匙串中移除", "Remove from saved accounts & Keychain"))
+            .accessibilityLabel(L("移除账号 \(vm.maskedEmail(account.email))", "Remove account \(vm.maskedEmail(account.email))"))
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+// MARK: - Colab
+
+struct ColabSettingsTab: View {
+    @ObservedObject var vm: StudioViewModel
+
+    var body: some View {
+        Form {
+            fallbackSection
+            costGuardSection
+            ColabServerSection(vm: vm)
+            PortForwardSettingsSection(vm: vm)
+        }
+    }
+
+    var fallbackSection: some View {
+        Section {
+            Toggle(L("缺货时自动回退 / 排队", "Fall back & queue when out of stock"), isOn: $vm.gpuFallbackEnabled)
+                .accessibilityIdentifier("colab.fallbackToggle")
+            Picker(L("尝试顺序", "Try order"), selection: $vm.gpuFallbackChain) {
+                ForEach(StudioViewModel.gpuFallbackChainPresets, id: \.self) { preset in
+                    Text(vm.effectiveGPUChainLabel(preset)).tag(preset)
+                }
+            }
+            .disabled(!vm.gpuFallbackEnabled)
+            .accessibilityIdentifier("colab.fallbackChainPicker")
+            Picker(L("轮次", "Rounds"), selection: $vm.gpuRetryRounds) {
+                ForEach([1, 2, 3, 5], id: \.self) { rounds in
+                    Text(L("\(rounds) 轮", "\(rounds)x")).tag(rounds)
+                }
+            }
+            .disabled(!vm.gpuFallbackEnabled)
+            .accessibilityIdentifier("colab.fallbackRoundsPicker")
+        } header: {
+            Text(L("缺货回退", "Out-of-Stock Fallback"))
+        } footer: {
+            SettingsFootnote(L(
+                "唤醒时先试左栏选中的 \(vm.wakeGPUChoice)，缺货再按这个顺序依次尝试。",
+                "Wake tries \(vm.wakeGPUChoice) (picked in the sidebar) first, then this order when it is out of stock."
+            ))
+        }
+    }
+
+    var costGuardSection: some View {
+        Section {
+            Picker(L("闲置自动释放", "Idle auto-release"), selection: Binding(
+                get: { vm.idleTimeoutMinutes },
+                set: { newVal in Task { await vm.updateIdleTimeoutConfig(newVal) } }
+            )) {
+                Text(L("15 分钟", "15 min")).tag(15)
+                Text(L("30 分钟", "30 min")).tag(30)
+                Text(L("60 分钟", "60 min")).tag(60)
+                Text(L("关闭", "Off")).tag(0)
+            }
+            .accessibilityIdentifier("colab.idleTimeoutPicker")
+            Toggle(L("单次会话 CU 上限", "Session CU cap"), isOn: $vm.costGuardEnabled)
+                .accessibilityIdentifier("colab.costGuardToggle")
+            Picker(L("单次上限", "Cap per session"), selection: $vm.sessionCULimit) {
+                Text(L("关闭", "Off")).tag(0.0)
+                ForEach([15.0, 30.0, 50.0, 100.0], id: \.self) { cap in
+                    Text("\(Int(cap)) CU").tag(cap)
+                }
+            }
+            .disabled(!vm.costGuardEnabled)
+            .accessibilityIdentifier("colab.sessionCapPicker")
+            Picker(L("账户余额底线", "Balance floor"), selection: $vm.balanceFloorCU) {
+                Text(L("关闭", "Off")).tag(0.0)
+                ForEach([20.0, 50.0, 100.0, 200.0], id: \.self) { floor in
+                    Text("\(Int(floor)) CU").tag(floor)
+                }
+            }
+            .disabled(!vm.costGuardEnabled)
+            .accessibilityIdentifier("colab.balanceFloorPicker")
+            LabeledContent(L("本月已耗", "Used this month")) {
+                Text(String(format: "%.1f CU", vm.monthlyCUUsed))
+                    .monospacedDigit()
+                    .foregroundStyle(vm.monthlyCUUsed >= vm.monthlyCUWarnThreshold ? Color.orange : Color.primary)
+            }
+            Picker(L("本月预警线", "Monthly warning"), selection: $vm.monthlyCUWarnThreshold) {
+                ForEach([800.0, 1500.0, 1800.0, 2000.0], id: \.self) { line in
+                    Text("\(Int(line)) CU").tag(line)
+                }
+            }
+            .accessibilityIdentifier("colab.monthlyWarnPicker")
+            Label(
+                vm.remoteCostGuardActive
+                    ? L("云端 Runtime 双保险已激活，Mac 休眠或断网也会止损", "Runtime-side guard active, survives Mac sleep or disconnect")
+                    : L("开启后，唤醒实例时会在云端 Runtime 部署独立的止损守护", "When on, waking deploys an independent guard on the runtime"),
+                systemImage: vm.remoteCostGuardActive ? "checkmark.shield.fill" : "shield.lefthalf.filled"
+            )
+            .font(.caption)
+            .foregroundStyle(vm.remoteCostGuardActive ? Color.green : Color.secondary)
+        } header: {
+            Text(L("费用保护", "Cost Guard"))
+        } footer: {
+            SettingsFootnote(L(
+                "闲置看门狗在没有任务时按时释放实例，防止忘关机。单次上限和余额底线是唤醒时一并下发的硬上限。",
+                "The idle watchdog releases an unused runtime on time. The session cap and balance floor are hard limits sent along when you wake."
+            ))
+        }
+    }
+}
+
+struct ColabServerSection: View {
+    @ObservedObject var vm: StudioViewModel
+
+    var body: some View {
+        Section {
+            Group {
+                if vm.maskServerURL {
+                    SecureField(
+                        L("服务地址", "Server URL"),
+                        text: $vm.colabServerURL,
+                        prompt: Text(L("已开启打码保护", "URL redacted"))
+                    )
+                } else {
+                    TextField(
+                        L("服务地址", "Server URL"),
+                        text: $vm.colabServerURL,
+                        prompt: Text("https://xxxx.gradio.live")
+                    )
+                }
+            }
+            .font(.system(size: 12, design: .monospaced))
+            .onSubmit { Task { await vm.checkColabStatus() } }
+            .accessibilityIdentifier("colab.serverURLField")
+            .accessibilityLabel(L("Colab 服务地址（Gradio URL）", "Colab server URL (Gradio)"))
+            LabeledContent(L("用户名", "Username"), value: "easycolab")
+            LabeledContent(L("管理密码", "Admin password")) {
+                HStack(spacing: 6) {
+                    SecureField(L("管理密码", "Admin password"), text: $vm.adminPassword)
+                        .labelsHidden()
+                        .accessibilityIdentifier("colab.adminPasswordField")
+                        .accessibilityLabel(L("管理密码", "Admin password"))
+                    CopyButton(title: L("复制密码", "Copy"), text: vm.adminPassword)
+                        .accessibilityIdentifier("colab.copyPasswordButton")
+                }
+            }
+        } header: {
+            Text(L("服务地址（创作模式）", "Server (Creative mode)"))
+        } footer: {
+            SettingsFootnote(L(
+                "点「唤醒实例并部署」会自动填好。自己运行 Colab 笔记本时，把输出的 gradio 地址粘到这里按回车即可连接。在浏览器里打开 Gradio 或 ComfyUI 时用这组用户名和密码登录。",
+                "Filled in automatically by Wake & Deploy. If you run the Colab notebook yourself, paste its gradio URL here and press Return to connect. Use this username and password to sign in to Gradio or ComfyUI in the browser."
+            ))
+        }
+    }
+}
+
+struct PortForwardSettingsSection: View {
+    @ObservedObject var vm: StudioViewModel
+    @State private var newLabel = ""
+    @State private var newLocalPort = ""
+    @State private var newRemotePort = ""
+
+    var newPorts: (local: Int, remote: Int)? {
+        guard let local = Int(newLocalPort.trimmingCharacters(in: .whitespaces)),
+              let remote = Int(newRemotePort.trimmingCharacters(in: .whitespaces)) else { return nil }
+        return (local, remote)
+    }
+
+    var body: some View {
+        Section {
+            Toggle(L("优先本地 SSH 转发（免公网）", "Prefer local SSH forward (no public tunnel)"), isOn: $vm.preferLocalSSHForward)
+                .accessibilityIdentifier("colab.preferLocalSSHForwardToggle")
+            HStack(spacing: 8) {
+                Button {
+                    Task {
+                        if vm.portForwardRunning {
+                            vm.stopPortForwarding()
+                        } else {
+                            await vm.startPortForwarding(switchServerURLToLocal: vm.preferLocalSSHForward)
+                        }
+                    }
+                } label: {
+                    Label(
+                        vm.portForwardRunning ? L("停止转发", "Stop Forward") : L("启动 SSH 转发", "Start SSH Forward"),
+                        systemImage: vm.portForwardRunning ? "stop.circle.fill" : "lock.shield.fill"
+                    )
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(vm.portForwardRunning ? .red : .accentColor)
+                .accessibilityIdentifier("colab.portForwardButton")
+                Text(vm.portForwardStatusText)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            ForEach(vm.portForwardRules) { rule in
+                PortForwardRuleRow(vm: vm, rule: rule)
+            }
+            HStack(spacing: 6) {
+                TextField(L("名称", "Name"), text: $newLabel, prompt: Text(L("新规则名称", "New rule name")))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityIdentifier("colab.newRuleNameField")
+                TextField(L("本地端口", "Local port"), text: $newLocalPort, prompt: Text(L("本地端口", "Local")))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12, design: .monospaced))
+                    .frame(width: 80)
+                    .accessibilityIdentifier("colab.newRuleLocalPortField")
+                TextField(L("远端端口", "Remote port"), text: $newRemotePort, prompt: Text(L("远端端口", "Remote")))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12, design: .monospaced))
+                    .frame(width: 80)
+                    .accessibilityIdentifier("colab.newRuleRemotePortField")
+                Button(L("添加规则", "Add Rule")) {
+                    guard let ports = newPorts else { return }
+                    vm.addPortForwardRule(label: newLabel, localPort: ports.local, remotePort: ports.remote)
+                    newLabel = ""
+                    newLocalPort = ""
+                    newRemotePort = ""
+                }
+                .disabled(newPorts == nil)
+                .accessibilityIdentifier("colab.addPortForwardRuleButton")
+            }
+        } header: {
+            Text(L("SSH 端口转发", "SSH Port Forwarding"))
+        } footer: {
+            SettingsFootnote(L(
+                "把 Colab 上的端口经 SSH 映射到本机 127.0.0.1，不走公网隧道。勾选的规则在启动转发时一起建立；运行中左栏会显示「端口转发中」和停止按钮。",
+                "Maps Colab ports to 127.0.0.1 on this Mac over SSH, without a public tunnel. Checked rules start together; while running, the sidebar shows a stop button."
+            ))
+        }
+    }
+}
+
+struct PortForwardRuleRow: View {
+    @ObservedObject var vm: StudioViewModel
+    let rule: PortForwardRule
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Toggle(rule.label, isOn: Binding(
+                get: { rule.enabled },
+                set: { _ in vm.togglePortForwardRule(rule) }
+            ))
+            .toggleStyle(.checkbox)
+            Spacer()
+            Text(verbatim: "127.0.0.1:\(rule.localPort) → :\(rule.remotePort)")
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.secondary)
+            if vm.portForwardRunning && rule.enabled {
+                Button(L("在中栏打开", "Open in Tab")) {
+                    vm.openResearchTab(title: rule.label, url: rule.localURLString)
+                }
+                .controlSize(.small)
+                .help(L("在中间科研驾驶舱多标签中打开 \(rule.localURLString)", "Open \(rule.localURLString) in a Research Cockpit tab"))
+                Button {
+                    if let url = URL(string: rule.localURLString) {
+                        NSWorkspace.shared.open(url)
+                    }
+                } label: {
+                    Image(systemName: "arrow.up.forward.square")
+                }
+                .buttonStyle(.borderless)
+                .help(rule.localURLString)
+                .accessibilityLabel(L("在浏览器打开 \(rule.label)", "Open \(rule.label) in browser"))
+            }
+            Button {
+                vm.removePortForwardRule(rule)
+            } label: {
+                Image(systemName: "trash")
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.borderless)
+            .help(L("删除这条规则", "Delete this rule"))
+            .accessibilityLabel(L("删除规则 \(rule.label)", "Delete rule \(rule.label)"))
+        }
+    }
+}
+
+// MARK: - Agent 与 API
+
+struct AgentSettingsTab: View {
+    @ObservedObject var vm: StudioViewModel
+    @State private var skillInstallResult = ""
+
+    var localProxyEnv: String {
+        """
+        export ANTHROPIC_BASE_URL="\(vm.localGatewayBaseURL)"
+        export ANTHROPIC_API_KEY="\(vm.gatewayDisplayKey)"
+        export ANTHROPIC_MODEL="\(vm.activeLLMRepoId)"
+        """
+    }
+
+    var body: some View {
+        Form {
+            mcpSection
+            localProxySection
+        }
+    }
+
+    var mcpSection: some View {
+        Section {
+            ScrollView([.horizontal, .vertical]) {
+                Text(vm.mcpClientConfigJSON)
+                    .font(.system(size: 11, design: .monospaced))
+                    .textSelection(.enabled)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(height: 150)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.05)))
+            .accessibilityIdentifier("settings.agent.mcpConfigText")
+            HStack(spacing: 8) {
+                CopyButton(title: L("复制 MCP JSON 配置", "Copy MCP JSON"), text: vm.mcpClientConfigJSON)
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("settings.agent.copyMCPButton")
+                Button(L("安装 Agent Skill (~/.claude)", "Install Agent Skill")) {
+                    vm.installAgentSkillToClaude()
+                    skillInstallResult = vm.statusMessage
+                }
+                .help(L("把 EasyColab GPU 调度 Skill 写入 ~/.claude/skills/easycolab-gpu/SKILL.md", "Writes the EasyColab GPU skill to ~/.claude/skills/easycolab-gpu/SKILL.md"))
+                .accessibilityIdentifier("settings.agent.installSkillButton")
+                CopyButton(title: L("复制 Skill 模板", "Copy Skill MD"), text: vm.agentSkillMarkdown)
+                    .accessibilityIdentifier("settings.agent.copySkillButton")
+            }
+            if !skillInstallResult.isEmpty {
+                Text(skillInstallResult)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("settings.agent.skillInstallResult")
+            }
+        } header: {
+            Text(L("MCP 与 Agent Skill", "MCP & Agent Skill"))
+        } footer: {
+            SettingsFootnote(L(
+                "把这段 JSON 粘进 Claude Code、Cursor 或 Codex 的 MCP 配置，Agent 就能唤醒和释放 GPU、在 Colab 上执行命令、收发文件、切换账号，还能查询科研驾驶舱里的实验。",
+                "Paste this JSON into the MCP config of Claude Code, Cursor or Codex. The agent can then wake and release GPUs, run commands on Colab, move files, switch accounts and query experiments in the Research Cockpit."
+            ))
+        }
+    }
+
+    var localProxySection: some View {
+        Section {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(vm.localGatewayRunning ? Color.green : Color.secondary.opacity(0.45))
+                    .frame(width: 7, height: 7)
+                Text(vm.localGatewayStatusText)
+                    .foregroundStyle(vm.localGatewayRunning ? Color.primary : Color.secondary)
+                    .lineLimit(1)
+                Spacer()
+                Button {
+                    Task {
+                        if vm.localGatewayRunning {
+                            vm.stopLocalGateway()
+                        } else {
+                            await vm.startLocalGateway()
+                        }
+                    }
+                } label: {
+                    Label(
+                        vm.localGatewayRunning ? L("停止本地代理", "Stop Proxy") : L("启动本地代理", "Start Proxy"),
+                        systemImage: vm.localGatewayRunning ? "stop.circle.fill" : "play.circle.fill"
+                    )
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(vm.localGatewayRunning ? .red : .accentColor)
+                .accessibilityIdentifier("settings.agent.localProxyButton")
+            }
+            Picker(L("空闲释放", "Idle release"), selection: $vm.localGatewayIdleMinutes) {
+                Text(L("10 分钟", "10 min")).tag(10)
+                Text(L("20 分钟", "20 min")).tag(20)
+                Text(L("30 分钟", "30 min")).tag(30)
+                Text(L("关闭", "Off")).tag(0)
+            }
+            .accessibilityIdentifier("settings.agent.proxyIdlePicker")
+            SettingsEndpointRow(label: "OpenAI", value: "\(vm.localGatewayBaseURL)/v1")
+            SettingsEndpointRow(label: "Anthropic", value: vm.localGatewayBaseURL)
+            SettingsEndpointRow(label: "ComfyUI", value: vm.comfyGatewayBaseURL)
+            CopyButton(title: L("复制本地 Claude Code 环境变量", "Copy Local Proxy Env"), text: localProxyEnv)
+                .accessibilityIdentifier("settings.agent.copyProxyEnvButton")
+        } header: {
+            Text(L("本地按需冷启动代理", "On-Demand Local Proxy"))
+        } footer: {
+            SettingsFootnote(L(
+                "OpenAI / Anthropic 请求打到本机代理时自动唤醒 Colab GPU（支持缺货回退）并转发流式响应，空闲超时后自动释放实例。",
+                "Requests to this local proxy wake a Colab GPU on demand (with fallback), stream the response back, and release the runtime after the idle timeout."
+            ))
+        }
+    }
+}
+
+struct SettingsEndpointRow: View {
+    let label: String
+    let value: String
+
+    var body: some View {
+        LabeledContent(label) {
+            HStack(spacing: 8) {
+                Text(value)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                CopyButton(title: L("复制", "Copy"), text: value)
+                    .controlSize(.small)
+                    .accessibilityLabel(L("复制 \(label) 地址", "Copy \(label) URL"))
+                    .accessibilityIdentifier("settings.agent.copyEndpoint.\(label.lowercased())")
+            }
+        }
+    }
+}
+
+// MARK: - 模型目录
+
+struct CatalogSettingsTab: View {
+    @ObservedObject var vm: StudioViewModel
+    @State private var confirmRestore = false
+
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent(L("配置目录", "Folder")) {
+                    Text(CatalogConfigStore.userConfigDir.path)
+                        .font(.system(size: 11, design: .monospaced))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                }
+                LabeledContent(L("已加载", "Loaded")) {
+                    Text(L(
+                        "\(vm.allAvailableModels.count) 个模型 · \(vm.comfyPresetPacks.count) 套 ComfyUI 工作流",
+                        "\(vm.allAvailableModels.count) models · \(vm.comfyPresetPacks.count) ComfyUI packs"
+                    ))
+                    .monospacedDigit()
+                }
+                HStack(spacing: 8) {
+                    Button(L("在 Finder 中打开", "Show in Finder")) {
+                        vm.openExternalCatalogFolder()
+                    }
+                    .accessibilityIdentifier("settings.catalog.openFolderButton")
+                    Button(L("热重载", "Reload")) {
+                        vm.reloadExternalCatalogs()
+                    }
+                    .accessibilityIdentifier("settings.catalog.reloadButton")
+                    Spacer()
+                    Button(L("恢复默认模型清单…", "Restore Defaults…"), role: .destructive) {
+                        confirmRestore = true
+                    }
+                    .accessibilityIdentifier("settings.catalog.resetButton")
+                    .confirmationDialog(
+                        L("用内置清单覆盖 models.json？", "Overwrite models.json with the built-in list?"),
+                        isPresented: $confirmRestore
+                    ) {
+                        Button(L("覆盖并恢复默认", "Overwrite and Restore"), role: .destructive) {
+                            vm.restoreDefaultCatalogModels()
+                        }
+                        .accessibilityIdentifier("settings.catalog.confirmResetButton")
+                        Button(L("取消", "Cancel"), role: .cancel) {}
+                    } message: {
+                        Text(L("你自己加的模型会从清单里移除，这一步不能撤销。", "Models you added will be removed from the list. This cannot be undone."))
+                    }
+                }
+            } header: {
+                Text(L("外部模型与工作流目录", "External Model & Workflow Catalog"))
+            } footer: {
+                SettingsFootnote(L(
+                    "编辑 models.json 或 comfyui_workflows.json 后点「热重载」，不用重新编译。「恢复默认模型清单」会用内置清单覆盖 models.json，你自己加的模型会丢失。左栏「添加模型」仍可直接往清单里加。",
+                    "Edit models.json or comfyui_workflows.json, then Reload; no rebuild needed. Restore Defaults overwrites models.json with the built-in list and drops models you added. You can still add models from the sidebar."
+                ))
+            }
+        }
+    }
+}

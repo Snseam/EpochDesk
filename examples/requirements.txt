@@ -1,0 +1,8 @@
+# Only needed to run the examples outside Colab. Colab GPU images already ship all of these.
+torch>=2.4
+numpy
+gymnasium>=1.0
+tensorboard
+datasets
+transformers
+peft

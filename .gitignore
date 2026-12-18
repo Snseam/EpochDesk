@@ -1,0 +1,34 @@
+# macOS / Xcode / SwiftPM build artifacts
+.DS_Store
+EpochDesk.app/
+EasyColab.app/
+*.zip
+*.dmg
+macos_app/.build/
+macos_app/.swiftpm/
+
+# Python caches & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+dist/
+build/
+*.egg-info/
+
+# Local runtime state & databases
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.env
+.env.local
+ssh_hosts.json
+ssh_forwards.json
+dev_secrets.json
+
+# IDE
+.idea/
+.vscode/

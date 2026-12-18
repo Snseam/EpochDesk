@@ -1,0 +1,60 @@
+[
+  {
+    "id": "wan22_i2v_flf2v",
+    "title": "万相 Wan2.2 14B · 图生视频 + 首尾帧双工作流",
+    "badge": "新手首选 · 4步极速",
+    "scenario": "含「单图动起来」与「首尾双图丝滑过渡」2 套中文画布，G4 约 25 秒出片，纯官方内置节点零红框报错",
+    "approx_size_gb": 35.4,
+    "workflows": [
+      "01_Wan2.2_极速单图生视频(4步傻瓜版).json",
+      "02_Wan2.2_首尾帧丝滑过渡(双图4步极速).json"
+    ],
+    "installed_models": 0,
+    "total_models": 6,
+    "workflows_installed": false,
+    "ready": false
+  },
+  {
+    "id": "minimax_h3_i2v_flf2v",
+    "title": "MiniMax-H3 Turbo · 图生有声视频 + 首尾帧双工作流",
+    "badge": "自带立体声音效 · 8步加速",
+    "scenario": "含「单图生有声视频」与「首尾双图有声过渡」2 套极简画布，一次生成高清动态画面 + 同步环境音效/配乐/对白",
+    "approx_size_gb": 39.1,
+    "workflows": [
+      "03_MiniMax-H3_极速图生有声视频(单图带立体声).json",
+      "04_MiniMax-H3_首尾帧有声过渡(双图带立体声).json"
+    ],
+    "installed_models": 0,
+    "total_models": 5,
+    "workflows_installed": false,
+    "ready": false
+  },
+  {
+    "id": "ltx23_flf2v",
+    "title": "LTX-2.3 (22B) · 首尾帧电影级运镜有声工作流",
+    "badge": "电影推拉摇移 · 仅 2 个权重",
+    "scenario": "专为首尾关键帧大幅度镜头运动优化（如高空俯拍平滑推镜至低角度特写 + 自动合成配乐音轨）",
+    "approx_size_gb": 36.3,
+    "workflows": [
+      "05_LTX-2.3_首尾帧电影运镜(双图极速带音效).json"
+    ],
+    "installed_models": 0,
+    "total_models": 2,
+    "workflows_installed": false,
+    "ready": false
+  },
+  {
+    "id": "hunyuan15_i2v_1080p",
+    "title": "混元 HunyuanVideo 1.5 · 单图直出 1080P 超分工作流",
+    "badge": "720P + 1080P 双路超清",
+    "scenario": "已默认激活潜空间超分管线，传 1 张图一键自动渲染 720P 原片与 1920×1080 超高清成片",
+    "approx_size_gb": 43.5,
+    "workflows": [
+      "06_Hunyuan1.5_单图直出1080P超清视频.json"
+    ],
+    "installed_models": 0,
+    "total_models": 7,
+    "workflows_installed": false,
+    "ready": false
+  }
+]

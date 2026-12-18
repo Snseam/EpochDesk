@@ -1,0 +1,60 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "epochdesk"
+version = "0.1.0"
+description = "Local-first native macOS AI/CS research workbench: Colab & SSH GPU clusters, SQLite experiment tracking, PDF/Markdown reader, Ghostty terminal, and MCP server."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.11"
+authors = [{ name = "Snseam" }]
+keywords = [
+    "machine-learning",
+    "experiment-tracking",
+    "local-first",
+    "macos",
+    "gpu",
+    "ssh",
+    "google-colab",
+    "mcp",
+    "research",
+    "ghostty",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "requests>=2.31.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/Snseam/EpochDesk"
+Repository = "https://github.com/Snseam/EpochDesk"
+Issues = "https://github.com/Snseam/EpochDesk/issues"
+
+[project.scripts]
+epochdesk-server = "research_server:main"
+epochdesk-sdk = "research_sdk:main"
+epochdesk-ssh = "ssh_bridge:main"
+epochdesk-mcp = "epochdesk_mcp:main"
+epochdesk-gateway = "local_gateway:main"
+
+[tool.setuptools]
+py-modules = [
+    "research_server",
+    "research_sdk",
+    "ssh_bridge",
+    "colab_bridge",
+    "local_gateway",
+    "easycolab_mcp",
+    "epochdesk_mcp",
+    "runtime_auth",
+]

@@ -1,0 +1,34 @@
+EpochDesk
+Copyright 2026 Snseam
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+-------------------------------------------------------------------------------
+Upstream Attribution
+-------------------------------------------------------------------------------
+
+Portions of EpochDesk — specifically the Google Colab runtime bridge
+(`colab_bridge.py`), remote Colab server (`app.py`, `runtime_auth.py`), and
+foundational macOS SwiftUI studio scaffolding — are derived from and modify:
+
+  EasyColab (https://github.com/wy51ai/easycolab)
+  Baseline commit: fcad66f (v1.1.1)
+  License: Apache License, Version 2.0
+
+Major original additions in EpochDesk include the local-first Research Cockpit
+(`research_server.py`, `research_sdk.py`, `research_ui/`), agentless multi-GPU
+SSH compute provider (`ssh_bridge.py`), native Metal Ghostty terminal workspace
+(`macos_app/Sources/TerminalWorkspace.swift`), offline PDF.js & Vditor paper
+reader (`research_ui/reader.js`, `research_ui/md_editor.js`), remote Cost Guard
+and balance floor, Zero-GPU-Idle local gateway (`local_gateway.py`), and the
+EpochDesk MCP server (`epochdesk_mcp.py`, `easycolab_mcp.py`).
+
+-------------------------------------------------------------------------------
+Third-Party Open-Source Components
+-------------------------------------------------------------------------------
+
+- libghostty / GhosttyTerminal (https://github.com/ghostty-org/ghostty,
+  https://github.com/Lakr233/libghostty-spm) — MIT License
+- Mozilla PDF.js (https://github.com/mozilla/pdf.js) — Apache License 2.0
+- Vditor (https://github.com/Vanessa219/vditor) — MIT License
+- google-colab-cli (https://github.com/googlecolab/google-colab-cli) — Apache License 2.0

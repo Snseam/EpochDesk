@@ -1,0 +1,1049 @@
+#!/usr/bin/env python3
+"""
+EasyColab Agentless SSH Compute Provider (`ssh_bridge.py`)
+
+Features:
+  - Zero server-side installation required (pure OpenSSH + ControlMaster multiplexing)
+  - Auto-parses `~/.ssh/config` (including `Include`, `ProxyJump`, `IdentityFile`) and
+    merges custom profiles saved in `~/Library/Application Support/EasyColab/config/ssh_hosts.json`
+  - Single-command batched hardware telemetry: multi-GPU `nvidia-smi` (index, name, util,
+    VRAM, temp, power, per-GPU user processes), RAM, Disk, `tmux` sessions, `SLURM` jobs,
+    and `conda` environments
+  - Remote command execution (`exec`) with `CUDA_VISIBLE_DEVICES`, Conda env activation,
+    working directory, and optional `tmux` background launch + `tmux_tail`
+  - Bidirectional port forwarding:
+      * `-L` local forward (e.g. remote TensorBoard :6006 / Jupyter :8888 / Marimo / Rerun -> localhost)
+      * `-R` reverse forward (e.g. local Research Server :8790 -> remote localhost:8790)
+  - Fast `rsync` file upload/download (reusing SSH ControlMaster) with `scp` fallback
+"""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+
+APP_SUPPORT_DIR = Path(
+    os.environ.get(
+        "EASYCOLAB_APP_SUPPORT_DIR",
+        os.path.expanduser("~/Library/Application Support/EasyColab"),
+    )
+)
+CONFIG_DIR = APP_SUPPORT_DIR / "config"
+CUSTOM_HOSTS_FILE = CONFIG_DIR / "ssh_hosts.json"
+FORWARDS_STATE_FILE = APP_SUPPORT_DIR / "ssh_forwards.json"
+# Keep ControlPath short (<104 bytes on macOS) to avoid Unix domain socket length errors
+CONTROL_DIR = Path(os.environ.get("EASYCOLAB_SSH_CTL_DIR", "/tmp/easycolab_ssh_ctl"))
+
+
+def _ensure_dirs() -> None:
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    APP_SUPPORT_DIR.mkdir(parents=True, exist_ok=True)
+    CONTROL_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(CONTROL_DIR, 0o700)
+    except OSError:
+        pass
+
+
+def _json_out(payload: dict[str, Any], exit_code: int = 0) -> int:
+    print(json.dumps(payload, ensure_ascii=False), flush=True)
+    return exit_code
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _control_socket_path(alias: str) -> str:
+    _ensure_dirs()
+    digest = hashlib.sha1(alias.encode("utf-8")).hexdigest()[:16]
+    return str(CONTROL_DIR / f"ec_{digest}.sock")
+
+
+def _parse_ssh_config_file(path: Path, visited: set[Path] | None = None) -> list[dict[str, Any]]:
+    if visited is None:
+        visited = set()
+    try:
+        resolved = path.expanduser().resolve()
+    except OSError:
+        return []
+    if resolved in visited or not resolved.is_file():
+        return []
+    visited.add(resolved)
+
+    hosts: list[dict[str, Any]] = []
+    current_aliases: list[str] = []
+    current_attrs: dict[str, str] = {}
+
+    def flush() -> None:
+        nonlocal current_aliases, current_attrs
+        if not current_aliases:
+            return
+        for alias in current_aliases:
+            if not alias or any(ch in alias for ch in ("*", "?", "!")):
+                continue
+            port_val = 22
+            try:
+                port_val = int(current_attrs.get("port", "22"))
+            except ValueError:
+                port_val = 22
+            hosts.append(
+                {
+                    "alias": alias,
+                    "hostname": current_attrs.get("hostname", alias),
+                    "user": current_attrs.get("user", ""),
+                    "port": port_val,
+                    "identity_file": current_attrs.get("identityfile", ""),
+                    "proxy_jump": current_attrs.get("proxyjump", ""),
+                    "source": "ssh_config",
+                    "hourly_cost": 0.0,
+                    "currency": "CNY",
+                    "default_cwd": "",
+                    "default_conda": "",
+                }
+            )
+        current_aliases = []
+        current_attrs = {}
+
+    try:
+        lines = resolved.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return []
+
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        # Strip inline comments outside quotes
+        if "#" in line:
+            parts = line.split("#", 1)
+            line = parts[0].strip()
+        if not line:
+            continue
+
+        m = re.match(r"^([A-Za-z0-9_-]+)[\s=]+(.*)$", line)
+        if not m:
+            continue
+        key = m.group(1).lower()
+        val = m.group(2).strip()
+        if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
+            val = val[1:-1]
+
+        if key == "include":
+            flush()
+            for pattern in val.split():
+                inc_pattern = os.path.expanduser(pattern)
+                if not os.path.isabs(inc_pattern):
+                    inc_pattern = str(resolved.parent / inc_pattern)
+                for matched in sorted(glob.glob(inc_pattern)):
+                    hosts.extend(_parse_ssh_config_file(Path(matched), visited))
+        elif key == "host":
+            flush()
+            current_aliases = [a for a in val.split() if a]
+            current_attrs = {}
+        elif key == "match":
+            flush()
+            current_aliases = []
+            current_attrs = {}
+        elif current_aliases and key not in current_attrs:
+            current_attrs[key] = val
+
+    flush()
+    return hosts
+
+
+def load_custom_hosts() -> dict[str, dict[str, Any]]:
+    _ensure_dirs()
+    if not CUSTOM_HOSTS_FILE.is_file():
+        return {}
+    try:
+        data = json.loads(CUSTOM_HOSTS_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, list):
+            return {str(h.get("alias", "")): h for h in data if isinstance(h, dict) and h.get("alias")}
+        if isinstance(data, dict):
+            return {str(k): v for k, v in data.items() if isinstance(v, dict)}
+    except Exception:
+        return {}
+    return {}
+
+
+def save_custom_hosts(hosts_map: dict[str, dict[str, Any]]) -> None:
+    _ensure_dirs()
+    ordered = sorted(hosts_map.values(), key=lambda x: str(x.get("alias", "")).lower())
+    CUSTOM_HOSTS_FILE.write_text(json.dumps(ordered, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def list_hosts(ssh_config_path: str | None = None) -> list[dict[str, Any]]:
+    cfg = Path(ssh_config_path or os.environ.get("EASYCOLAB_SSH_CONFIG", "~/.ssh/config"))
+    parsed = _parse_ssh_config_file(cfg)
+    custom = load_custom_hosts()
+
+    merged: dict[str, dict[str, Any]] = {}
+    for item in parsed:
+        alias = item["alias"]
+        merged[alias] = dict(item)
+
+    for alias, citem in custom.items():
+        if alias in merged:
+            # Overlay user metadata (hourly_cost, default_cwd, default_conda, etc.)
+            entry = dict(merged[alias])
+            for k, v in citem.items():
+                if v not in ("", None) or k in ("hourly_cost", "currency", "default_cwd", "default_conda"):
+                    entry[k] = v
+            if citem.get("source") == "custom":
+                entry["source"] = "custom"
+            merged[alias] = entry
+        else:
+            merged[alias] = {
+                "alias": alias,
+                "hostname": citem.get("hostname", alias),
+                "user": citem.get("user", ""),
+                "port": int(citem.get("port", 22) or 22),
+                "identity_file": citem.get("identity_file", ""),
+                "proxy_jump": citem.get("proxy_jump", ""),
+                "source": "custom",
+                "hourly_cost": float(citem.get("hourly_cost", 0.0) or 0.0),
+                "currency": str(citem.get("currency", "CNY") or "CNY"),
+                "default_cwd": str(citem.get("default_cwd", "") or ""),
+                "default_conda": str(citem.get("default_conda", "") or ""),
+            }
+
+    return sorted(merged.values(), key=lambda h: (0 if h.get("source") == "custom" else 1, h["alias"].lower()))
+
+
+def get_host_spec(alias: str, ssh_config_path: str | None = None) -> dict[str, Any]:
+    for h in list_hosts(ssh_config_path):
+        if h["alias"] == alias:
+            return h
+    # Allow ad-hoc user@host or hostname
+    user = ""
+    host = alias
+    if "@" in alias:
+        user, host = alias.split("@", 1)
+    return {
+        "alias": alias,
+        "hostname": host,
+        "user": user,
+        "port": 22,
+        "identity_file": "",
+        "proxy_jump": "",
+        "source": "adhoc",
+        "hourly_cost": 0.0,
+        "currency": "CNY",
+        "default_cwd": "",
+        "default_conda": "",
+    }
+
+
+def _build_ssh_base_args(alias: str, host_spec: dict[str, Any], *, use_control: bool = True) -> tuple[list[str], str]:
+    sock = _control_socket_path(alias)
+    args = [
+        "ssh",
+        "-o",
+        "ConnectTimeout=10",
+        "-o",
+        "ServerAliveInterval=15",
+        "-o",
+        "ServerAliveCountMax=3",
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+    ]
+    if use_control:
+        args.extend(
+            [
+                "-o",
+                "ControlMaster=auto",
+                "-o",
+                f"ControlPath={sock}",
+                "-o",
+                "ControlPersist=10m",
+            ]
+        )
+
+    if host_spec.get("source") == "ssh_config":
+        # Let OpenSSH natively honor every directive in ~/.ssh/config
+        target = alias
+    else:
+        port = int(host_spec.get("port", 22) or 22)
+        if port != 22:
+            args.extend(["-p", str(port)])
+        ident = str(host_spec.get("identity_file", "") or "").strip()
+        if ident:
+            args.extend(["-i", os.path.expanduser(ident)])
+        jump = str(host_spec.get("proxy_jump", "") or "").strip()
+        if jump:
+            args.extend(["-J", jump])
+        user = str(host_spec.get("user", "") or "").strip()
+        hostname = str(host_spec.get("hostname", alias) or alias).strip()
+        target = f"{user}@{hostname}" if user else hostname
+
+    return args, target
+
+
+def is_control_connected(alias: str, host_spec: dict[str, Any] | None = None) -> bool:
+    sock = _control_socket_path(alias)
+    if not os.path.exists(sock):
+        return False
+    spec = host_spec or get_host_spec(alias)
+    _, target = _build_ssh_base_args(alias, spec, use_control=False)
+    try:
+        res = subprocess.run(
+            ["ssh", "-S", sock, "-O", "check", target],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
+def connect_host(alias: str, timeout: int = 20) -> dict[str, Any]:
+    spec = get_host_spec(alias)
+    sock = _control_socket_path(alias)
+    if is_control_connected(alias, spec):
+        return {"ok": True, "host": alias, "connected": True, "socket": sock, "reused": True}
+
+    args, target = _build_ssh_base_args(alias, spec, use_control=True)
+    cmd = args + ["-o", "BatchMode=yes", "-MNf", target]
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        if res.returncode == 0:
+            return {"ok": True, "host": alias, "connected": True, "socket": sock, "reused": False}
+        err = (res.stderr or res.stdout or "").strip() or f"SSH exit code {res.returncode}"
+        return {"ok": False, "host": alias, "connected": False, "error": err}
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "host": alias, "connected": False, "error": f"SSH connect timed out after {timeout}s"}
+    except Exception as exc:
+        return {"ok": False, "host": alias, "connected": False, "error": str(exc)}
+
+
+def disconnect_host(alias: str) -> dict[str, Any]:
+    spec = get_host_spec(alias)
+    sock = _control_socket_path(alias)
+    _, target = _build_ssh_base_args(alias, spec, use_control=False)
+    try:
+        if os.path.exists(sock):
+            subprocess.run(
+                ["ssh", "-S", sock, "-O", "exit", target],
+                capture_output=True,
+                text=True,
+                timeout=8,
+            )
+            if os.path.exists(sock):
+                try:
+                    os.unlink(sock)
+                except OSError:
+                    pass
+        # Also stop active port forwards belonging to this host
+        forwards = _load_forwards()
+        remaining = []
+        for f in forwards:
+            if f.get("host") == alias:
+                _kill_pid(int(f.get("pid", 0) or 0))
+            else:
+                remaining.append(f)
+        _save_forwards(remaining)
+        return {"ok": True, "host": alias, "connected": False}
+    except Exception as exc:
+        return {"ok": False, "host": alias, "error": str(exc)}
+
+
+_REMOTE_STATUS_SCRIPT = r"""
+echo "===HOSTNAME==="
+hostname 2>/dev/null || echo unknown
+echo "===CWD==="
+pwd 2>/dev/null || echo ""
+echo "===GPUS==="
+if command -v nvidia-smi >/dev/null 2>&1; then
+  nvidia-smi --query-gpu=index,uuid,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw --format=csv,noheader,nounits 2>/dev/null || true
+fi
+echo "===GPU_PROCS==="
+if command -v nvidia-smi >/dev/null 2>&1; then
+  nvidia-smi --query-compute-apps=gpu_uuid,pid,used_memory,process_name --format=csv,noheader,nounits 2>/dev/null || true
+fi
+echo "===PS_USERS==="
+ps -eo pid=,user=,args= 2>/dev/null | head -n 400 || true
+echo "===MEM==="
+free -m 2>/dev/null | awk '/^Mem:/ {print $3, $2}' || true
+echo "===DISK==="
+df -BG . 2>/dev/null | awk 'NR==2 {gsub(/G/,"",$2); gsub(/G/,"",$4); print $4, $2}' || true
+echo "===TMUX==="
+if command -v tmux >/dev/null 2>&1; then
+  tmux ls -F "#{session_name}	#{session_windows}	#{session_attached}" 2>/dev/null || true
+fi
+echo "===SLURM==="
+if command -v squeue >/dev/null 2>&1; then
+  squeue --me -h -o "%i	%j	%t	%M	%N" 2>/dev/null || true
+fi
+echo "===CONDA==="
+if command -v conda >/dev/null 2>&1; then
+  conda env list 2>/dev/null | awk '!/^#/ && NF>0 {print $1}' || true
+elif [ -d "$HOME/miniconda3/envs" ] || [ -d "$HOME/anaconda3/envs" ]; then
+  echo "base"
+  ls -1 "$HOME/miniconda3/envs" "$HOME/anaconda3/envs" 2>/dev/null || true
+fi
+echo "===END==="
+""".strip()
+
+
+def _safe_float(val: str, default: float = 0.0) -> float:
+    s = (val or "").strip()
+    if not s or s.lower() in ("n/a", "[n/a]", "[not supported]", "none"):
+        return default
+    try:
+        return float(s)
+    except ValueError:
+        return default
+
+
+def _safe_int(val: str, default: int = 0) -> int:
+    return int(round(_safe_float(val, float(default))))
+
+
+def parse_remote_status_output(alias: str, raw_stdout: str) -> dict[str, Any]:
+    sections: dict[str, list[str]] = {}
+    current = None
+    for line in raw_stdout.splitlines():
+        m = re.match(r"^===([A-Z_]+)===$", line.strip())
+        if m:
+            current = m.group(1)
+            sections.setdefault(current, [])
+            continue
+        if current is not None:
+            sections[current].append(line)
+
+    hostname = (sections.get("HOSTNAME") or ["unknown"])[0].strip() or "unknown"
+    cwd = (sections.get("CWD") or [""])[0].strip()
+
+    # Process map: pid -> (user, cmd)
+    ps_map: dict[int, tuple[str, str]] = {}
+    for line in sections.get("PS_USERS", []):
+        parts = line.strip().split(None, 2)
+        if len(parts) >= 2:
+            try:
+                pid = int(parts[0])
+                user = parts[1]
+                cmd = parts[2] if len(parts) > 2 else ""
+                ps_map[pid] = (user, cmd[:140])
+            except ValueError:
+                pass
+
+    # GPUs
+    gpus: list[dict[str, Any]] = []
+    uuid_to_gpu: dict[str, dict[str, Any]] = {}
+    for line in sections.get("GPUS", []):
+        if not line.strip():
+            continue
+        cols = [c.strip() for c in line.split(",")]
+        if len(cols) < 6:
+            continue
+        gpu_entry: dict[str, Any] = {
+            "index": _safe_int(cols[0]),
+            "name": cols[2],
+            "util_pct": _safe_int(cols[3]),
+            "vram_used_mb": _safe_int(cols[4]),
+            "vram_total_mb": _safe_int(cols[5]),
+            "temp_c": _safe_int(cols[6]) if len(cols) > 6 else 0,
+            "power_w": round(_safe_float(cols[7]), 1) if len(cols) > 7 else 0.0,
+            "processes": [],
+        }
+        gpus.append(gpu_entry)
+        uuid_to_gpu[cols[1]] = gpu_entry
+
+    for line in sections.get("GPU_PROCS", []):
+        if not line.strip():
+            continue
+        cols = [c.strip() for c in line.split(",")]
+        if len(cols) < 4:
+            continue
+        g_uuid, pid_s, mem_s, pname = cols[0], cols[1], cols[2], cols[3]
+        pid = _safe_int(pid_s)
+        user, full_cmd = ps_map.get(pid, ("", pname))
+        target_gpu = uuid_to_gpu.get(g_uuid)
+        if target_gpu is not None:
+            target_gpu["processes"].append(
+                {
+                    "pid": pid,
+                    "user": user,
+                    "mem_mb": _safe_int(mem_s),
+                    "cmd": full_cmd or pname,
+                }
+            )
+
+    # RAM & Disk
+    ram_used_gb = 0.0
+    ram_total_gb = 0.0
+    for line in sections.get("MEM", []):
+        parts = line.strip().split()
+        if len(parts) >= 2:
+            ram_used_gb = round(_safe_float(parts[0]) / 1024.0, 2)
+            ram_total_gb = round(_safe_float(parts[1]) / 1024.0, 2)
+            break
+
+    disk_free_gb = 0.0
+    disk_total_gb = 0.0
+    for line in sections.get("DISK", []):
+        parts = line.strip().split()
+        if len(parts) >= 2:
+            disk_free_gb = round(_safe_float(parts[0]), 2)
+            disk_total_gb = round(_safe_float(parts[1]), 2)
+            break
+
+    # tmux
+    tmux_sessions: list[dict[str, Any]] = []
+    for line in sections.get("TMUX", []):
+        if not line.strip():
+            continue
+        parts = line.split("\t")
+        if parts:
+            tmux_sessions.append(
+                {
+                    "name": parts[0].strip(),
+                    "windows": _safe_int(parts[1]) if len(parts) > 1 else 1,
+                    "attached": (parts[2].strip() not in ("", "0")) if len(parts) > 2 else False,
+                }
+            )
+
+    # SLURM
+    slurm_jobs: list[dict[str, Any]] = []
+    for line in sections.get("SLURM", []):
+        if not line.strip():
+            continue
+        parts = line.split("\t")
+        if len(parts) >= 3:
+            slurm_jobs.append(
+                {
+                    "job_id": parts[0].strip(),
+                    "name": parts[1].strip(),
+                    "state": parts[2].strip(),
+                    "time": parts[3].strip() if len(parts) > 3 else "",
+                    "nodes": parts[4].strip() if len(parts) > 4 else "",
+                }
+            )
+
+    # Conda envs
+    conda_envs: list[str] = []
+    seen_envs: set[str] = set()
+    for line in sections.get("CONDA", []):
+        name = line.strip()
+        if not name or name.startswith("/") or name in seen_envs:
+            continue
+        seen_envs.add(name)
+        conda_envs.append(name)
+
+    return {
+        "ok": True,
+        "host": alias,
+        "connected": True,
+        "hostname": hostname,
+        "gpus": gpus,
+        "ram_used_gb": ram_used_gb,
+        "ram_total_gb": ram_total_gb,
+        "disk_free_gb": disk_free_gb,
+        "disk_total_gb": disk_total_gb,
+        "tmux_sessions": tmux_sessions,
+        "slurm_jobs": slurm_jobs,
+        "conda_envs": conda_envs,
+        "cwd": cwd,
+    }
+
+
+def query_status(alias: str, timeout: int = 15) -> dict[str, Any]:
+    spec = get_host_spec(alias)
+    args, target = _build_ssh_base_args(alias, spec, use_control=True)
+    cmd = args + ["-o", "BatchMode=yes", target, "bash -s"]
+    try:
+        res = subprocess.run(cmd, input=_REMOTE_STATUS_SCRIPT, capture_output=True, text=True, timeout=timeout)
+        if res.returncode != 0:
+            err = (res.stderr or res.stdout or "").strip() or f"SSH exit code {res.returncode}"
+            return {"ok": False, "host": alias, "connected": False, "error": err}
+        parsed = parse_remote_status_output(alias, res.stdout)
+        parsed["hourly_cost"] = float(spec.get("hourly_cost", 0.0) or 0.0)
+        parsed["currency"] = str(spec.get("currency", "CNY") or "CNY")
+        return parsed
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "host": alias, "connected": False, "error": f"Status query timed out after {timeout}s"}
+    except Exception as exc:
+        return {"ok": False, "host": alias, "connected": False, "error": str(exc)}
+
+
+def build_remote_exec_script(
+    command: str,
+    *,
+    cwd: str = "",
+    conda_env: str = "",
+    cuda_devices: str = "",
+    tmux_session: str = "",
+) -> str:
+    prefix_parts: list[str] = []
+    if cwd:
+        prefix_parts.append(f"cd {shlex.quote(cwd)}")
+    if cuda_devices:
+        prefix_parts.append(f"export CUDA_VISIBLE_DEVICES={shlex.quote(cuda_devices)}")
+    if conda_env:
+        q_env = shlex.quote(conda_env)
+        prefix_parts.append(
+            f"(source ~/miniconda3/etc/profile.d/conda.sh 2>/dev/null || "
+            f"source ~/anaconda3/etc/profile.d/conda.sh 2>/dev/null || "
+            f"source /opt/conda/etc/profile.d/conda.sh 2>/dev/null || true); "
+            f"command -v conda >/dev/null 2>&1 && conda activate {q_env} || true"
+        )
+    full_cmd = " && ".join(prefix_parts + [command]) if prefix_parts else command
+    if tmux_session:
+        q_sess = shlex.quote(tmux_session)
+        # Create or replace tmux session running the full command
+        inner = f"bash -lc {shlex.quote(full_cmd)}"
+        return f"tmux new-session -d -s {q_sess} {shlex.quote(inner)} && echo 'Started tmux session: {tmux_session}'"
+    return full_cmd
+
+
+def exec_remote(
+    alias: str,
+    command: str,
+    *,
+    cwd: str = "",
+    conda_env: str = "",
+    cuda_devices: str = "",
+    tmux_session: str = "",
+    timeout: int = 600,
+) -> dict[str, Any]:
+    spec = get_host_spec(alias)
+    args, target = _build_ssh_base_args(alias, spec, use_control=True)
+    remote_script = build_remote_exec_script(
+        command,
+        cwd=cwd or str(spec.get("default_cwd", "") or ""),
+        conda_env=conda_env or str(spec.get("default_conda", "") or ""),
+        cuda_devices=cuda_devices,
+        tmux_session=tmux_session,
+    )
+    cmd = args + ["-o", "BatchMode=yes", target, "bash", "-lc", remote_script]
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=max(5, int(timeout)))
+        return {
+            "ok": res.returncode == 0,
+            "host": alias,
+            "exit_code": res.returncode,
+            "stdout": res.stdout,
+            "stderr": res.stderr,
+        }
+    except subprocess.TimeoutExpired as exc:
+        return {
+            "ok": False,
+            "host": alias,
+            "exit_code": 124,
+            "stdout": exc.stdout or "",
+            "stderr": f"Command timed out after {timeout}s",
+        }
+    except Exception as exc:
+        return {"ok": False, "host": alias, "exit_code": -1, "stdout": "", "stderr": str(exc)}
+
+
+def build_interactive_ssh_argv(
+    alias: str,
+    *,
+    cwd: str = "",
+    conda_env: str = "",
+    cuda_devices: str = "",
+    remote_cmd: str = "",
+) -> list[str]:
+    """argv for an interactive `ssh -t` session that reuses the host's ControlMaster socket.
+
+    The remote side runs one `bash -lc` script: cd, CUDA_VISIBLE_DEVICES, then either
+    `remote_cmd` or a shell. A conda env is activated through bash's --rcfile so the
+    user's .bashrc (which may auto-activate base) runs first and cannot override it.
+    """
+    spec = get_host_spec(alias)
+    args, target = _build_ssh_base_args(alias, spec, use_control=True)
+    cwd = cwd or str(spec.get("default_cwd", "") or "")
+    conda_env = conda_env or str(spec.get("default_conda", "") or "")
+    steps: list[str] = []
+    if cwd:
+        steps.append(f"cd {shlex.quote(cwd)}")
+    if cuda_devices:
+        steps.append(f"export CUDA_VISIBLE_DEVICES={shlex.quote(cuda_devices)}")
+    activate = ""
+    if conda_env:
+        activate = (
+            "for f in ~/miniconda3/etc/profile.d/conda.sh ~/anaconda3/etc/profile.d/conda.sh "
+            '/opt/conda/etc/profile.d/conda.sh; do [ -f "$f" ] && . "$f" && break; done; '
+            f"conda activate {shlex.quote(conda_env)}"
+        )
+    if remote_cmd:
+        steps.extend([activate, remote_cmd] if activate else [remote_cmd])
+    elif activate:
+        rcfile = f"[ -f ~/.bashrc ] && . ~/.bashrc; {activate}"
+        steps.append(f"exec bash --rcfile <(printf '%s\\n' {shlex.quote(rcfile)}) -i")
+    else:
+        steps.append('exec "${SHELL:-bash}" -l')
+    # ssh joins its trailing arguments with spaces, so the remote command must be one quoted string.
+    return args + ["-t", target, "bash -lc " + shlex.quote("; ".join(steps))]
+
+
+def tmux_tail(alias: str, session: str, lines: int = 120) -> dict[str, Any]:
+    safe_lines = max(10, min(2000, int(lines)))
+    res = exec_remote(
+        alias,
+        f"tmux capture-pane -pt {shlex.quote(session)} -S -{safe_lines}",
+        timeout=15,
+    )
+    return {
+        "ok": res["ok"],
+        "host": alias,
+        "session": session,
+        "output": res.get("stdout", ""),
+        "error": res.get("stderr", "") if not res["ok"] else "",
+    }
+
+
+def _load_forwards() -> list[dict[str, Any]]:
+    _ensure_dirs()
+    if not FORWARDS_STATE_FILE.is_file():
+        return []
+    try:
+        items = json.loads(FORWARDS_STATE_FILE.read_text(encoding="utf-8"))
+        if not isinstance(items, list):
+            return []
+        alive = [it for it in items if isinstance(it, dict) and _pid_alive(int(it.get("pid", 0) or 0))]
+        if len(alive) != len(items):
+            _save_forwards(alive)
+        return alive
+    except Exception:
+        return []
+
+
+def _save_forwards(items: list[dict[str, Any]]) -> None:
+    _ensure_dirs()
+    FORWARDS_STATE_FILE.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _kill_pid(pid: int) -> None:
+    if pid <= 0:
+        return
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        pass
+
+
+def start_forward(alias: str, mode: str, local_port: int, remote_port: int) -> dict[str, Any]:
+    if mode not in ("local", "remote"):
+        return {"ok": False, "error": "mode must be 'local' or 'remote'"}
+    if not (1 <= local_port <= 65535 and 1 <= remote_port <= 65535):
+        return {"ok": False, "error": "Invalid port number"}
+
+    forwards = _load_forwards()
+    for existing in forwards:
+        if (
+            existing.get("host") == alias
+            and existing.get("mode") == mode
+            and int(existing.get("local_port", 0)) == local_port
+            and int(existing.get("remote_port", 0)) == remote_port
+            and _pid_alive(int(existing.get("pid", 0)))
+        ):
+            return {"ok": True, "forward": existing, "reused": True}
+
+    spec = get_host_spec(alias)
+    args, target = _build_ssh_base_args(alias, spec, use_control=True)
+    flag = "-L" if mode == "local" else "-R"
+    spec_str = (
+        f"127.0.0.1:{local_port}:127.0.0.1:{remote_port}"
+        if mode == "local"
+        else f"127.0.0.1:{remote_port}:127.0.0.1:{local_port}"
+    )
+    cmd = args + [
+        "-N",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ExitOnForwardFailure=yes",
+        flag,
+        spec_str,
+        target,
+    ]
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        time.sleep(0.75)
+        if proc.poll() is not None:
+            err = (proc.stderr.read() if proc.stderr else "").strip() or f"SSH forward exited with {proc.returncode}"
+            return {"ok": False, "error": err}
+        entry = {
+            "id": f"fwd_{uuid.uuid4().hex[:10]}",
+            "host": alias,
+            "mode": mode,
+            "local_port": local_port,
+            "remote_port": remote_port,
+            "pid": proc.pid,
+            "url": f"http://127.0.0.1:{local_port}" if mode == "local" else f"remote://127.0.0.1:{remote_port}",
+            "created_at": time.time(),
+        }
+        forwards.append(entry)
+        _save_forwards(forwards)
+        return {"ok": True, "forward": entry, "reused": False}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def stop_forward(forward_id: str) -> dict[str, Any]:
+    forwards = _load_forwards()
+    found = False
+    remaining = []
+    for item in forwards:
+        if item.get("id") == forward_id:
+            _kill_pid(int(item.get("pid", 0) or 0))
+            found = True
+        else:
+            remaining.append(item)
+    _save_forwards(remaining)
+    return {"ok": True, "stopped": found, "id": forward_id}
+
+
+def transfer_file(alias: str, local_path: str, remote_path: str, *, direction: str) -> dict[str, Any]:
+    spec = get_host_spec(alias)
+    args, target = _build_ssh_base_args(alias, spec, use_control=True)
+    ssh_rsh = " ".join(shlex.quote(a) for a in args + ["-o", "BatchMode=yes"])
+    local_expanded = os.path.expanduser(local_path)
+
+    if direction == "upload" and not os.path.exists(local_expanded):
+        return {"ok": False, "error": f"Local path does not exist: {local_expanded}"}
+    if direction == "download":
+        parent = os.path.dirname(os.path.abspath(local_expanded))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+
+    remote_spec = f"{target}:{remote_path}"
+    if shutil.which("rsync"):
+        src, dst = (local_expanded, remote_spec) if direction == "upload" else (remote_spec, local_expanded)
+        cmd = ["rsync", "-az", "-e", ssh_rsh, src, dst]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        if res.returncode == 0:
+            return {"ok": True, "method": "rsync", "host": alias, "local": local_expanded, "remote": remote_path}
+
+    # Fallback to scp
+    sock = _control_socket_path(alias)
+    scp_cmd = [
+        "scp",
+        "-r",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ControlMaster=auto",
+        "-o",
+        f"ControlPath={sock}",
+        "-o",
+        "ControlPersist=10m",
+    ]
+    if spec.get("source") != "ssh_config":
+        port = int(spec.get("port", 22) or 22)
+        if port != 22:
+            scp_cmd.extend(["-P", str(port)])
+        ident = str(spec.get("identity_file", "") or "").strip()
+        if ident:
+            scp_cmd.extend(["-i", os.path.expanduser(ident)])
+        jump = str(spec.get("proxy_jump", "") or "").strip()
+        if jump:
+            scp_cmd.extend(["-J", jump])
+    src, dst = (local_expanded, remote_spec) if direction == "upload" else (remote_spec, local_expanded)
+    res = subprocess.run(scp_cmd + [src, dst], capture_output=True, text=True, timeout=600)
+    if res.returncode == 0:
+        return {"ok": True, "method": "scp", "host": alias, "local": local_expanded, "remote": remote_path}
+    return {"ok": False, "method": "scp", "error": (res.stderr or res.stdout or "").strip() or f"exit {res.returncode}"}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="EasyColab Agentless SSH Compute Bridge")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("hosts")
+
+    p_save = sub.add_parser("save_host")
+    p_save.add_argument("--json", required=True)
+
+    p_del = sub.add_parser("delete_host")
+    p_del.add_argument("--alias", required=True)
+
+    p_conn = sub.add_parser("connect")
+    p_conn.add_argument("--host", required=True)
+    p_conn.add_argument("--timeout", type=int, default=20)
+
+    p_disc = sub.add_parser("disconnect")
+    p_disc.add_argument("--host", required=True)
+
+    p_stat = sub.add_parser("status")
+    p_stat.add_argument("--host", required=True)
+    p_stat.add_argument("--timeout", type=int, default=15)
+
+    p_exec = sub.add_parser("exec")
+    p_exec.add_argument("--host", required=True)
+    p_exec.add_argument("--cmd", required=True, dest="remote_cmd")
+    p_exec.add_argument("--cwd", default="")
+    p_exec.add_argument("--conda-env", default="")
+    p_exec.add_argument("--cuda-devices", default="")
+    p_exec.add_argument("--tmux", default="")
+    p_exec.add_argument("--timeout", type=int, default=600)
+
+    p_tail = sub.add_parser("tmux_tail")
+    p_tail.add_argument("--host", required=True)
+    p_tail.add_argument("--session", required=True)
+    p_tail.add_argument("--lines", type=int, default=120)
+
+    p_shell = sub.add_parser("shell_argv")
+    p_shell.add_argument("--host", required=True)
+    p_shell.add_argument("--cwd", default="")
+    p_shell.add_argument("--conda-env", default="")
+    p_shell.add_argument("--cuda-devices", default="")
+    p_shell.add_argument("--remote-cmd", default="")
+
+    p_fstart = sub.add_parser("forward_start")
+    p_fstart.add_argument("--host", required=True)
+    p_fstart.add_argument("--mode", choices=["local", "remote"], default="local")
+    p_fstart.add_argument("--local-port", type=int, required=True)
+    p_fstart.add_argument("--remote-port", type=int, required=True)
+
+    p_flist = sub.add_parser("forward_list")
+    p_flist.add_argument("--host", default="")
+
+    p_fstop = sub.add_parser("forward_stop")
+    p_fstop.add_argument("--id", required=True)
+
+    p_up = sub.add_parser("upload")
+    p_up.add_argument("--host", required=True)
+    p_up.add_argument("--local", required=True)
+    p_up.add_argument("--remote", required=True)
+
+    p_down = sub.add_parser("download")
+    p_down.add_argument("--host", required=True)
+    p_down.add_argument("--remote", required=True)
+    p_down.add_argument("--local", required=True)
+
+    ns = parser.parse_args(argv)
+
+    if ns.cmd == "hosts":
+        hosts = list_hosts()
+        for h in hosts:
+            h["connected"] = is_control_connected(h["alias"], h)
+        return _json_out({"ok": True, "hosts": hosts})
+
+    if ns.cmd == "save_host":
+        try:
+            obj = json.loads(ns.json)
+        except Exception as exc:
+            return _json_out({"ok": False, "error": f"Invalid JSON: {exc}"}, 1)
+        alias = str(obj.get("alias", "") or "").strip()
+        if not alias:
+            return _json_out({"ok": False, "error": "alias is required"}, 1)
+        custom = load_custom_hosts()
+        entry = {
+            "alias": alias,
+            "hostname": str(obj.get("hostname", alias) or alias).strip(),
+            "user": str(obj.get("user", "") or "").strip(),
+            "port": int(obj.get("port", 22) or 22),
+            "identity_file": str(obj.get("identity_file", "") or "").strip(),
+            "proxy_jump": str(obj.get("proxy_jump", "") or "").strip(),
+            "source": str(obj.get("source", "custom") or "custom"),
+            "hourly_cost": float(obj.get("hourly_cost", 0.0) or 0.0),
+            "currency": str(obj.get("currency", "CNY") or "CNY"),
+            "default_cwd": str(obj.get("default_cwd", "") or "").strip(),
+            "default_conda": str(obj.get("default_conda", "") or "").strip(),
+        }
+        custom[alias] = entry
+        save_custom_hosts(custom)
+        return _json_out({"ok": True, "host": entry})
+
+    if ns.cmd == "delete_host":
+        custom = load_custom_hosts()
+        removed = custom.pop(ns.alias, None) is not None
+        save_custom_hosts(custom)
+        return _json_out({"ok": True, "removed": removed, "alias": ns.alias})
+
+    if ns.cmd == "connect":
+        res = connect_host(ns.host, timeout=ns.timeout)
+        return _json_out(res, 0 if res.get("ok") else 1)
+
+    if ns.cmd == "disconnect":
+        res = disconnect_host(ns.host)
+        return _json_out(res, 0 if res.get("ok") else 1)
+
+    if ns.cmd == "status":
+        res = query_status(ns.host, timeout=ns.timeout)
+        return _json_out(res, 0 if res.get("ok") else 1)
+
+    if ns.cmd == "exec":
+        res = exec_remote(
+            ns.host,
+            ns.remote_cmd,
+            cwd=ns.cwd,
+            conda_env=ns.conda_env,
+            cuda_devices=ns.cuda_devices,
+            tmux_session=ns.tmux,
+            timeout=ns.timeout,
+        )
+        return _json_out(res, 0 if res.get("ok") else 1)
+
+    if ns.cmd == "shell_argv":
+        argv_out = build_interactive_ssh_argv(
+            ns.host,
+            cwd=ns.cwd,
+            conda_env=ns.conda_env,
+            cuda_devices=ns.cuda_devices,
+            remote_cmd=ns.remote_cmd,
+        )
+        return _json_out({"ok": True, "host": ns.host, "argv": argv_out})
+
+    if ns.cmd == "tmux_tail":
+        res = tmux_tail(ns.host, ns.session, lines=ns.lines)
+        return _json_out(res, 0 if res.get("ok") else 1)
+
+    if ns.cmd == "forward_start":
+        res = start_forward(ns.host, ns.mode, ns.local_port, ns.remote_port)
+        return _json_out(res, 0 if res.get("ok") else 1)
+
+    if ns.cmd == "forward_list":
+        fwds = _load_forwards()
+        if ns.host:
+            fwds = [f for f in fwds if f.get("host") == ns.host]
+        return _json_out({"ok": True, "forwards": fwds})
+
+    if ns.cmd == "forward_stop":
+        res = stop_forward(ns.id)
+        return _json_out(res, 0 if res.get("ok") else 1)
+
+    if ns.cmd == "upload":
+        res = transfer_file(ns.host, ns.local, ns.remote, direction="upload")
+        return _json_out(res, 0 if res.get("ok") else 1)
+
+    if ns.cmd == "download":
+        res = transfer_file(ns.host, ns.local, ns.remote, direction="download")
+        return _json_out(res, 0 if res.get("ok") else 1)
+
+    return _json_out({"ok": False, "error": f"Unknown command: {ns.cmd}"}, 1)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

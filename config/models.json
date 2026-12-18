@@ -1,0 +1,815 @@
+[
+  {
+    "id": "minimax_h3",
+    "nameZh": "MiniMax-H3 (33B)",
+    "nameEn": "MiniMax-H3 (33B)",
+    "repoId": "MiniMaxAI/MiniMax-H3",
+    "badgeZh": "BF16 原生 · 134 GB",
+    "badgeEn": "Native BF16 · 134 GB",
+    "summaryZh": "全模态 BF16 原生满血精度同步生成高清视频与 32kHz 立体声音效、人声对白及配乐",
+    "summaryEn": "Full-modality native BF16 generation of HD video with synchronized 32kHz stereo SFX, dialogue & music",
+    "approxSizeGB": 134.1,
+    "icon": "film.stack",
+    "modality": "video_audio",
+    "defaultSteps": 35,
+    "modes": [
+      {
+        "id": "t2va",
+        "titleZh": "文生音视频",
+        "titleEn": "Text to Video+Audio",
+        "subtitleZh": "输入镜头与声音描述，同步生成视频与立体声音轨",
+        "subtitleEn": "Generate HD video and synchronized stereo audio from scene & sound prompts",
+        "icon": "film"
+      },
+      {
+        "id": "fl2va",
+        "titleZh": "首尾帧生视频",
+        "titleEn": "First/Last Frame to Video",
+        "subtitleZh": "上传首帧或尾帧参考图，精准控制起止画面与运镜过渡",
+        "subtitleEn": "Upload start or end keyframes to lock composition and camera transitions",
+        "icon": "photo.on.rectangle.angled"
+      }
+    ],
+    "defaultFiles": [
+      {
+        "name": "FL2VA/transformer/model-00001-of-00013.safetensors",
+        "desc": "DiT 音视频主干 BF16 1/13",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "FL2VA/transformer/model-00002-of-00013.safetensors",
+        "desc": "DiT 音视频主干 BF16 2/13",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "FL2VA/transformer/model-00003-of-00013.safetensors",
+        "desc": "DiT 音视频主干 BF16 3/13",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "FL2VA/transformer/model-00004-of-00013.safetensors",
+        "desc": "DiT 音视频主干 BF16 4/13",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "FL2VA/transformer/model-00005-of-00013.safetensors",
+        "desc": "DiT 音视频主干 BF16 5/13",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "FL2VA/transformer/model-00006-of-00013.safetensors",
+        "desc": "DiT 音视频主干 BF16 6/13",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "FL2VA/transformer/model-00007-of-00013.safetensors",
+        "desc": "DiT 音视频主干 BF16 7/13",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "FL2VA/transformer/model-00008-of-00013.safetensors",
+        "desc": "DiT 音视频主干 BF16 8/13",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "FL2VA/transformer/model-00009-of-00013.safetensors",
+        "desc": "DiT 音视频主干 BF16 9/13",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "FL2VA/transformer/model-00010-of-00013.safetensors",
+        "desc": "DiT 音视频主干 BF16 10/13",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "FL2VA/transformer/model-00011-of-00013.safetensors",
+        "desc": "DiT 音视频主干 BF16 11/13",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "FL2VA/transformer/model-00012-of-00013.safetensors",
+        "desc": "DiT 音视频主干 BF16 12/13",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "FL2VA/transformer/model-00013-of-00013.safetensors",
+        "desc": "DiT 音视频主干 BF16 13/13",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "FL2VA/text_encoder/model-00001-of-00014.safetensors",
+        "desc": "多模态编码器 BF16 1/14",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "FL2VA/text_encoder/model-00002-of-00014.safetensors",
+        "desc": "多模态编码器 BF16 2/14",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "FL2VA/text_encoder/model-00003-of-00014.safetensors",
+        "desc": "多模态编码器 BF16 3/14",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "FL2VA/text_encoder/model-00004-of-00014.safetensors",
+        "desc": "多模态编码器 BF16 4/14",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "FL2VA/text_encoder/model-00005-of-00014.safetensors",
+        "desc": "多模态编码器 BF16 5/14",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "FL2VA/text_encoder/model-00006-of-00014.safetensors",
+        "desc": "多模态编码器 BF16 6/14",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "FL2VA/text_encoder/model-00007-of-00014.safetensors",
+        "desc": "多模态编码器 BF16 7/14",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "FL2VA/text_encoder/model-00008-of-00014.safetensors",
+        "desc": "多模态编码器 BF16 8/14",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "FL2VA/text_encoder/model-00009-of-00014.safetensors",
+        "desc": "多模态编码器 BF16 9/14",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "FL2VA/text_encoder/model-00010-of-00014.safetensors",
+        "desc": "多模态编码器 BF16 10/14",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "FL2VA/text_encoder/model-00011-of-00014.safetensors",
+        "desc": "多模态编码器 BF16 11/14",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "FL2VA/text_encoder/model-00012-of-00014.safetensors",
+        "desc": "多模态编码器 BF16 12/14",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "FL2VA/text_encoder/model-00013-of-00014.safetensors",
+        "desc": "多模态编码器 BF16 13/14",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "FL2VA/text_encoder/model-00014-of-00014.safetensors",
+        "desc": "多模态编码器 BF16 14/14",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "FL2VA/video_vae/source/model.safetensors",
+        "desc": "3D 视频 VAE BF16 (9.7 GB)",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "FL2VA/audio_vae/model.safetensors",
+        "desc": "32kHz 立体声 VAE BF16 (0.6 GB)",
+        "exists": false,
+        "size_gb": 0
+      }
+    ],
+    "includePattern": "",
+    "isCustom": false
+  },
+  {
+    "id": "minimax_h3_image",
+    "nameZh": "MiniMax-H3-Image (33B · 4K)",
+    "nameEn": "MiniMax-H3-Image (33B · 4K)",
+    "repoId": "MiniMaxAI/MiniMax-H3-Image",
+    "badgeZh": "6步原生4K · 135 GB (共享省67G)",
+    "badgeEn": "6-Step Native 4K · 135 GB",
+    "summaryZh": "MiniMax 33B 6步蒸馏原生 4K (16MP) 商业摄影、双语海报排版与多参考图编辑旗舰（与 MiniMax-H3 零拷贝共享 66.7GB 编码器）",
+    "summaryEn": "MiniMax 33B 6-step distilled native 4K (16MP) photorealistic image generation & multi-reference instruction editing (shares 66.7GB encoder with MiniMax-H3)",
+    "approxSizeGB": 135.3,
+    "icon": "camera.aperture",
+    "modality": "image",
+    "defaultSteps": 6,
+    "modes": [
+      {
+        "id": "t2i",
+        "titleZh": "6 步原生 4K 文生图",
+        "titleEn": "6-Step Native 4K Text-to-Image",
+        "subtitleZh": "6 步 PDD 蒸馏直出 4MP~16MP (4K) 超清商业大片与高密度中英文海报排版",
+        "subtitleEn": "6-step PDD distilled native 4MP–16MP (4K) commercial photography & dense bilingual poster typography",
+        "icon": "camera.metering.matrix"
+      },
+      {
+        "id": "i2i_edit",
+        "titleZh": "多参考图指令修图",
+        "titleEn": "Multi-Image Instruction Edit",
+        "subtitleZh": "上传 1~2 张参考图（可用 <Picture 1> / <Picture 2> 指代）进行精准修图与主体融合",
+        "subtitleEn": "Upload 1–2 reference images (refer via <Picture 1> / <Picture 2>) for precise editing & subject fusion",
+        "icon": "wand.and.stars"
+      }
+    ],
+    "defaultFiles": [
+      {
+        "name": "transformer_diffusers/diffusion_pytorch_model-00001-of-00012.safetensors",
+        "desc": "33B 图像 DiT 主干 1/12",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "transformer_diffusers/diffusion_pytorch_model-00002-of-00012.safetensors",
+        "desc": "33B 图像 DiT 主干 2/12",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "transformer_diffusers/diffusion_pytorch_model-00003-of-00012.safetensors",
+        "desc": "33B 图像 DiT 主干 3/12",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "transformer_diffusers/diffusion_pytorch_model-00004-of-00012.safetensors",
+        "desc": "33B 图像 DiT 主干 4/12",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "transformer_diffusers/diffusion_pytorch_model-00005-of-00012.safetensors",
+        "desc": "33B 图像 DiT 主干 5/12",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "transformer_diffusers/diffusion_pytorch_model-00006-of-00012.safetensors",
+        "desc": "33B 图像 DiT 主干 6/12",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "transformer_diffusers/diffusion_pytorch_model-00007-of-00012.safetensors",
+        "desc": "33B 图像 DiT 主干 7/12",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "transformer_diffusers/diffusion_pytorch_model-00008-of-00012.safetensors",
+        "desc": "33B 图像 DiT 主干 8/12",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "transformer_diffusers/diffusion_pytorch_model-00009-of-00012.safetensors",
+        "desc": "33B 图像 DiT 主干 9/12",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "transformer_diffusers/diffusion_pytorch_model-00010-of-00012.safetensors",
+        "desc": "33B 图像 DiT 主干 10/12",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "transformer_diffusers/diffusion_pytorch_model-00011-of-00012.safetensors",
+        "desc": "33B 图像 DiT 主干 11/12",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "transformer_diffusers/diffusion_pytorch_model-00012-of-00012.safetensors",
+        "desc": "33B 图像 DiT 主干 12/12",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "text_encoder/model-00001-of-00014.safetensors",
+        "desc": "32B 多模态编码器 1/14 (共享)",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "text_encoder/model-00002-of-00014.safetensors",
+        "desc": "32B 多模态编码器 2/14 (共享)",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "text_encoder/model-00003-of-00014.safetensors",
+        "desc": "32B 多模态编码器 3/14 (共享)",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "text_encoder/model-00004-of-00014.safetensors",
+        "desc": "32B 多模态编码器 4/14 (共享)",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "text_encoder/model-00005-of-00014.safetensors",
+        "desc": "32B 多模态编码器 5/14 (共享)",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "text_encoder/model-00006-of-00014.safetensors",
+        "desc": "32B 多模态编码器 6/14 (共享)",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "text_encoder/model-00007-of-00014.safetensors",
+        "desc": "32B 多模态编码器 7/14 (共享)",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "text_encoder/model-00008-of-00014.safetensors",
+        "desc": "32B 多模态编码器 8/14 (共享)",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "text_encoder/model-00009-of-00014.safetensors",
+        "desc": "32B 多模态编码器 9/14 (共享)",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "text_encoder/model-00010-of-00014.safetensors",
+        "desc": "32B 多模态编码器 10/14 (共享)",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "text_encoder/model-00011-of-00014.safetensors",
+        "desc": "32B 多模态编码器 11/14 (共享)",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "text_encoder/model-00012-of-00014.safetensors",
+        "desc": "32B 多模态编码器 12/14 (共享)",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "text_encoder/model-00013-of-00014.safetensors",
+        "desc": "32B 多模态编码器 13/14 (共享)",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "text_encoder/model-00014-of-00014.safetensors",
+        "desc": "32B 多模态编码器 14/14 (共享)",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "vae_diffusers/diffusion_pytorch_model.safetensors",
+        "desc": "4K 16MP 图像 VAE (2.3 GB)",
+        "exists": false,
+        "size_gb": 0
+      }
+    ],
+    "includePattern": "",
+    "isCustom": false
+  },
+  {
+    "id": "comfyui_studio",
+    "nameZh": "ComfyUI 节点工作台",
+    "nameEn": "ComfyUI Node Studio",
+    "repoId": "comfyanonymous/ComfyUI",
+    "badgeZh": "节点视频创作 · 云盘软链持久化",
+    "badgeEn": "Node Video Studio · Drive Symlink Persist",
+    "summaryZh": "一键拉起云端 ComfyUI + Manager 全屏节点画布，自定义节点、视频权重与工作流自动软链持久化至 Google Drive",
+    "summaryEn": "1-click cloud ComfyUI + Manager fullscreen node canvas with Google Drive symlink persistence for custom nodes, weights & workflows",
+    "approxSizeGB": 0.0,
+    "icon": "point.3.connected.trianglepath.dotted",
+    "modality": "comfyui",
+    "defaultSteps": 25,
+    "modes": [
+      {
+        "id": "comfy_canvas",
+        "titleZh": "全屏节点画布",
+        "titleEn": "Fullscreen Node Canvas",
+        "subtitleZh": "一键部署并跳转浏览器全屏节点画布，复用 G4 保活、折线监控与自动休眠",
+        "subtitleEn": "Deploy & open fullscreen canvas in browser with G4 keepalive, live telemetry & auto-sleep",
+        "icon": "macwindow.badge.plus"
+      },
+      {
+        "id": "comfy_assets",
+        "titleZh": "极速下权重与回传成片",
+        "titleEn": "Fast Weights & Pull Outputs",
+        "subtitleZh": "8 线程极速下载视频模型至云盘 models 目录，并将 output 成片一键回传 Mac",
+        "subtitleEn": "8-thread fast model download to Drive models folder & 1-click output pull to Mac",
+        "icon": "externaldrive.badge.icloud"
+      }
+    ],
+    "defaultFiles": [],
+    "includePattern": "",
+    "isCustom": false
+  },
+  {
+    "id": "qwen38_27b",
+    "nameZh": "Qwen3.8-27B",
+    "nameEn": "Qwen3.8-27B",
+    "repoId": "Qwen/Qwen3.8-27B",
+    "badgeZh": "BF16 原生 · 51.8 GB",
+    "badgeEn": "Native BF16 · 51.8 GB",
+    "summaryZh": "Hugging Face 榜首开源多模态大模型（BF16 原生满血精度，支持最高 256K 上下文，需大显存实例）",
+    "summaryEn": "Top Hugging Face open multimodal LLM (full native BF16 precision, up to 256K context, high-VRAM GPU)",
+    "approxSizeGB": 51.8,
+    "icon": "brain",
+    "modality": "llm_vlm",
+    "defaultSteps": 20,
+    "modes": [
+      {
+        "id": "chat",
+        "titleZh": "深度推理对话",
+        "titleEn": "Deep Reasoning Chat",
+        "subtitleZh": "支持长思维链推理、代码架构、复杂逻辑与分镜脚本创作",
+        "subtitleEn": "Long chain-of-thought reasoning, software architecture, logic & storyboard scripting",
+        "icon": "bubble.left.and.bubble.right"
+      },
+      {
+        "id": "vlm",
+        "titleZh": "图像视觉理解",
+        "titleEn": "Vision Understanding",
+        "subtitleZh": "拖入图片进行画面解析、OCR 识别或反推专业生图/生视频提示词",
+        "subtitleEn": "Drop images for scene analysis, OCR, or reverse-engineering image/video prompts",
+        "icon": "eye"
+      },
+      {
+        "id": "api",
+        "titleZh": "API 协议网关",
+        "titleEn": "API Protocol Gateway",
+        "subtitleZh": "提供 OpenAI (/v1) 与 Anthropic (/v1/messages) 双协议公网接口",
+        "subtitleEn": "Public dual-protocol gateway compatible with OpenAI (/v1) & Anthropic (/v1/messages)",
+        "icon": "network"
+      }
+    ],
+    "defaultFiles": [
+      {
+        "name": "model-00001-of-00018.safetensors",
+        "desc": "权重分片 1/18",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "model-00002-of-00018.safetensors",
+        "desc": "权重分片 2/18",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "model-00003-of-00018.safetensors",
+        "desc": "权重分片 3/18",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "model-00004-of-00018.safetensors",
+        "desc": "权重分片 4/18",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "model-00005-of-00018.safetensors",
+        "desc": "权重分片 5/18",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "model-00006-of-00018.safetensors",
+        "desc": "权重分片 6/18",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "model-00007-of-00018.safetensors",
+        "desc": "权重分片 7/18",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "model-00008-of-00018.safetensors",
+        "desc": "权重分片 8/18",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "model-00009-of-00018.safetensors",
+        "desc": "权重分片 9/18",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "model-00010-of-00018.safetensors",
+        "desc": "权重分片 10/18",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "model-00011-of-00018.safetensors",
+        "desc": "权重分片 11/18",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "model-00012-of-00018.safetensors",
+        "desc": "权重分片 12/18",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "model-00013-of-00018.safetensors",
+        "desc": "权重分片 13/18",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "model-00014-of-00018.safetensors",
+        "desc": "权重分片 14/18",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "model-00015-of-00018.safetensors",
+        "desc": "权重分片 15/18",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "model-00016-of-00018.safetensors",
+        "desc": "权重分片 16/18",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "model-00017-of-00018.safetensors",
+        "desc": "权重分片 17/18",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "model-00018-of-00018.safetensors",
+        "desc": "权重分片 18/18",
+        "exists": false,
+        "size_gb": 0
+      }
+    ],
+    "includePattern": "",
+    "isCustom": false
+  },
+  {
+    "id": "qwen38_27b_gguf",
+    "nameZh": "Qwen3.8-27B-GGUF",
+    "nameEn": "Qwen3.8-27B-GGUF",
+    "repoId": "unsloth/Qwen3.8-27B-GGUF",
+    "badgeZh": "UD-Q4_K_M + MTP · 18.7 GB",
+    "badgeEn": "UD-Q4_K_M + MTP · 18.7 GB",
+    "summaryZh": "Unsloth 动态 4-bit 量化 + 原生 MTP 多词元投机解码加速，支持最高 256K 上下文与多模态视觉理解",
+    "summaryEn": "Unsloth dynamic 4-bit quantization + native MTP speculative decoding (~100 tok/s), up to 256K context & vision",
+    "approxSizeGB": 18.7,
+    "icon": "cpu",
+    "modality": "llm_vlm",
+    "defaultSteps": 20,
+    "modes": [
+      {
+        "id": "chat",
+        "titleZh": "深度推理对话",
+        "titleEn": "Deep Reasoning Chat",
+        "subtitleZh": "UD-Q4_K_M + MTP 投机解码极速推理，支持长思维链、代码架构与超长上下文分析",
+        "subtitleEn": "Ultra-fast UD-Q4_K_M + MTP speculative decoding for CoT reasoning, coding & long-context analysis",
+        "icon": "bubble.left.and.bubble.right"
+      },
+      {
+        "id": "vlm",
+        "titleZh": "图像视觉理解",
+        "titleEn": "Vision Understanding",
+        "subtitleZh": "内置 mmproj-F16 视觉投影器，支持图片解析、OCR 与生图/生视频提示词反推",
+        "subtitleEn": "Built-in mmproj-F16 vision projector for image analysis, OCR & prompt reverse-engineering",
+        "icon": "eye"
+      },
+      {
+        "id": "api",
+        "titleZh": "API 协议网关",
+        "titleEn": "API Protocol Gateway",
+        "subtitleZh": "提供 OpenAI (/v1) 与 Anthropic (/v1/messages) 双协议公网接口",
+        "subtitleEn": "Public dual-protocol gateway compatible with OpenAI (/v1) & Anthropic (/v1/messages)",
+        "icon": "network"
+      }
+    ],
+    "defaultFiles": [
+      {
+        "name": "Qwen3.8-27B-UD-Q4_K_M.gguf",
+        "desc": "Unsloth UD-Q4_K_M 主模型 (16.5 GB)",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "mmproj-F16.gguf",
+        "desc": "多模态视觉投影器 (0.93 GB)",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "MTP/mtp-Qwen3.8-27B-Q4_0.gguf",
+        "desc": "Unsloth MTP 多词元投机解码头 (1.31 GB)",
+        "exists": false,
+        "size_gb": 0
+      }
+    ],
+    "includePattern": "",
+    "isCustom": false
+  },
+  {
+    "id": "qwen_image_21",
+    "nameZh": "Qwen-Image-2.1",
+    "nameEn": "Qwen-Image-2.1",
+    "repoId": "Qwen/Qwen-Image-2.1",
+    "badgeZh": "文生图与修图 · 30.9 GB",
+    "badgeEn": "Text-to-Image & Edit · 30.9 GB",
+    "summaryZh": "通义千问新一代旗舰图像生成与自然语言多图指令编辑模型",
+    "summaryEn": "Qwen flagship image generation & natural-language multi-image instruction editing model",
+    "approxSizeGB": 30.9,
+    "icon": "paintbrush.pointed",
+    "modality": "image",
+    "defaultSteps": 40,
+    "modes": [
+      {
+        "id": "t2i",
+        "titleZh": "高清文生图",
+        "titleEn": "HD Text-to-Image",
+        "subtitleZh": "复杂构图、精准中英文排版与高质感摄影/插画生成",
+        "subtitleEn": "Complex composition, accurate bilingual typography & high-fidelity photography/illustration",
+        "icon": "photo.artframe"
+      },
+      {
+        "id": "i2i_edit",
+        "titleZh": "多图指令修图",
+        "titleEn": "Multi-Image Instruction Edit",
+        "subtitleZh": "上传 1~2 张原图，用自然语言指令改局部、换背景或融合主体",
+        "subtitleEn": "Upload 1–2 source images to edit regions, swap backgrounds, or fuse subjects via natural language",
+        "icon": "wand.and.rays"
+      }
+    ],
+    "defaultFiles": [
+      {
+        "name": "transformer/diffusion_pytorch_model-00001-of-00002.safetensors",
+        "desc": "DiT 1/2",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "transformer/diffusion_pytorch_model-00002-of-00002.safetensors",
+        "desc": "DiT 2/2",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "text_encoder/model-00001-of-00004.safetensors",
+        "desc": "编码器 1/4",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "text_encoder/model-00002-of-00004.safetensors",
+        "desc": "编码器 2/4",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "text_encoder/model-00003-of-00004.safetensors",
+        "desc": "编码器 3/4",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "text_encoder/model-00004-of-00004.safetensors",
+        "desc": "编码器 4/4",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "vae/diffusion_pytorch_model.safetensors",
+        "desc": "图像 VAE",
+        "exists": false,
+        "size_gb": 0
+      }
+    ],
+    "includePattern": "",
+    "isCustom": false
+  },
+  {
+    "id": "z_image_turbo",
+    "nameZh": "Z-Image-Turbo",
+    "nameEn": "Z-Image-Turbo",
+    "repoId": "Tongyi-MAI/Z-Image-Turbo",
+    "badgeZh": "8步极速生图 · 30.6 GB",
+    "badgeEn": "8-Step Turbo Image · 30.6 GB",
+    "summaryZh": "Hugging Face 高人气 8 步蒸馏极速写实摄影与中英文海报生图模型",
+    "summaryEn": "Popular Hugging Face 8-step distilled model for ultra-fast photorealism & bilingual poster design",
+    "approxSizeGB": 30.6,
+    "icon": "bolt.square",
+    "modality": "image",
+    "defaultSteps": 8,
+    "modes": [
+      {
+        "id": "t2i",
+        "titleZh": "8 步极速文生图",
+        "titleEn": "8-Step Fast Text-to-Image",
+        "subtitleZh": "仅需 8 步采样，秒级输出商业级人像摄影与中英文排版画面",
+        "subtitleEn": "Commercial-grade portrait photography & bilingual poster typography in just 8 steps",
+        "icon": "bolt"
+      },
+      {
+        "id": "i2i_edit",
+        "titleZh": "图生图风格重绘",
+        "titleEn": "Image-to-Image Restyle",
+        "subtitleZh": "上传参考底图并调节重绘幅度，保留构图生成全新细节",
+        "subtitleEn": "Upload a reference image and adjust denoising strength to restyle while preserving layout",
+        "icon": "square.on.square"
+      }
+    ],
+    "defaultFiles": [
+      {
+        "name": "transformer/diffusion_pytorch_model-00001-of-00003.safetensors",
+        "desc": "DiT 1/3",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "transformer/diffusion_pytorch_model-00002-of-00003.safetensors",
+        "desc": "DiT 2/3",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "transformer/diffusion_pytorch_model-00003-of-00003.safetensors",
+        "desc": "DiT 3/3",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "text_encoder/model-00001-of-00003.safetensors",
+        "desc": "编码器 1/3",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "text_encoder/model-00002-of-00003.safetensors",
+        "desc": "编码器 2/3",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "text_encoder/model-00003-of-00003.safetensors",
+        "desc": "编码器 3/3",
+        "exists": false,
+        "size_gb": 0
+      },
+      {
+        "name": "vae/diffusion_pytorch_model.safetensors",
+        "desc": "图像 VAE",
+        "exists": false,
+        "size_gb": 0
+      }
+    ],
+    "includePattern": "",
+    "isCustom": false
+  }
+]

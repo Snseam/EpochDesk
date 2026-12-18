@@ -1,0 +1,3456 @@
+/* EasyColab Research Cockpit: routing, live sync and the eight research views */
+
+const $ = (id) => document.getElementById(id);
+const esc = Utils.esc;
+const enc = encodeURIComponent;
+const isNum = (v) => typeof v === "number" && Number.isFinite(v);
+
+const VIEWS = [
+  "live",
+  "runs",
+  "ideas",
+  "reader",
+  "llm",
+  "cv",
+  "rl",
+  "sys",
+  "reports",
+];
+const DOMAIN_VIEWS = ["llm", "cv", "rl", "sys"];
+const DOMAINS = ["general", "llm", "cv", "rl", "sys"];
+const SECTION_ORDER = [
+  "val",
+  "eval",
+  "test",
+  "reward",
+  "train",
+  "loss",
+  "charts",
+  "perf",
+  "sys",
+];
+const OTHER_SECTION = "其他";
+const THEME_KEY = "easycolab.theme";
+const X_AXES = [
+  ["step", "step"],
+  ["epoch", "epoch"],
+  ["env_step", "env_step"],
+  ["wall_time", "墙钟时间（秒）"],
+  ["cu_spent", "已用 CU"],
+];
+const AGG_MODES = [
+  ["mean_std", "均值 ± 标准差"],
+  ["ci95", "均值 ± 95% CI"],
+  ["iqm", "IQM ± 标准差"],
+];
+const TOOL_PRESETS = [
+  ["TensorBoard", "http://127.0.0.1:6006", "SSH 转发 :6006"],
+  ["JupyterLab", "http://127.0.0.1:8888", "SSH 转发 :8888"],
+  ["Marimo", "http://127.0.0.1:2718", "响应式 Python Notebook"],
+  ["Rerun Viewer", "http://127.0.0.1:9090", "3D / 多模态时间轴"],
+  ["ComfyUI", "http://127.0.0.1:8188", "按需冷启动的生成画布"],
+];
+const DATA_SOURCES = [
+  ["runs", "/api/runs", (r) => r.runs || []],
+  ["ideas", "/api/ideas", (r) => r.ideas || []],
+  ["benchmarks", "/api/benchmarks", (r) => r.benchmarks || []],
+  ["samples", "/api/samples", (r) => r.samples || []],
+  ["reports", "/api/reports", (r) => r.reports || []],
+  [
+    "telemetry",
+    "/api/telemetry?limit=60",
+    (r) => ({ ticks: r.ticks || [], diagnosis: r.diagnosis || null }),
+  ],
+  ["alerts", "/api/alerts", (r) => r.alerts || []],
+];
+
+function freshViewConfigs() {
+  return {
+    liveConfig: {
+      xAxis: "step",
+      ema: 0.3,
+      logY: false,
+      activeRuns: new Set(),
+      collapsed: new Set(),
+      seeded: false,
+    },
+    runsConfig: {
+      domain: "",
+      status: "",
+      query: "",
+      sort: { key: "created", dir: "desc" },
+      groupBy: false,
+      metricCols: null,
+      expanded: new Set(),
+    },
+    ideaFilter: "all",
+    selectedIdeaId: null,
+    readerFile: "",
+    llmConfig: {
+      baselineId: "",
+      sampleKey: "",
+      leftId: "",
+      rightId: "",
+      diffOnly: false,
+    },
+    cvConfig: {
+      metric: "",
+      xAxis: "step",
+      overlayTrain: true,
+      sliderKey: "",
+      filterStep: null,
+    },
+    rlConfig: {
+      mode: "mean_std",
+      xAxis: "",
+      metric: "",
+      refGroup: "",
+      breakdownGroup: "",
+    },
+    sysConfig: {
+      xKey: "",
+      yKey: "",
+      scaleKey: "",
+      scaleMetric: "",
+      scaleLogX: true,
+      scaleLogY: false,
+      paretoAt: "",
+    },
+    activeReportUrl: "",
+    knownRunIds: null,
+  };
+}
+
+const State = {
+  view: "live",
+  workspaces: [],
+  activeWorkspace: "",
+  wsActivity: new Set(),
+  runs: [],
+  ideas: [],
+  benchmarks: [],
+  samples: [],
+  reports: [],
+  telemetry: { ticks: [], diagnosis: null },
+  alerts: [],
+  benchByRun: {},
+  runColors: {},
+  groupColors: {},
+  selectedRunIds: new Set(),
+  ideaDrafts: new Map(),
+  sse: null,
+  sseConnected: false,
+  needsReload: false,
+  refreshTimer: null,
+  refreshDeferred: false,
+  staleData: false,
+  viewRefresh: null,
+  viewCleanup: null,
+  renderSeq: 0,
+  liveSeq: 0,
+  ...freshViewConfigs(),
+};
+
+const Modal = { kind: "", arg: "", opener: null };
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+const runById = (id) => State.runs.find((r) => r.id === id);
+const byCreatedDesc = (a, b) => (b.created_at || 0) - (a.created_at || 0);
+const workspaceMeta = () =>
+  State.workspaces.find((w) => w.name === State.activeWorkspace) || {};
+const hasNativeHost = () => !!window.webkit?.messageHandlers?.easycolabNative;
+const terminalBtn = (text, testid) =>
+  hasNativeHost()
+    ? `<button type="button" class="btn btn-xs" data-action="send-to-terminal" data-arg="${esc(text)}" data-testid="${testid}" title="粘贴到当前终端会话的输入行，不会自动回车">发送到终端</button>`
+    : "";
+const axisLabel = (axis) =>
+  (X_AXES.find(([v]) => v === axis) || [axis, axis])[1];
+const shortKey = (key) =>
+  key.includes("/") ? key.slice(key.indexOf("/") + 1) : key;
+const groupColor = (g) => State.groupColors[g] || Charts.PALETTE[0];
+const draftKey = (ideaId) => `${State.activeWorkspace}/${ideaId}`;
+
+function opt(value, label, selected) {
+  return `<option value="${esc(value)}"${selected ? " selected" : ""}>${esc(label)}</option>`;
+}
+
+function emptyCard(html, testid = "") {
+  return `<div class="card empty"${testid ? ` data-testid="${testid}"` : ""}>${html}</div>`;
+}
+
+function fmtVal(v) {
+  if (v === null || v === undefined) return "—";
+  return typeof v === "string" ? v : JSON.stringify(v);
+}
+
+function groupBy(items, keyFn) {
+  const out = new Map();
+  for (const item of items) {
+    const key = keyFn(item);
+    if (!out.has(key)) out.set(key, []);
+    out.get(key).push(item);
+  }
+  return out;
+}
+
+function svgButton(name) {
+  return `<button type="button" class="btn btn-ghost btn-xs" data-action="export-svg" data-arg="${esc(name)}" aria-label="导出 ${esc(name)} 为 SVG">SVG</button>`;
+}
+
+function viewHeader(title, controls = "", summary = "") {
+  return `<div class="section-header">
+    <div><h1 class="sr-only">${esc(title)}</h1>${summary ? `<div class="meta" data-testid="view-summary">${summary}</div>` : ""}</div>
+    <div class="controls-row">${controls}</div>
+  </div>`;
+}
+
+const IMPORTED_LABEL = "导入日志";
+
+const computeLabel = (run) =>
+  run.compute_source === "import"
+    ? IMPORTED_LABEL
+    : [run.gpu_type, run.compute_source].filter(Boolean).join(" · ");
+
+function sharedCompute(runs) {
+  const labels = new Set(runs.map(computeLabel));
+  const anyCost = runs.some((r) => Number(r.cu_cost) > 0);
+  return labels.size === 1 && !anyCost ? [...labels][0] : null;
+}
+
+function runCountSummary(runs) {
+  const running = runs.filter((r) => r.status === "running").length;
+  const compute = runs.length > 1 ? sharedCompute(runs) : null;
+  const where = compute === IMPORTED_LABEL ? "均为导入日志" : `均在 ${compute}`;
+  return `${runs.length} 个 run${running ? ` · ${running} 个运行中` : ""}${compute ? ` · ${where}` : ""}`;
+}
+
+// ---- Metrics ----
+
+function runMetrics(run) {
+  const out = { ...(run.summary_metrics || {}) };
+  for (const b of State.benchByRun[run.id] || [])
+    out[`${b.suite}/${b.metric_name}`] = b.score;
+  return out;
+}
+
+function metricKeysOf(runs) {
+  const keys = new Set();
+  for (const run of runs) {
+    for (const [k, v] of Object.entries(runMetrics(run)))
+      if (isNum(v)) keys.add(k);
+  }
+  return [...keys];
+}
+
+// Drop keys whose values repeat an earlier key on every run (e.g. a benchmark
+// score that equals the final val metric), so default columns carry new information.
+function distinctMetricKeys(keys, runs) {
+  const signature = (k) =>
+    JSON.stringify(runs.map((r) => runMetrics(r)[k] ?? null));
+  const seen = new Set();
+  return keys.filter((k) => {
+    const sig = signature(k);
+    if (seen.has(sig)) return false;
+    seen.add(sig);
+    return true;
+  });
+}
+
+function metricRank(key) {
+  const k = key.toLowerCase();
+  if (/(^|\/|_)(val|eval|test)([/_]|$)|top1|acc|gsm8k|bleu|rouge/.test(k))
+    return 0;
+  if (/reward|return/.test(k)) return 1;
+  if (/^(lr|perf|charts|sys)([/_]|$)/.test(k)) return 4;
+  if (/^train|loss/.test(k)) return 2;
+  return 3;
+}
+
+const byMetricRank = (a, b) =>
+  metricRank(a) - metricRank(b) || a.localeCompare(b);
+
+function sectionOf(key) {
+  const k = String(key).toLowerCase();
+  if (k.includes("/")) return k.split("/")[0];
+  const m = k.match(/^(val|eval|test|train|reward|loss|perf|sys)[_.]/);
+  return m ? m[1] : OTHER_SECTION;
+}
+
+function sectionRank(name) {
+  if (name === OTHER_SECTION) return 999;
+  const i = SECTION_ORDER.indexOf(name);
+  return i >= 0 ? i : 100;
+}
+
+function bestValues(items, keys, getVal) {
+  const best = {};
+  for (const key of keys) {
+    const vals = items.map((it) => getVal(it, key)).filter(isNum);
+    if (vals.length < 2) continue;
+    best[key] = Utils.lowerIsBetter(key)
+      ? Math.min(...vals)
+      : Math.max(...vals);
+  }
+  return best;
+}
+
+function pickMetric(current, keys, preferred) {
+  if (keys.includes(current)) return current;
+  return (
+    keys.find((k) => preferred.test(k)) || [...keys].sort(byMetricRank)[0] || ""
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Theme & native host hooks
+// ---------------------------------------------------------------------------
+
+window.setEasyColabTheme = function (theme) {
+  document.documentElement.setAttribute(
+    "data-theme",
+    theme === "light" ? "light" : "dark",
+  );
+  document.dispatchEvent(new CustomEvent("easycolab-theme"));
+};
+
+window.onEasyColabHostUpdate = function (info) {
+  if (info && info.theme) window.setEasyColabTheme(info.theme);
+};
+
+function initTheme() {
+  const btn = $("btnThemeToggle");
+  if (hasNativeHost()) {
+    btn.hidden = true;
+    return;
+  }
+  const saved = localStorage.getItem(THEME_KEY);
+  const prefersLight = window.matchMedia?.(
+    "(prefers-color-scheme: light)",
+  ).matches;
+  window.setEasyColabTheme(saved || (prefersLight ? "light" : "dark"));
+  btn.addEventListener("click", () => {
+    const next =
+      document.documentElement.getAttribute("data-theme") === "light"
+        ? "dark"
+        : "light";
+    window.setEasyColabTheme(next);
+    localStorage.setItem(THEME_KEY, next);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Routing: #/<view>?ws=<workspace>&run=<run_id>&idea=<idea_id>&file=<path>
+// ---------------------------------------------------------------------------
+
+function parseRoute() {
+  const raw = location.hash.replace(/^#\/?/, "");
+  const [viewPart, query = ""] = raw.split("?");
+  const params = new URLSearchParams(query);
+  return {
+    view: VIEWS.includes(viewPart) ? viewPart : "live",
+    ws: params.get("ws") || "",
+    run: params.get("run") || "",
+    idea: params.get("idea") || "",
+    file: params.get("file") || "",
+  };
+}
+
+function routeHash(view, extra = {}) {
+  const params = new URLSearchParams();
+  if (State.activeWorkspace) params.set("ws", State.activeWorkspace);
+  if (view === "ideas" && State.selectedIdeaId)
+    params.set("idea", State.selectedIdeaId);
+  if (view === "reader" && State.readerFile)
+    params.set("file", State.readerFile);
+  for (const [k, v] of Object.entries(extra)) if (v) params.set(k, v);
+  const q = params.toString();
+  return `#/${view}${q ? `?${q}` : ""}`;
+}
+
+function navigate(view, extra = {}) {
+  const hash = routeHash(view, extra);
+  if (location.hash === hash) applyRoute();
+  else location.hash = hash;
+}
+
+function openRun(id) {
+  const hash = routeHash(State.view, { run: id });
+  if (location.hash === hash) syncRunModal(id);
+  else location.hash = hash;
+}
+
+async function applyRoute() {
+  const route = parseRoute();
+  if (route.ws && route.ws !== State.activeWorkspace) {
+    if (State.workspaces.some((w) => w.name === route.ws))
+      await switchWorkspace(route.ws, { fromRoute: true });
+    else
+      Utils.toast(
+        `工作区「${route.ws}」不存在，仍显示「${State.activeWorkspace}」`,
+      );
+  }
+  const ideaChanged =
+    route.view === "ideas" && route.idea && route.idea !== State.selectedIdeaId;
+  if (ideaChanged) State.selectedIdeaId = route.idea;
+  const fileChanged =
+    route.view === "reader" && route.file && route.file !== State.readerFile;
+  if (fileChanged) State.readerFile = route.file;
+  setView(route.view, ideaChanged || fileChanged);
+  syncRunModal(route.run);
+}
+
+function setView(view, force = false) {
+  const changed = State.view !== view;
+  State.view = view;
+  updateNav();
+  if (!changed && !force) return;
+  renderCurrentView();
+  $("viewContainer").focus({ preventScroll: true });
+  if (State.staleData) {
+    State.staleData = false;
+    scheduleRefresh(0);
+  }
+}
+
+function visibleDomainViews() {
+  const domains = new Set(State.runs.map((r) => r.domain));
+  const modalities = new Set(State.samples.map((s) => s.modality));
+  const visible = new Set();
+  if (domains.has("llm") || modalities.has("text")) visible.add("llm");
+  if (domains.has("cv") || modalities.has("image")) visible.add("cv");
+  if (domains.has("rl")) visible.add("rl");
+  if (domains.has("sys")) visible.add("sys");
+  return visible;
+}
+
+function updateNav() {
+  const visible = visibleDomainViews();
+  document.querySelectorAll("#mainNav .nav-tab").forEach((a) => {
+    const view = a.dataset.view;
+    a.href = routeHash(view);
+    a.hidden =
+      DOMAIN_VIEWS.includes(view) && !visible.has(view) && view !== State.view;
+    if (view === State.view) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  });
+  const anyDomain = DOMAIN_VIEWS.some(
+    (v) => visible.has(v) || v === State.view,
+  );
+  const sep = document.querySelector("#mainNav .nav-sep");
+  if (sep) sep.hidden = !anyDomain;
+}
+
+// ---------------------------------------------------------------------------
+// Data loading
+// ---------------------------------------------------------------------------
+
+async function loadWorkspaces() {
+  const res = await Utils.api("/api/workspaces");
+  if (!res.ok) return res;
+  State.workspaces = res.workspaces || [];
+  const wanted = State.activeWorkspace;
+  if (!wanted || !State.workspaces.some((w) => w.name === wanted)) {
+    if (wanted)
+      Utils.toast(`工作区「${wanted}」不存在，已切换到「${res.active}」`);
+    State.activeWorkspace = res.active || "default";
+  }
+  Utils.setWorkspace(State.activeWorkspace);
+  renderWorkspacePicker();
+  return res;
+}
+
+async function loadAllData() {
+  const wsRes = await loadWorkspaces();
+  if (!wsRes.ok) return wsRes;
+  const ws = State.activeWorkspace;
+  const results = await Promise.all(
+    DATA_SOURCES.map(([, path]) => Utils.api(path)),
+  );
+  if (ws !== State.activeWorkspace) return { ok: false, stale: true };
+  if (!results[0].ok) return results[0];
+  DATA_SOURCES.forEach(([field, , pick], i) => {
+    if (results[i].ok) State[field] = pick(results[i]);
+  });
+  State.benchByRun = {};
+  for (const b of State.benchmarks) (State.benchByRun[b.run_id] ||= []).push(b);
+  assignColors();
+  syncRunSelections();
+  return { ok: true };
+}
+
+function assignColors() {
+  const ordered = [...State.runs].sort(
+    (a, b) => (a.created_at || 0) - (b.created_at || 0),
+  );
+  State.runColors = {};
+  State.groupColors = {};
+  let groupIndex = 0;
+  ordered.forEach((r, i) => {
+    State.runColors[r.id] = Charts.PALETTE[i % Charts.PALETTE.length];
+    const g = r.group_id || r.name;
+    if (!(g in State.groupColors))
+      State.groupColors[g] =
+        Charts.PALETTE[groupIndex++ % Charts.PALETTE.length];
+  });
+}
+
+function pruneSet(set, validIds) {
+  for (const id of [...set]) if (!validIds.has(id)) set.delete(id);
+}
+
+function syncRunSelections() {
+  const ids = new Set(State.runs.map((r) => r.id));
+  const live = State.liveConfig;
+  pruneSet(live.activeRuns, ids);
+  pruneSet(State.selectedRunIds, ids);
+  if (!live.seeded && State.runs.length) {
+    const running = State.runs.filter((r) => r.status === "running");
+    const pick = running.length
+      ? running
+      : [...State.runs].sort(byCreatedDesc).slice(0, 6);
+    pick.forEach((r) => live.activeRuns.add(r.id));
+    live.seeded = true;
+  } else if (State.knownRunIds) {
+    const fresh = State.runs.filter(
+      (r) => !State.knownRunIds.has(r.id) && r.status === "running",
+    );
+    fresh.forEach((r) => live.activeRuns.add(r.id));
+  }
+  State.knownRunIds = ids;
+}
+
+async function refreshAll() {
+  const res = await loadAllData();
+  if (res.stale) return;
+  if (!res.ok) {
+    renderServerDown(res.error);
+    return;
+  }
+  renderAlertBanner();
+  updateNav();
+  if (State.viewRefresh) State.viewRefresh();
+  else renderCurrentView();
+}
+
+function scheduleRefresh(delay = 800) {
+  if (State.refreshTimer) return;
+  State.refreshTimer = setTimeout(() => {
+    State.refreshTimer = null;
+    if (document.hidden) {
+      State.refreshDeferred = true;
+      return;
+    }
+    refreshAll();
+  }, delay);
+}
+
+function onVisibilityChange() {
+  if (!document.hidden && State.refreshDeferred) {
+    State.refreshDeferred = false;
+    refreshAll();
+  }
+}
+
+function renderServerDown(error) {
+  runViewCleanup();
+  State.viewRefresh = null;
+  State.needsReload = true;
+  $("viewContainer").innerHTML = emptyCard(
+    `<h2 class="card-title">无法连接 Research Server</h2>
+     <p>${esc(error || "未知错误")}</p>
+     <p class="meta">在仓库目录运行 <code>python research_server.py</code>，或在 EasyColab App 中打开研究模式；连接恢复后页面会自动刷新。</p>
+     <button type="button" class="btn btn-primary btn-xs" data-action="retry-load">立即重试</button>`,
+    "server-down",
+  );
+  setConn("retrying", "未连接");
+}
+
+// ---------------------------------------------------------------------------
+// Live sync (SSE)
+// ---------------------------------------------------------------------------
+
+function setConn(state, text) {
+  const el = $("sseIndicator");
+  el.dataset.state = state;
+  el.textContent = text;
+}
+
+function connectSSE() {
+  State.sse?.close();
+  const es = new EventSource("/api/events");
+  State.sse = es;
+  const on = (type, fn) =>
+    es.addEventListener(type, (ev) => {
+      let data = {};
+      try {
+        data = JSON.parse(ev.data || "{}");
+      } catch (_) {}
+      fn(data);
+    });
+  es.onopen = onSseOpen;
+  es.onerror = () => {
+    State.sseConnected = false;
+    setConn("retrying", "重连中");
+  };
+  on("metric", (d) => forActiveWorkspace(d, onMetricEvent));
+  on("run_updated", (d) => forActiveWorkspace(d, () => scheduleRefresh(800)));
+  on("idea_updated", (d) => forActiveWorkspace(d, () => scheduleRefresh(800)));
+  on("telemetry", (d) => forActiveWorkspace(d, () => onTelemetry(d)));
+  on("open_report", (d) => forActiveWorkspace(d, () => onReport(d)));
+  on("alert", onAlert);
+  on("workspace_changed", () => loadWorkspaces());
+}
+
+function onSseOpen() {
+  const reconnected = State.needsReload || State.sseConnected === false;
+  State.sseConnected = true;
+  setConn("live", "实时同步");
+  if (reconnected && State.needsReload) {
+    State.needsReload = false;
+    refreshAll();
+  }
+}
+
+function forActiveWorkspace(data, fn) {
+  const ws = data.workspace;
+  if (!ws || ws === State.activeWorkspace) {
+    fn(data);
+    return;
+  }
+  if (!State.wsActivity.has(ws)) {
+    State.wsActivity.add(ws);
+    renderWorkspacePicker();
+  }
+}
+
+function onMetricEvent() {
+  if (State.view === "live" || State.view === "runs") scheduleRefresh(2000);
+  else State.staleData = true;
+}
+
+function onTelemetry(tick) {
+  State.telemetry.ticks = [...(State.telemetry.ticks || []).slice(-59), tick];
+  if (tick.diagnosis) State.telemetry.diagnosis = tick.diagnosis;
+  const strip = $("telemetryStrip");
+  if (strip) strip.outerHTML = telemetryStripHtml();
+}
+
+function onReport(rep) {
+  Utils.toast(`新报告：${rep.title || rep.filename}`);
+  if (State.view === "reports") State.activeReportUrl = rep.url;
+  scheduleRefresh(300);
+}
+
+const ALERT_KIND_LABEL = {
+  crash: "运行崩溃",
+  nan: "出现 NaN/Inf",
+  oom: "显存不足 (OOM)",
+};
+
+// The server writes English titles for agents; people get a Chinese label plus the run name.
+function alertTitle(alert) {
+  const label = ALERT_KIND_LABEL[alert.kind];
+  const run = alert.run_id ? runById(alert.run_id) : null;
+  return label && run ? `${label}：${run.name}` : alert.title;
+}
+
+function onAlert(alert) {
+  const ws = alert.workspace || State.activeWorkspace;
+  const prefix = ws !== State.activeWorkspace ? `[${ws}] ` : "";
+  Utils.toast(`${prefix}${alertTitle(alert)}`, 5000);
+  Utils.postNative("notify", {
+    title: `${prefix}${alertTitle(alert)}`,
+    body: alert.body || "",
+  });
+  if (ws !== State.activeWorkspace) {
+    forActiveWorkspace({ workspace: ws }, () => {});
+    return;
+  }
+  State.alerts = [alert, ...State.alerts.filter((a) => a.id !== alert.id)];
+  renderAlertBanner();
+}
+
+function tickClock() {
+  const strip = $("telemetryStrip");
+  if (strip) strip.outerHTML = telemetryStripHtml();
+  document.querySelectorAll("[data-duration-run]").forEach((el) => {
+    const run = runById(el.dataset.durationRun);
+    if (run) el.textContent = Utils.fmtDur(Utils.runDuration(run));
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Workspace picker & alert banner
+// ---------------------------------------------------------------------------
+
+function renderWorkspacePicker() {
+  const sel = $("workspaceSelect");
+  sel.innerHTML = State.workspaces
+    .map((w) =>
+      opt(
+        w.name,
+        `${w.name}${State.wsActivity.has(w.name) ? " · 有新数据" : ""}`,
+        w.name === State.activeWorkspace,
+      ),
+    )
+    .join("");
+}
+
+function resetWorkspaceState() {
+  const { xAxis, ema, logY } = State.liveConfig;
+  Object.assign(State, freshViewConfigs());
+  Object.assign(State.liveConfig, { xAxis, ema, logY });
+  State.selectedRunIds.clear();
+  for (const [field] of DATA_SOURCES)
+    State[field] = field === "telemetry" ? { ticks: [], diagnosis: null } : [];
+  State.benchByRun = {};
+}
+
+async function switchWorkspace(name, { fromRoute = false } = {}) {
+  if (!name || name === State.activeWorkspace) return;
+  runViewCleanup();
+  State.activeWorkspace = name;
+  State.wsActivity.delete(name);
+  Utils.setWorkspace(name);
+  resetWorkspaceState();
+  renderWorkspacePicker();
+  Utils.api("/api/workspaces/select", {
+    method: "POST",
+    body: JSON.stringify({ name }),
+  });
+  if (!fromRoute) history.pushState(null, "", routeHash(State.view));
+  State.viewRefresh = null;
+  $("viewContainer").innerHTML = "";
+  await refreshAll();
+}
+
+function openNewWorkspaceModal() {
+  const domain = workspaceMeta().default_domain || "general";
+  openModal(
+    "新建工作区",
+    `<form id="wsForm" autocomplete="off">
+      <label class="block-label">名称<input type="text" name="name" required pattern="[A-Za-z0-9][A-Za-z0-9._-]*" placeholder="例如 lora-gsm8k" data-testid="workspace-name" autofocus /></label>
+      <label class="block-label">默认领域<select name="default_domain">${DOMAINS.map((d) => opt(d, d, d === domain)).join("")}</select></label>
+      <p class="meta">一个研究项目一个工作区。SDK 里用 <code>lab.init(project="名称")</code> 写入同名工作区。</p>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-action="close-modal">取消</button>
+        <button type="submit" class="btn btn-primary" data-testid="workspace-create">创建并切换</button>
+      </div>
+    </form>`,
+    "workspace",
+  );
+  $("wsForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const fd = new FormData(ev.target);
+    const name = String(fd.get("name") || "").trim();
+    const payload = {
+      name,
+      default_domain: fd.get("default_domain"),
+      select: false,
+    };
+    const res = await Utils.api("/api/workspaces", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      Utils.toast(
+        `创建工作区失败：${res.error}。名称只能包含字母、数字、点、下划线和连字符。`,
+      );
+      return;
+    }
+    closeModal();
+    await loadWorkspaces();
+    await switchWorkspace(res.workspace?.name || name);
+  });
+}
+
+function revealWorkspace() {
+  const path = workspaceMeta().path || "";
+  if (!path) return;
+  if (!Utils.postNative("reveal_in_finder", { path }))
+    Utils.copyText(path, `已复制工作区路径：${path}`);
+}
+
+function pendingAlerts() {
+  return State.alerts.filter(
+    (a) => !a.acknowledged && ["error", "warn", "warning"].includes(a.level),
+  );
+}
+
+function renderAlertBanner() {
+  const banner = $("alertBanner");
+  const pending = pendingAlerts();
+  const top = pending[0];
+  banner.classList.toggle("hidden", !top);
+  if (!top) {
+    banner.innerHTML = "";
+    return;
+  }
+  const more =
+    pending.length > 1
+      ? `<span>另有 ${pending.length - 1} 条未读</span><button type="button" class="btn btn-ghost btn-xs" data-action="ack-all-alerts" data-testid="alert-ack-all">全部已读</button>`
+      : "";
+  const runBtn =
+    top.run_id && runById(top.run_id)
+      ? `<button type="button" class="btn btn-xs" data-action="open-run" data-arg="${esc(top.run_id)}">查看 run</button>`
+      : "";
+  const sendBtn = top.run_id
+    ? terminalBtn(top.run_id, "alert-send-terminal")
+    : "";
+  banner.innerHTML = `<span><strong>${esc(alertTitle(top))}</strong>${top.body ? ` · ${esc(top.body)}` : ""}</span>
+    <span class="controls-row">${more}${runBtn}${sendBtn}<button type="button" class="btn btn-xs" data-action="ack-alert" data-arg="${esc(top.id)}" data-testid="alert-ack">知道了</button></span>`;
+}
+
+async function ackAlerts(ids) {
+  ids.forEach((id) => {
+    const alert = State.alerts.find((a) => a.id === id);
+    if (alert) alert.acknowledged = true;
+  });
+  renderAlertBanner();
+  const results = await Promise.all(
+    ids.map((id) =>
+      Utils.api(`/api/alerts/${enc(id)}`, { method: "PATCH", body: "{}" }),
+    ),
+  );
+  const failed = results.filter((r) => !r.ok);
+  if (failed.length)
+    Utils.toast(`${failed.length} 条告警未能标记为已读：${failed[0].error}`);
+}
+
+// ---------------------------------------------------------------------------
+// Modal (native <dialog>)
+// ---------------------------------------------------------------------------
+
+function openModal(title, html, kind = "", arg = "") {
+  const dlg = $("modal");
+  $("modalTitle").textContent = title;
+  $("modalBody").innerHTML = html;
+  Modal.kind = kind;
+  Modal.arg = arg;
+  if (!dlg.open) {
+    Modal.opener = document.activeElement;
+    dlg.showModal();
+  }
+  const auto = dlg.querySelector("[autofocus]");
+  if (auto) auto.focus();
+}
+
+function closeModal() {
+  const dlg = $("modal");
+  if (dlg.open) dlg.close();
+}
+
+function onModalClosed() {
+  const wasRun = Modal.kind === "run";
+  Modal.kind = "";
+  Modal.arg = "";
+  $("modalBody").innerHTML = "";
+  if (wasRun && parseRoute().run)
+    history.replaceState(null, "", routeHash(State.view));
+  if (Modal.opener && document.contains(Modal.opener)) Modal.opener.focus();
+  Modal.opener = null;
+}
+
+function confirmAction(title, message, confirmLabel) {
+  return new Promise((resolve) => {
+    let confirmed = false;
+    openModal(
+      title,
+      `<p>${esc(message)}</p>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-action="close-modal" autofocus>取消</button>
+        <button type="button" class="btn btn-danger" id="btnConfirmAction" data-testid="confirm-action">${esc(confirmLabel)}</button>
+      </div>`,
+      "confirm",
+    );
+    $("btnConfirmAction").addEventListener("click", () => {
+      confirmed = true;
+      closeModal();
+    });
+    $("modal").addEventListener("close", () => resolve(confirmed), {
+      once: true,
+    });
+  });
+}
+
+function syncRunModal(runId) {
+  const dlg = $("modal");
+  const showing = dlg.open && Modal.kind === "run";
+  if (runId && !(showing && Modal.arg === runId)) openRunDetail(runId);
+  else if (!runId && showing) closeModal();
+}
+
+function kvTable(rows, numeric = false) {
+  if (!rows.length) return `<p class="meta">无</p>`;
+  const body = rows
+    .map(
+      ([k, v]) =>
+        `<tr><td class="mono">${esc(k)}</td><td class="${numeric ? "num" : "mono wrap"}">${esc(v)}</td></tr>`,
+    )
+    .join("");
+  return `<div class="table-wrap"><table class="data-table"><tbody>${body}</tbody></table></div>`;
+}
+
+function runMetaRows(run) {
+  const compute = [run.gpu_type, run.compute_source, run.host]
+    .filter(Boolean)
+    .join(" · ");
+  const rows = [
+    [
+      "ID",
+      `<code>${esc(run.id)}</code> <button type="button" class="btn btn-ghost btn-xs" data-action="copy-text" data-arg="${esc(run.id)}">复制</button>`,
+    ],
+    ["Group", esc(run.group_id || "—")],
+    [
+      "假设",
+      run.idea_id
+        ? `<button type="button" class="link-btn" data-action="open-idea" data-arg="${esc(run.idea_id)}">${esc(run.idea_id)}</button>`
+        : "—",
+    ],
+    ["领域", esc(run.domain || "general")],
+    ["算力", esc(compute || "—")],
+    ["时长", Utils.fmtDur(Utils.runDuration(run))],
+    [
+      "开始于",
+      run.created_at
+        ? new Date(run.created_at * 1000).toLocaleString("zh-CN")
+        : "—",
+    ],
+  ];
+  if (run.git_commit)
+    rows.push([
+      "Git",
+      `<code>${esc(run.git_commit.slice(0, 10))}</code>${run.git_dirty ? " · 有未提交修改" : ""}`,
+    ]);
+  if (Number(run.cu_cost) > 0)
+    rows.push(["花费", `${Utils.fmtNum(run.cu_cost, 2)} CU`]);
+  if (run.tags?.length) rows.push(["标签", run.tags.map(esc).join(", ")]);
+  return rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("");
+}
+
+function runDetailHtml(run) {
+  const metrics = Object.entries(runMetrics(run))
+    .filter(([, v]) => isNum(v))
+    .sort(([a], [b]) => byMetricRank(a, b));
+  const config = Object.entries(run.config || {});
+  const env = Object.entries(run.env || {});
+  return `
+    <dl class="kv-grid">${runMetaRows(run)}</dl>
+    <form id="runDetailForm" class="run-edit" autocomplete="off">
+      <label class="field">状态 <select name="status" data-testid="run-status">${Utils.RUN_STATUSES.map((s) => opt(s, s, s === run.status)).join("")}</select></label>
+      <label class="field field-grow">结论 <input type="text" name="summary" value="${esc(run.summary || "")}" placeholder="一句话结论，例如：plain-56 训练误差高于 plain-20，复现退化现象" data-testid="run-summary" /></label>
+      <button type="submit" class="btn btn-primary btn-xs" data-testid="run-save">保存</button>
+    </form>
+    <div class="grid-2">
+      <div><h4>指标（${metrics.length}）</h4>${kvTable(
+        metrics.map(([k, v]) => [k, Utils.fmtNum(v)]),
+        true,
+      )}</div>
+      <div><h4>配置（${config.length}）</h4>${kvTable(config.map(([k, v]) => [k, fmtVal(v)]))}</div>
+    </div>
+    ${env.length ? `<details><summary class="meta">运行环境（${env.length} 项）</summary>${kvTable(env.map(([k, v]) => [k, fmtVal(v)]))}</details>` : ""}
+    ${run.has_git_diff ? `<details id="runGitDiff"><summary class="meta">未提交的代码改动（git diff）</summary><div id="runGitDiffBody" class="meta">加载中…</div></details>` : ""}
+    <div class="modal-actions">
+      <button type="button" class="btn btn-xs" data-action="live-run" data-arg="${esc(run.id)}">在实况中查看曲线</button>
+      ${terminalBtn(run.id, "run-send-terminal")}
+    </div>`;
+}
+
+async function openRunDetail(id) {
+  const res = await Utils.api(`/api/runs/${enc(id)}`);
+  if (!res.ok) {
+    Utils.toast(
+      `无法打开 run ${id}：${res.error || "未找到"}。它可能已被删除，或属于其他工作区。`,
+    );
+    if (parseRoute().run) history.replaceState(null, "", routeHash(State.view));
+    return;
+  }
+  const run = res.run;
+  openModal(run.name || run.id, runDetailHtml(run), "run", run.id);
+  $("runDetailForm").addEventListener("submit", (ev) =>
+    saveRunDetail(ev, run.id),
+  );
+  $("runGitDiff")?.addEventListener("toggle", () => loadRunGitDiff(run.id), {
+    once: true,
+  });
+}
+
+async function saveRunDetail(ev, id) {
+  ev.preventDefault();
+  const fd = new FormData(ev.target);
+  const payload = {
+    status: fd.get("status"),
+    summary: String(fd.get("summary") || ""),
+  };
+  const res = await Utils.api(`/api/runs/${enc(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    Utils.toast(`保存失败：${res.error}`);
+    return;
+  }
+  Utils.toast("已保存状态与结论");
+  refreshAll();
+}
+
+async function loadRunGitDiff(id) {
+  const host = $("runGitDiffBody");
+  const res = await Utils.api(`/api/diff?run_ids=${enc(id)}`);
+  if (host)
+    host.innerHTML = res.ok
+      ? Utils.renderGitDiff(res.git_diffs?.[id])
+      : esc(res.error);
+}
+
+// ---------------------------------------------------------------------------
+// View dispatch
+// ---------------------------------------------------------------------------
+
+const VIEW_RENDERERS = {
+  live: renderLiveView,
+  runs: renderRunsView,
+  ideas: renderIdeasView,
+  reader: renderReaderView,
+  llm: renderLlmView,
+  cv: renderCvView,
+  rl: renderRlView,
+  sys: renderSysView,
+  reports: renderReportsView,
+};
+
+function runViewCleanup() {
+  const cleanup = State.viewCleanup;
+  State.viewCleanup = null;
+  cleanup?.();
+}
+
+function renderCurrentView() {
+  const root = $("viewContainer");
+  State.viewRefresh = null;
+  State.renderSeq += 1;
+  if (root.dataset.view !== State.view) {
+    runViewCleanup();
+    root.innerHTML = "";
+    root.scrollTop = 0;
+  }
+  root.dataset.view = State.view;
+  VIEW_RENDERERS[State.view](root);
+}
+
+// ---------------------------------------------------------------------------
+// 1. Live
+// ---------------------------------------------------------------------------
+
+function renderLiveView(root) {
+  const cfg = State.liveConfig;
+  const controls = State.runs.length
+    ? `<label class="field">X 轴 <select id="liveXAxis" data-testid="live-x-axis">${X_AXES.map(([v, l]) => opt(v, l, v === cfg.xAxis)).join("")}</select></label>
+       <label class="field">平滑 <input id="liveEma" type="range" min="0" max="0.95" step="0.05" value="${cfg.ema}" data-testid="live-ema" aria-describedby="liveEmaVal" /><output id="liveEmaVal">${cfg.ema.toFixed(2)}</output></label>
+       <label class="field"><input id="liveLogY" type="checkbox" ${cfg.logY ? "checked" : ""} data-testid="live-logy" /> 对数 Y</label>`
+    : "";
+  root.innerHTML = `${viewHeader("实况", controls, State.runs.length ? runCountSummary(State.runs) : "")}<div id="liveBody"></div>`;
+  $("liveXAxis")?.addEventListener("change", (ev) => {
+    cfg.xAxis = ev.target.value;
+    renderLiveBody();
+  });
+  $("liveEma")?.addEventListener("input", (ev) => {
+    cfg.ema = Number(ev.target.value);
+    $("liveEmaVal").textContent = cfg.ema.toFixed(2);
+    renderLiveBody();
+  });
+  $("liveLogY")?.addEventListener("change", (ev) => {
+    cfg.logY = ev.target.checked;
+    renderLiveBody();
+  });
+  State.viewRefresh = refreshLiveView;
+  renderLiveBody();
+}
+
+function refreshLiveView() {
+  const summary = document.querySelector('[data-testid="view-summary"]');
+  if (summary) summary.textContent = runCountSummary(State.runs);
+  if (State.runs.length && !$("liveXAxis")) renderCurrentView();
+  else renderLiveBody();
+}
+
+function liveEmptyHtml() {
+  const ws = esc(State.activeWorkspace);
+  return `<div class="card empty-guide" data-testid="live-empty">
+    <h2 class="card-title">「${ws}」还没有实验</h2>
+    <p>在训练脚本里加几行，曲线就会实时出现在这里：</p>
+    <pre class="diff-block" id="sdkSnippet">import research_sdk as lab
+
+run = lab.init(project="${ws}", name="baseline-s0", group="baseline",
+               config={"lr": 3e-4, "seed": 0})
+for step in range(num_steps):
+    run.log({"train/loss": loss, "val/acc": acc}, step=step)
+run.finish(summary="一句话结论")</pre>
+    <div class="controls-row">
+      <button type="button" class="btn btn-xs" data-action="copy-snippet">复制代码</button>
+      <button type="button" class="btn btn-ghost btn-xs" data-action="seed-demo" data-testid="seed-demo">载入演示数据</button>
+    </div>
+  </div>`;
+}
+
+async function renderLiveBody() {
+  const host = $("liveBody");
+  if (!host) return;
+  if (!State.runs.length) {
+    host.innerHTML = liveEmptyHtml();
+    return;
+  }
+  const seq = ++State.liveSeq;
+  const cfg = State.liveConfig;
+  const ids = [...cfg.activeRuns];
+  const res = ids.length
+    ? await Utils.api(
+        `/api/metrics?run_ids=${enc(ids.join(","))}&x_axis=${enc(cfg.xAxis)}`,
+      )
+    : null;
+  if (seq !== State.liveSeq || !$("liveBody")) return;
+  host.innerHTML = `${telemetryStripHtml()}${runChipsHtml()}<div id="liveCharts" data-testid="live-charts"></div>`;
+  renderLiveCharts($("liveCharts"), res);
+}
+
+function telemetryStripHtml() {
+  const ticks = State.telemetry.ticks || [];
+  const t = ticks[ticks.length - 1];
+  const age = t ? Date.now() / 1000 - Number(t.ts || 0) : Infinity;
+  const anyRunning = State.runs.some((r) => r.status === "running");
+  if (!t || (age > 600 && !anyRunning))
+    return `<div id="telemetryStrip" hidden></div>`;
+  const stats = [
+    ["GPU", [t.gpu_name, t.source].filter(Boolean).join(" · ") || "—"],
+    ["利用率", isNum(t.gpu_util) ? `${Math.round(t.gpu_util)}%` : "—"],
+    [
+      "显存",
+      `${Utils.fmtNum(t.vram_used_gb, 1)} / ${Utils.fmtNum(t.vram_total_gb, 1)} GB`,
+    ],
+    ["磁盘剩余", `${Utils.fmtNum(t.disk_free_gb, 1)} GB`],
+  ];
+  if (Number(t.cu_rate) > 0)
+    stats.push(["速率", `${Utils.fmtNum(t.cu_rate, 2)} CU/h`]);
+  if (Number(t.session_cu) > 0)
+    stats.push(["本次会话", `${Utils.fmtNum(t.session_cu, 2)} CU`]);
+  const diag = State.telemetry.diagnosis;
+  const diagHtml =
+    diag && !["healthy", "ok"].includes(diag.status)
+      ? `<span class="pill pill-amber" title="${esc(diag.message || "")}">${esc(diag.message || diag.status)}</span>`
+      : "";
+  const ageHtml =
+    age > 90
+      ? `<span class="stale">遥测停在 ${Utils.fmtAgo(t.ts)}</span>`
+      : `<span class="meta">${Utils.fmtAgo(t.ts)}</span>`;
+  const statHtml = stats
+    .map(
+      ([k, v]) =>
+        `<span class="stat"><span class="meta">${k}</span><b>${esc(v)}</b></span>`,
+    )
+    .join("");
+  return `<div id="telemetryStrip" class="telemetry" role="group" aria-label="GPU 遥测" data-testid="telemetry">${statHtml}${diagHtml}${ageHtml}</div>`;
+}
+
+function runChipsHtml() {
+  const cfg = State.liveConfig;
+  const runs = [...State.runs].sort(
+    (a, b) =>
+      (b.status === "running") - (a.status === "running") ||
+      byCreatedDesc(a, b),
+  );
+  const chips = runs
+    .map((r) => {
+      const on = cfg.activeRuns.has(r.id);
+      const status =
+        r.status === "running" ? `<span class="status-dot">运行中</span>` : "";
+      return `<button type="button" class="run-chip" aria-pressed="${on}" data-action="toggle-live-run" data-arg="${esc(r.id)}" title="${esc(`${r.name} · ${r.status}`)}"><span class="legend-swatch" style="background:${State.runColors[r.id]}"></span>${esc(r.name)}${status}</button>`;
+    })
+    .join("");
+  const hasRunning = runs.some((r) => r.status === "running");
+  const pick = (arg, label) =>
+    `<button type="button" class="btn btn-ghost btn-xs" data-action="pick-live-runs" data-arg="${arg}">${label}</button>`;
+  return `<div class="card" data-testid="live-runs">
+    <div class="card-header">
+      <h2 class="card-title">曲线中的 run <span class="meta">${cfg.activeRuns.size} / ${runs.length}</span></h2>
+      <div class="controls-row">${hasRunning ? pick("running", "只看运行中") : ""}${pick("all", "全选")}${pick("none", "清空")}</div>
+    </div>
+    <div class="run-chips" role="group" aria-label="选择要绘制的 run">${chips}</div>
+  </div>`;
+}
+
+function toggleLiveRun(id) {
+  const set = State.liveConfig.activeRuns;
+  if (set.has(id)) set.delete(id);
+  else set.add(id);
+  renderLiveBody();
+}
+
+function pickLiveRuns(mode) {
+  const set = State.liveConfig.activeRuns;
+  set.clear();
+  const pick =
+    mode === "all"
+      ? State.runs
+      : mode === "running"
+        ? State.runs.filter((r) => r.status === "running")
+        : [];
+  pick.forEach((r) => set.add(r.id));
+  renderLiveBody();
+}
+
+function groupKeysBySection(keys) {
+  const sections = groupBy(keys, sectionOf);
+  return [...sections.entries()]
+    .sort(([a], [b]) => sectionRank(a) - sectionRank(b) || a.localeCompare(b))
+    .map(([name, ks]) => [name, ks.sort()]);
+}
+
+function liveSectionHtml(name, keys) {
+  const open = !State.liveConfig.collapsed.has(name);
+  const cards = keys
+    .map(
+      (key) => `<div class="card" data-testid="chart-${esc(key)}">
+        <div class="card-header"><h3 class="card-title" title="${esc(key)}">${esc(name === OTHER_SECTION ? key : shortKey(key))}</h3>${svgButton(key)}</div>
+        <div class="chart-box" data-chart-key="${esc(key)}"></div>
+      </div>`,
+    )
+    .join("");
+  return `<details class="metric-section" data-section="${esc(name)}"${open ? " open" : ""}>
+    <summary>${esc(name)} <span class="meta">${keys.length} 个指标</span></summary>
+    <div class="chart-grid">${cards}</div>
+  </details>`;
+}
+
+function renderLiveCharts(host, res) {
+  if (!res) {
+    host.innerHTML = emptyCard("在上方选择至少一个 run 以绘制曲线。");
+    return;
+  }
+  if (!res.ok) {
+    host.innerHTML = emptyCard(esc(res.error));
+    return;
+  }
+  const bySeries = groupBy(res.series || [], (s) => s.key);
+  if (!bySeries.size) {
+    host.innerHTML = emptyCard(
+      `所选 run 在「${esc(axisLabel(State.liveConfig.xAxis))}」上还没有数据点。换一个 X 轴，或等待训练脚本调用 <code>run.log()</code>。`,
+    );
+    return;
+  }
+  const sections = groupKeysBySection([...bySeries.keys()]);
+  host.innerHTML = sections
+    .map(([name, keys]) => liveSectionHtml(name, keys))
+    .join("");
+  const draw = (details) =>
+    details.querySelectorAll(".chart-box[data-chart-key]").forEach((box) => {
+      if (!box.firstChild)
+        drawLiveChart(
+          box,
+          box.dataset.chartKey,
+          bySeries.get(box.dataset.chartKey) || [],
+        );
+    });
+  host.querySelectorAll("details.metric-section").forEach((details) => {
+    if (details.open) draw(details);
+    details.addEventListener("toggle", () => {
+      const name = details.dataset.section;
+      if (details.open) State.liveConfig.collapsed.delete(name);
+      else State.liveConfig.collapsed.add(name);
+      if (details.open) draw(details);
+    });
+  });
+}
+
+function drawLiveChart(box, key, series) {
+  const cfg = State.liveConfig;
+  const list = series.map((s) => ({
+    label: s.run_name || s.run_id,
+    color: State.runColors[s.run_id],
+    points: s.points,
+  }));
+  Charts.renderLineChart(box, list, {
+    legend: false,
+    metricKey: key,
+    ema: cfg.ema,
+    logY: cfg.logY,
+    xLabel: axisLabel(cfg.xAxis),
+    ariaLabel: `${key} 随 ${axisLabel(cfg.xAxis)} 变化`,
+  });
+}
+
+async function seedDemo() {
+  const res = await Utils.api("/api/demo", { method: "POST", body: "{}" });
+  if (!res.ok) {
+    Utils.toast(`载入演示数据失败：${res.error}`);
+    return;
+  }
+  Utils.toast("已载入演示数据");
+  refreshAll();
+}
+
+// ---------------------------------------------------------------------------
+// 2. Runs
+// ---------------------------------------------------------------------------
+
+function filteredRuns() {
+  const cfg = State.runsConfig;
+  const q = cfg.query.trim().toLowerCase();
+  const text = (r) =>
+    [r.name, r.id, r.group_id, r.idea_id, r.summary, ...(r.tags || [])]
+      .join(" ")
+      .toLowerCase();
+  return State.runs.filter(
+    (r) =>
+      (!cfg.domain || (r.domain || "general") === cfg.domain) &&
+      (!cfg.status || r.status === cfg.status) &&
+      (!q || text(r).includes(q)),
+  );
+}
+
+function runsMetricCols(runs) {
+  const all = metricKeysOf(runs).sort(byMetricRank);
+  const chosen = State.runsConfig.metricCols;
+  if (chosen) return chosen.filter((k) => all.includes(k));
+  return distinctMetricKeys(all, runs).slice(0, 5);
+}
+
+function hasMultiSeedGroups() {
+  return [
+    ...groupBy(
+      State.runs.filter((r) => r.group_id),
+      (r) => r.group_id,
+    ).values(),
+  ].some((g) => g.length > 1);
+}
+
+function statusOptionsHtml() {
+  const cfg = State.runsConfig;
+  const counts = groupBy(State.runs, (r) => r.status);
+  const statuses = Utils.RUN_STATUSES.filter(
+    (s) => counts.has(s) || s === cfg.status,
+  );
+  return [
+    opt("", `全部状态（${State.runs.length}）`, !cfg.status),
+    ...statuses.map((s) =>
+      opt(s, `${s}（${counts.get(s)?.length || 0}）`, s === cfg.status),
+    ),
+  ].join("");
+}
+
+function runsToolbarHtml() {
+  const cfg = State.runsConfig;
+  const domains = [...new Set(State.runs.map((r) => r.domain || "general"))];
+  const domainSel =
+    domains.length > 1
+      ? `<label class="field"><span class="sr-only">领域</span><select id="runsDomain" data-testid="runs-domain">${opt("", "全部领域", !cfg.domain)}${domains.map((d) => opt(d, d, d === cfg.domain)).join("")}</select></label>`
+      : "";
+  const groupToggle = hasMultiSeedGroups()
+    ? `<label class="field"><input id="runsGroup" type="checkbox" ${cfg.groupBy ? "checked" : ""} data-testid="runs-group" /> 按 group 合并 seed</label>`
+    : "";
+  return `<input id="runsQuery" type="search" placeholder="搜索名称、group、标签、结论" value="${esc(cfg.query)}" aria-label="搜索 run" data-testid="runs-search" />
+    ${domainSel}
+    <label class="field"><span class="sr-only">状态</span><select id="runsStatus" data-testid="runs-status">${statusOptionsHtml()}</select></label>
+    ${groupToggle}
+    <details class="menu"><summary class="btn btn-xs" data-testid="runs-columns">指标列</summary><div class="menu-panel" id="runsColsPanel"></div></details>
+    <details class="menu"><summary class="btn btn-xs" data-testid="runs-export">导出</summary><div class="menu-panel">
+      <button type="button" class="btn btn-ghost btn-xs" data-action="export-latex" data-testid="export-latex">LaTeX 表格</button>
+      <button type="button" class="btn btn-ghost btn-xs" data-action="show-tsv" data-testid="export-tsv">results.tsv</button>
+    </div></details>`;
+}
+
+function renderRunsView(root) {
+  if (!State.runs.length) {
+    root.innerHTML = `${viewHeader("实验")}${emptyCard("这个工作区还没有 run。到「实况」查看接入 SDK 的示例代码，或用右上角「导入」载入历史日志。", "runs-empty")}`;
+    return;
+  }
+  const cfg = State.runsConfig;
+  root.innerHTML = `${viewHeader("实验", runsToolbarHtml(), runCountSummary(State.runs))}<div id="runsSelection"></div><div id="runsTable"></div>`;
+  $("runsQuery").addEventListener("input", (ev) => {
+    cfg.query = ev.target.value;
+    drawRunsTable();
+  });
+  $("runsStatus").addEventListener("change", (ev) => {
+    cfg.status = ev.target.value;
+    drawRunsTable();
+  });
+  $("runsDomain")?.addEventListener("change", (ev) => {
+    cfg.domain = ev.target.value;
+    drawRunsTable();
+  });
+  $("runsGroup")?.addEventListener("change", (ev) => {
+    cfg.groupBy = ev.target.checked;
+    drawRunsTable();
+  });
+  State.viewRefresh = refreshRunsView;
+  drawRunsTable();
+}
+
+function refreshRunsView() {
+  if (!$("runsTable")) {
+    renderCurrentView();
+    return;
+  }
+  const summary = document.querySelector('[data-testid="view-summary"]');
+  if (summary) summary.textContent = runCountSummary(State.runs);
+  const status = $("runsStatus");
+  if (status && document.activeElement !== status)
+    status.innerHTML = statusOptionsHtml();
+  drawRunsTable();
+}
+
+function sortValue(run, key) {
+  if (key === "created") return run.created_at || 0;
+  if (key === "name") return run.name || "";
+  if (key === "status") return run.status || "";
+  if (key === "duration") return Number(Utils.runDuration(run)) || 0;
+  const v = runMetrics(run)[key.slice(2)];
+  return isNum(v) ? v : null;
+}
+
+function groupRow(gid, members, cols) {
+  const stats = {};
+  for (const k of cols)
+    stats[k] = Utils.describe(
+      members.map((m) => runMetrics(m)[k]).filter(isNum),
+    );
+  const durations = members.map((m) => Number(Utils.runDuration(m)) || 0);
+  return {
+    kind: "group",
+    id: gid,
+    runs: members,
+    stats,
+    created: Math.max(...members.map((m) => m.created_at || 0)),
+    meanDuration: durations.reduce((a, b) => a + b, 0) / durations.length,
+  };
+}
+
+function rowValue(row, key) {
+  if (row.kind === "run") return sortValue(row.run, key);
+  if (key.startsWith("m:")) {
+    const s = row.stats[key.slice(2)];
+    return s && s.n ? s.mean : null;
+  }
+  const map = {
+    created: row.created,
+    name: row.id,
+    status: "",
+    duration: row.meanDuration,
+  };
+  return map[key] ?? null;
+}
+
+function compareRows(a, b) {
+  const { key, dir } = State.runsConfig.sort;
+  const va = rowValue(a, key);
+  const vb = rowValue(b, key);
+  if (va === null || vb === null) return (va === null) - (vb === null);
+  const d = typeof va === "string" ? va.localeCompare(String(vb)) : va - vb;
+  return dir === "asc" ? d : -d;
+}
+
+function buildRunRows(runs, cols) {
+  if (!State.runsConfig.groupBy)
+    return runs.map((run) => ({ kind: "run", run }));
+  const rows = [];
+  for (const [gid, members] of groupBy(runs, (r) => r.group_id || "")) {
+    if (gid && members.length > 1) rows.push(groupRow(gid, members, cols));
+    else members.forEach((run) => rows.push({ kind: "run", run }));
+  }
+  return rows;
+}
+
+function sortTh(label, key, numeric = false) {
+  const s = State.runsConfig.sort;
+  const aria =
+    s.key === key ? (s.dir === "asc" ? "ascending" : "descending") : "none";
+  return `<th class="${numeric ? "num" : ""}" aria-sort="${aria}"><button type="button" class="sort-btn" data-action="sort-runs" data-arg="${esc(key)}" title="${esc(label)}">${esc(label)}</button></th>`;
+}
+
+function sortRunsBy(key) {
+  const s = State.runsConfig.sort;
+  if (s.key === key) s.dir = s.dir === "asc" ? "desc" : "asc";
+  else {
+    const metric = key.startsWith("m:") ? key.slice(2) : "";
+    s.key = key;
+    s.dir =
+      key === "name" || (metric && Utils.lowerIsBetter(metric))
+        ? "asc"
+        : "desc";
+  }
+  drawRunsTable();
+}
+
+function computeCell(run) {
+  const cost =
+    Number(run.cu_cost) > 0 ? ` · ${Utils.fmtNum(run.cu_cost, 2)} CU` : "";
+  const sub = `${esc(run.compute_source || "")}${cost}`;
+  return `${esc(run.gpu_type || "—")}${sub ? `<span class="cell-sub">${sub}</span>` : ""}`;
+}
+
+function metricTd(v, best) {
+  const cls = isNum(v) && v === best ? "num best" : "num";
+  return `<td class="${cls}">${isNum(v) ? Utils.fmtNum(v) : "—"}</td>`;
+}
+
+function runRowHtml(run, cols, best, layout, member = false) {
+  const sel = State.selectedRunIds.has(run.id);
+  const metrics = runMetrics(run);
+  const sub = [run.group_id, run.idea_id].filter(Boolean).map(esc).join(" · ");
+  const git = run.git_commit
+    ? `${esc(run.git_commit.slice(0, 7))}${run.git_dirty ? " *" : ""}`
+    : "—";
+  return `<tr data-run-id="${esc(run.id)}" class="${sel ? "selected" : ""}${member ? " member-row" : ""}">
+    <td><input type="checkbox" data-action="select-run" data-arg="${esc(run.id)}" ${sel ? "checked" : ""} aria-label="选择 ${esc(run.name)}" /></td>
+    <td><button type="button" class="link-btn" data-action="open-run" data-arg="${esc(run.id)}">${esc(run.name)}</button>${sub ? `<span class="cell-sub">${sub}</span>` : ""}</td>
+    <td>${Utils.statusPill(run.status)}</td>
+    ${layout.showDomain ? `<td>${esc(run.domain || "general")}</td>` : ""}
+    ${cols.map((k) => metricTd(metrics[k], best[k])).join("")}
+    <td class="num" data-duration-run="${esc(run.id)}">${Utils.fmtDur(Utils.runDuration(run))}</td>
+    ${layout.showCompute ? `<td>${computeCell(run)}</td>` : ""}
+    ${layout.showGit ? `<td class="mono" title="${run.git_dirty ? "有未提交修改" : ""}">${git}</td>` : ""}
+    <td class="wrap">${esc(run.summary || "")}</td>
+  </tr>`;
+}
+
+function statusSummaryHtml(runs) {
+  return [...groupBy(runs, (r) => r.status)]
+    .map(
+      ([s, list]) =>
+        `${Utils.statusPill(s)}${list.length > 1 ? `<span class="meta"> ×${list.length}</span>` : ""}`,
+    )
+    .join(" ");
+}
+
+function groupMetricTd(stats, best, key) {
+  if (!stats || !stats.n) return `<td class="num">—</td>`;
+  const cls = stats.mean === best?.[key] ? "num best" : "num";
+  const spread =
+    stats.n > 1
+      ? `<span class="cell-sub">± ${Utils.fmtNum(stats.std)}</span>`
+      : "";
+  return `<td class="${cls}">${Utils.fmtNum(stats.mean)}${spread}</td>`;
+}
+
+function groupRowHtml(row, cols, best, layout) {
+  const ids = row.runs.map((r) => r.id);
+  const selCount = ids.filter((id) => State.selectedRunIds.has(id)).length;
+  const expanded = State.runsConfig.expanded.has(row.id);
+  const head = `<tr class="group-row">
+    <td><input type="checkbox" data-action="select-group" data-arg="${esc(row.id)}" ${selCount === ids.length ? "checked" : ""} data-indeterminate="${selCount > 0 && selCount < ids.length}" aria-label="选择 ${esc(row.id)} 的全部 seed" /></td>
+    <td><button type="button" class="link-btn" data-action="toggle-group" data-arg="${esc(row.id)}" aria-expanded="${expanded}">${expanded ? "▾" : "▸"} ${esc(row.id)}</button><span class="cell-sub">${ids.length} 个 seed · 均值 ± 标准差</span></td>
+    <td>${statusSummaryHtml(row.runs)}</td>
+    ${layout.showDomain ? `<td>${esc(row.runs[0].domain || "general")}</td>` : ""}
+    ${cols.map((k) => groupMetricTd(row.stats[k], best, k)).join("")}
+    <td class="num">${Utils.fmtDur(row.meanDuration)}</td>
+    ${layout.showCompute ? `<td>${esc(row.runs[0].gpu_type || "—")}</td>` : ""}
+    ${layout.showGit ? "<td></td>" : ""}
+    <td></td>
+  </tr>`;
+  const members = expanded
+    ? [...row.runs]
+        .sort(byCreatedDesc)
+        .map((r) => runRowHtml(r, cols, {}, layout, true))
+        .join("")
+    : "";
+  return head + members;
+}
+
+function drawRunsTable() {
+  const host = $("runsTable");
+  if (!host) return;
+  const runs = filteredRuns();
+  const cols = runsMetricCols(runs);
+  const layout = {
+    showDomain: new Set(State.runs.map((r) => r.domain || "general")).size > 1,
+    showGit: runs.some((r) => r.git_commit),
+    showCompute: !sharedCompute(State.runs),
+  };
+  const rows = buildRunRows(runs, cols).sort(compareRows);
+  const best = bestValues(rows, cols, (row, k) => rowValue(row, `m:${k}`));
+  const allSel =
+    runs.length > 0 && runs.every((r) => State.selectedRunIds.has(r.id));
+  const someSel = runs.some((r) => State.selectedRunIds.has(r.id));
+  const head = `<tr>
+    <th><input type="checkbox" data-action="select-all-runs" ${allSel ? "checked" : ""} data-indeterminate="${someSel && !allSel}" aria-label="全选当前筛选结果" /></th>
+    ${sortTh("名称", "name")}${sortTh("状态", "status")}${layout.showDomain ? "<th>领域</th>" : ""}
+    ${cols.map((k) => sortTh(k, `m:${k}`, true)).join("")}
+    ${sortTh("时长", "duration", true)}${layout.showCompute ? "<th>算力</th>" : ""}${layout.showGit ? "<th>Git</th>" : ""}<th>结论</th>
+  </tr>`;
+  const body = rows
+    .map((row) =>
+      row.kind === "group"
+        ? groupRowHtml(row, cols, best, layout)
+        : runRowHtml(row.run, cols, best, layout),
+    )
+    .join("");
+  host.innerHTML = runs.length
+    ? `<div class="table-wrap"><table class="data-table" data-testid="runs-table"><thead>${head}</thead><tbody>${body}</tbody></table></div>`
+    : emptyCard("没有符合筛选条件的 run。");
+  host.querySelectorAll('[data-indeterminate="true"]').forEach((cb) => {
+    cb.indeterminate = true;
+  });
+  drawSelectionBar();
+  drawColsPanel(runs, cols);
+}
+
+function drawColsPanel(runs, cols) {
+  const panel = $("runsColsPanel");
+  if (!panel) return;
+  const all = metricKeysOf(runs).sort(byMetricRank);
+  panel.innerHTML = all.length
+    ? all
+        .map(
+          (k) =>
+            `<label><input type="checkbox" value="${esc(k)}" ${cols.includes(k) ? "checked" : ""} /> <span class="mono">${esc(k)}</span></label>`,
+        )
+        .join("")
+    : `<p class="meta">暂无数值指标</p>`;
+  panel.onchange = () => {
+    State.runsConfig.metricCols = [
+      ...panel.querySelectorAll("input:checked"),
+    ].map((cb) => cb.value);
+    drawRunsTable();
+  };
+}
+
+function drawSelectionBar() {
+  const host = $("runsSelection");
+  if (!host) return;
+  const n = State.selectedRunIds.size;
+  if (!n) {
+    host.innerHTML = "";
+    return;
+  }
+  host.innerHTML = `<div class="selection-bar" data-testid="runs-selection">
+    <strong>已选 ${n} 个 run</strong>
+    <button type="button" class="btn btn-xs" data-action="diff-runs" ${n < 2 ? 'disabled title="至少选择 2 个 run"' : ""}>对比配置与代码</button>
+    <button type="button" class="btn btn-xs" data-action="live-selected">在实况中查看</button>
+    <label class="field">标记为 <select id="bulkStatus" data-testid="runs-bulk-status">${opt("", "选择状态…", true)}${Utils.RUN_STATUSES.map((s) => opt(s, s, false)).join("")}</select></label>
+    <button type="button" class="btn btn-danger btn-xs" data-action="delete-runs">删除</button>
+    <button type="button" class="btn btn-ghost btn-xs" data-action="clear-selection">取消选择</button>
+  </div>`;
+  $("bulkStatus").addEventListener("change", (ev) =>
+    bulkSetStatus(ev.target.value),
+  );
+}
+
+function setRunsSelected(ids, on) {
+  ids.forEach((id) =>
+    on ? State.selectedRunIds.add(id) : State.selectedRunIds.delete(id),
+  );
+  drawRunsTable();
+}
+
+async function bulkSetStatus(status) {
+  if (!status) return;
+  const ids = [...State.selectedRunIds];
+  const body = JSON.stringify({ status });
+  const results = await Promise.all(
+    ids.map((id) =>
+      Utils.api(`/api/runs/${enc(id)}`, { method: "PATCH", body }),
+    ),
+  );
+  const failed = results.filter((r) => !r.ok).length;
+  Utils.toast(
+    failed
+      ? `${ids.length - failed} 个已更新，${failed} 个失败`
+      : `已将 ${ids.length} 个 run 标记为 ${status}`,
+  );
+  refreshAll();
+}
+
+async function deleteSelectedRuns() {
+  const ids = [...State.selectedRunIds];
+  const ok = await confirmAction(
+    "删除 run",
+    `将永久删除 ${ids.length} 个 run 及其指标、样本和报告，无法恢复。`,
+    `删除 ${ids.length} 个 run`,
+  );
+  if (!ok) return;
+  await Promise.all(
+    ids.map((id) => Utils.api(`/api/runs/${enc(id)}`, { method: "DELETE" })),
+  );
+  State.selectedRunIds.clear();
+  Utils.toast(`已删除 ${ids.length} 个 run`);
+  refreshAll();
+}
+
+function diffTableHtml(map, runs, label) {
+  const rows = Object.entries(map || {});
+  if (!rows.length) return "";
+  const head = `<tr><th>${label}</th>${runs.map((r) => `<th>${esc(r.name)}</th>`).join("")}</tr>`;
+  const body = rows
+    .map(
+      ([k, vals]) =>
+        `<tr><td class="mono">${esc(k)}</td>${runs.map((r) => `<td class="mono wrap">${esc(fmtVal(vals[r.id]))}</td>`).join("")}</tr>`,
+    )
+    .join("");
+  return `<div class="table-wrap"><table class="data-table"><thead>${head}</thead><tbody>${body}</tbody></table></div>`;
+}
+
+function configDiffText(changed, runs) {
+  const lines = Object.entries(changed).map(
+    ([k, vals]) =>
+      `${k}: ${runs.map((r) => `${r.name}=${fmtVal(vals[r.id])}`).join(" | ")}`,
+  );
+  return [
+    `config diff (${runs.map((r) => r.name).join(" vs ")})`,
+    ...lines,
+  ].join("\n");
+}
+
+async function openDiffModal() {
+  const ids = [...State.selectedRunIds];
+  const res = await Utils.api(`/api/diff?run_ids=${enc(ids.join(","))}`);
+  if (!res.ok) {
+    Utils.toast(`对比失败：${res.error}`);
+    return;
+  }
+  const runs = res.runs || [];
+  const changedCount = Object.keys(res.changed_config || {}).length;
+  const common = Object.entries(res.common_config || {});
+  const commits = runs
+    .map(
+      (r) =>
+        `${esc(r.name)}：<code>${esc((r.git_commit || "无记录").slice(0, 10))}</code>`,
+    )
+    .join(" · ");
+  const diffs = runs.filter((r) => res.git_diffs?.[r.id]);
+  const sendBtn = changedCount
+    ? terminalBtn(
+        configDiffText(res.changed_config, runs),
+        "diff-send-terminal",
+      )
+    : "";
+  openModal(
+    `对比 ${runs.length} 个 run`,
+    `<h4>不同的配置（${changedCount} 项）</h4>
+    ${diffTableHtml(res.changed_config, runs, "参数") || `<p class="meta">所选 run 的配置完全一致。</p>`}
+    ${sendBtn ? `<div class="modal-actions">${sendBtn}</div>` : ""}
+    ${Object.keys(res.changed_env || {}).length ? `<h4>不同的运行环境</h4>${diffTableHtml(res.changed_env, runs, "环境")}` : ""}
+    ${common.length ? `<details><summary class="meta">相同的配置（${common.length} 项）</summary>${kvTable(common.map(([k, v]) => [k, fmtVal(v)]))}</details>` : ""}
+    <h4>代码版本</h4><p class="meta">${commits}</p>
+    ${diffs.length ? diffs.map((r) => `<h4>${esc(r.name)} 的未提交改动</h4>${Utils.renderGitDiff(res.git_diffs[r.id])}`).join("") : `<p class="meta">这些 run 都没有记录未提交的代码改动。</p>`}`,
+    "diff",
+  );
+}
+
+async function exportLatex() {
+  const cfg = State.runsConfig;
+  const runs = State.selectedRunIds.size
+    ? State.runs.filter((r) => State.selectedRunIds.has(r.id))
+    : filteredRuns();
+  const metrics = runsMetricCols(runs);
+  const higher = Object.fromEntries(
+    metrics.map((k) => [k, !Utils.lowerIsBetter(k)]),
+  );
+  const payload = {
+    run_ids: runs.map((r) => r.id),
+    metrics,
+    higher_is_better: higher,
+    group_by: cfg.groupBy ? "group_id" : "",
+  };
+  const res = await Utils.api("/api/export/latex", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    Utils.toast(`导出失败：${res.error}`);
+    return;
+  }
+  const scope = State.selectedRunIds.size ? "所选" : "当前筛选的";
+  openModal(
+    "LaTeX 表格",
+    `<p class="meta">${scope} ${runs.length} 个 run × ${metrics.length} 个指标（与表格中的指标列一致）。booktabs 格式，按指标方向自动加粗最优、下划线次优${cfg.groupBy ? "；已按 group 输出均值 ± 标准差" : ""}。</p>
+    <textarea id="latexOut" rows="14" readonly data-testid="latex-output">${esc(res.latex)}</textarea>
+    <div class="modal-actions"><button type="button" class="btn btn-primary btn-xs" data-action="copy-field" data-arg="latexOut">复制</button></div>`,
+    "latex",
+  );
+}
+
+async function showResultsTsv() {
+  const res = await Utils.api("/api/results_tsv");
+  if (!res.ok) {
+    Utils.toast(`读取 results.tsv 失败：${res.error}`);
+    return;
+  }
+  openModal(
+    "results.tsv",
+    `<p class="meta mono">${esc(res.path)}</p>
+    <pre class="diff-block" id="tsvOut">${esc(res.content)}</pre>
+    <div class="modal-actions"><button type="button" class="btn btn-primary btn-xs" data-action="copy-field" data-arg="tsvOut">复制</button></div>`,
+    "tsv",
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 3. Ideas (hypotheses + kill tests + evidence)
+// ---------------------------------------------------------------------------
+
+function evidenceRuns(idea) {
+  const ids = new Set((idea.linked_run_details || []).map((d) => d.id));
+  State.runs.forEach((r) => {
+    if (r.idea_id === idea.id) ids.add(r.id);
+  });
+  return [...ids].map(runById).filter(Boolean);
+}
+
+function ideaFilterSeg() {
+  const counts = groupBy(State.ideas, (i) => i.status);
+  const items = [
+    ["all", "全部", State.ideas.length],
+    ...Utils.IDEA_STATUSES.map((s) => [s, s, counts.get(s)?.length || 0]),
+  ];
+  const buttons = items
+    .map(
+      ([v, l, n]) =>
+        `<button type="button" aria-pressed="${State.ideaFilter === v}" data-action="idea-filter" data-arg="${v}">${l}<span class="count">${n}</span></button>`,
+    )
+    .join("");
+  return `<div class="seg" role="group" aria-label="按状态筛选假设" data-testid="idea-filter">${buttons}</div>`;
+}
+
+function renderIdeasView(root) {
+  const controls = `${State.ideas.length ? ideaFilterSeg() : ""}<button type="button" class="btn btn-primary btn-xs" data-action="new-idea" data-testid="idea-new">新建假设</button>`;
+  const header = viewHeader(
+    "假设",
+    controls,
+    State.ideas.length ? `${State.ideas.length} 个假设` : "",
+  );
+  if (!State.ideas.length) {
+    root.innerHTML = `${header}${emptyCard("还没有假设。每个假设写清楚可被证伪的 kill test，训练时用 <code>idea_id</code> 关联 run，证据会自动汇总到这里。", "ideas-empty")}`;
+    return;
+  }
+  if (!State.ideas.some((i) => i.id === State.selectedIdeaId))
+    State.selectedIdeaId = State.ideas[0].id;
+  root.innerHTML = `${header}<div class="split">
+    <nav aria-label="假设列表"><ul class="idea-list" id="ideaList"></ul></nav>
+    <section id="ideaDetail"></section>
+  </div>`;
+  drawIdeaList();
+  drawIdeaDetail();
+  State.viewRefresh = refreshIdeasView;
+  State.viewCleanup = destroyIdeaEditor;
+}
+
+// Rebuilding the form recreates the Vditor editor, so SSE refreshes only do it
+// when the saved idea itself changed and the user is not in the middle of editing.
+function refreshIdeasView() {
+  const idea = State.ideas.find((i) => i.id === State.selectedIdeaId);
+  const editing = $("ideaDetail")?.contains(document.activeElement);
+  const keep =
+    editing ||
+    State.ideaDrafts.has(draftKey(idea?.id)) ||
+    IdeaEditor.shown === ideaSignature(idea);
+  if (!idea || !$("ideaList") || !keep) {
+    renderCurrentView();
+    return;
+  }
+  drawIdeaList();
+  drawEvidence(idea);
+}
+
+const IdeaEditor = { instance: null, token: 0, shown: "" };
+
+function ideaSignature(idea) {
+  if (!idea) return "";
+  const { id, title, status, domain, kill_test, body, papers } = idea;
+  return JSON.stringify([id, title, status, domain, kill_test, body, papers]);
+}
+
+function runHint() {
+  return {
+    key: "@",
+    hint: (query) => {
+      const q = query.toLowerCase();
+      return State.runs
+        .filter((r) => `${r.id} ${r.name || ""}`.toLowerCase().includes(q))
+        .slice(0, 8)
+        .map((r) => ({
+          value: `@${r.id}`,
+          html: `<span class="mono">@${esc(r.id)}</span> <span class="meta">${esc(r.name || "")} · ${esc(r.status || "")}</span>`,
+        }));
+    },
+  };
+}
+
+async function mountIdeaEditor(idea, body) {
+  const host = $("ideaBodyEditor");
+  if (!host) return;
+  const token = ++IdeaEditor.token;
+  let editor;
+  try {
+    editor = await MdEditor.create(host, {
+      value: body,
+      minHeight: 360,
+      placeholder: "笔记（Markdown）。输入 @ 可引用 run",
+      hints: [runHint()],
+      onInput: () => {
+        if (IdeaEditor.instance === editor) onIdeaInput(idea);
+      },
+    });
+  } catch (err) {
+    if (token === IdeaEditor.token)
+      host.innerHTML = `<p class="meta">笔记编辑器加载失败：${esc(err.message)}。刷新页面重试；已保存的笔记不受影响。</p>`;
+    return;
+  }
+  if (token !== IdeaEditor.token) {
+    MdEditor.destroy(editor);
+    return;
+  }
+  IdeaEditor.instance = editor;
+}
+
+function destroyIdeaEditor() {
+  IdeaEditor.token += 1;
+  MdEditor.destroy(IdeaEditor.instance);
+  IdeaEditor.instance = null;
+  IdeaEditor.shown = "";
+}
+
+function ideaBody(idea) {
+  if (IdeaEditor.instance) return IdeaEditor.instance.getValue();
+  const draft = State.ideaDrafts.get(draftKey(idea.id));
+  return draft ? draft.body : idea.body || "";
+}
+
+function ideaItemHtml(idea) {
+  const current = idea.id === State.selectedIdeaId;
+  const draft = State.ideaDrafts.has(draftKey(idea.id))
+    ? `<span class="pill pill-amber">未保存</span>`
+    : "";
+  return `<li><button type="button" class="idea-item" aria-current="${current}" data-action="select-idea" data-arg="${esc(idea.id)}">
+    <div class="title">${esc(idea.title || idea.id)}</div>
+    <div class="meta-row"><span class="meta mono">${esc(idea.id)}</span>${Utils.statusPill(idea.status)}<span class="meta">${evidenceRuns(idea).length} 个 run</span>${draft}</div>
+  </button></li>`;
+}
+
+function drawIdeaList() {
+  const host = $("ideaList");
+  if (!host) return;
+  const list = State.ideas.filter(
+    (i) => State.ideaFilter === "all" || i.status === State.ideaFilter,
+  );
+  host.innerHTML = list.length
+    ? list.map(ideaItemHtml).join("")
+    : `<li class="meta">没有状态为 ${esc(State.ideaFilter)} 的假设。</li>`;
+}
+
+function papersHtml(papers) {
+  if (!papers?.length) return "";
+  const links = papers
+    .map(
+      (p) =>
+        `<a href="${esc(p.url || "#")}" target="_blank" rel="noopener">${esc(p.title || p.url)}</a>`,
+    )
+    .join("；");
+  return `<p class="meta">文献：${links}</p>`;
+}
+
+function ideaFormHtml(idea, d) {
+  const dirty = State.ideaDrafts.has(draftKey(idea.id));
+  return `<form id="ideaForm" class="card" data-testid="idea-form" autocomplete="off">
+    <div class="idea-fields">
+      <label><span class="sr-only">标题</span><input type="text" name="title" value="${esc(d.title || "")}" placeholder="一句话陈述一个可被证伪的假设" data-testid="idea-title" /></label>
+      <label class="field">状态 <select name="status" data-testid="idea-status">${Utils.IDEA_STATUSES.map((s) => opt(s, s, s === d.status)).join("")}</select></label>
+      <label class="field">领域 <select name="domain">${DOMAINS.map((x) => opt(x, x, x === d.domain)).join("")}</select></label>
+    </div>
+    <label class="block-label">Kill test（满足即判定假设不成立）<input class="kill-test" type="text" name="kill_test" value="${esc(d.kill_test || "")}" placeholder="例如：3 个 seed 下 plain-56 的训练误差不高于 plain-20" data-testid="idea-kill-test" /></label>
+    ${papersHtml(d.papers || idea.papers)}
+    <div class="card-header"><h2 class="card-title">证据</h2><span class="meta">关联到 ${esc(idea.id)} 的 run</span></div>
+    <div id="ideaEvidence" data-testid="idea-evidence"></div>
+    <div class="card-header">
+      <h2 class="card-title">笔记</h2>
+      <div class="controls-row">
+        <input type="text" id="arxivInput" placeholder="arXiv 编号或链接" aria-label="arXiv 编号或链接" />
+        <button type="button" class="btn btn-xs" data-action="insert-arxiv">插入引用</button>
+      </div>
+    </div>
+    <div class="idea-body-editor" id="ideaBodyEditor" role="group" aria-label="笔记（Markdown，输入 @ 可引用 run）" data-testid="idea-body"></div>
+    <div class="modal-actions">
+      <span class="meta" id="ideaDirtyNote" role="status">${dirty ? "有未保存的修改" : ""}</span>
+      <button type="button" class="btn btn-danger btn-xs" data-action="delete-idea" data-arg="${esc(idea.id)}">删除</button>
+      <button type="submit" class="btn btn-primary btn-xs" data-testid="idea-save">保存</button>
+    </div>
+  </form>`;
+}
+
+function drawIdeaDetail() {
+  const host = $("ideaDetail");
+  if (!host) return;
+  destroyIdeaEditor();
+  const idea = State.ideas.find((i) => i.id === State.selectedIdeaId);
+  if (!idea) {
+    host.innerHTML = emptyCard("在左侧选择一个假设。");
+    return;
+  }
+  const draft = State.ideaDrafts.get(draftKey(idea.id));
+  host.innerHTML = ideaFormHtml(idea, draft || idea);
+  const form = $("ideaForm");
+  form.addEventListener("input", (ev) => {
+    if (ev.target.id !== "arxivInput") onIdeaInput(idea);
+  });
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    // Vditor's toolbar and hint buttons have no type="button", so they submit too.
+    if (!ev.submitter?.closest(".vditor")) saveIdea(idea);
+  });
+  form.addEventListener("keydown", (ev) => onIdeaKeydown(ev, idea));
+  IdeaEditor.shown = ideaSignature(idea);
+  mountIdeaEditor(idea, (draft || idea).body || "");
+  drawEvidence(idea);
+}
+
+function onIdeaKeydown(ev, idea) {
+  if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "s") {
+    ev.preventDefault();
+    saveIdea(idea);
+  } else if (ev.key === "Enter" && ev.target.id === "arxivInput") {
+    ev.preventDefault();
+    insertArxiv();
+  }
+}
+
+function collectIdeaForm(idea) {
+  const fd = new FormData($("ideaForm"));
+  const prev = State.ideaDrafts.get(draftKey(idea.id));
+  return {
+    title: String(fd.get("title") || ""),
+    status: String(fd.get("status") || "backlog"),
+    domain: String(fd.get("domain") || "general"),
+    kill_test: String(fd.get("kill_test") || ""),
+    body: ideaBody(idea),
+    papers: prev?.papers || idea.papers || [],
+  };
+}
+
+function onIdeaInput(idea) {
+  const key = draftKey(idea.id);
+  const wasDirty = State.ideaDrafts.has(key);
+  State.ideaDrafts.set(key, collectIdeaForm(idea));
+  $("ideaDirtyNote").textContent = "有未保存的修改";
+  if (!wasDirty) drawIdeaList();
+}
+
+async function saveIdea(idea) {
+  const form = collectIdeaForm(idea);
+  const payload = {
+    ...form,
+    priority: idea.priority,
+    linked_runs: idea.linked_runs || [],
+  };
+  const res = await Utils.api(`/api/ideas/${enc(idea.id)}`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    Utils.toast(`保存失败：${res.error}。修改仍保留在页面里，可稍后重试。`);
+    return;
+  }
+  State.ideaDrafts.delete(draftKey(idea.id));
+  const note = $("ideaDirtyNote");
+  if (note) note.textContent = "已保存";
+  Utils.toast(`已保存 ${idea.id}`);
+  refreshAll();
+}
+
+async function createIdea() {
+  const payload = {
+    title: "未命名假设",
+    status: "backlog",
+    domain: workspaceMeta().default_domain || "general",
+    kill_test: "",
+    body: "## 动机\n\n## 方法\n\n## 预期结果\n\n## 实验记录\n- 引用 run：@run_id\n",
+  };
+  const res = await Utils.api("/api/ideas", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok || !res.idea) {
+    Utils.toast(`新建失败：${res.error || "服务器未返回假设"}`);
+    return;
+  }
+  State.selectedIdeaId = res.idea.id;
+  State.ideaFilter = "all";
+  history.replaceState(null, "", routeHash("ideas"));
+  await refreshAll();
+  const title = $("ideaForm")?.elements.title;
+  if (title) {
+    title.focus();
+    title.select();
+  }
+}
+
+async function deleteIdea(id) {
+  const ok = await confirmAction(
+    "删除假设",
+    `将删除 ${id}.md，关联 run 不受影响。`,
+    "删除",
+  );
+  if (!ok) return;
+  const res = await Utils.api(`/api/ideas/${enc(id)}`, { method: "DELETE" });
+  if (!res.ok) {
+    Utils.toast(`删除失败：${res.error}`);
+    return;
+  }
+  State.ideaDrafts.delete(draftKey(id));
+  State.selectedIdeaId = null;
+  history.replaceState(null, "", routeHash("ideas"));
+  refreshAll();
+}
+
+async function insertArxiv() {
+  const input = $("arxivInput");
+  const idea = State.ideas.find((i) => i.id === State.selectedIdeaId);
+  const value = input?.value.trim();
+  if (!value || !idea) return;
+  const res = await Utils.api("/api/ideas/fetch_arxiv", {
+    method: "POST",
+    body: JSON.stringify({ url: value }),
+  });
+  if (!res.ok) {
+    Utils.toast(`获取文献失败：${res.error}`);
+    return;
+  }
+  const authors = res.authors || [];
+  const who = `${authors.slice(0, 3).join(", ")}${authors.length > 3 ? " 等" : ""}`;
+  const quote = `\n\n> **${res.title}** (${res.published}) — ${who}\n> ${res.url}\n`;
+  const draft = collectIdeaForm(idea);
+  draft.body += quote;
+  IdeaEditor.instance?.setValue(draft.body);
+  draft.papers = [...draft.papers, { title: res.title, url: res.url }];
+  State.ideaDrafts.set(draftKey(idea.id), draft);
+  input.value = "";
+  onIdeaInput(idea);
+  State.ideaDrafts.set(draftKey(idea.id), {
+    ...collectIdeaForm(idea),
+    papers: draft.papers,
+  });
+  Utils.toast(`已插入 ${res.arxiv_id}，保存后生效`);
+}
+
+function selectIdea(id) {
+  State.selectedIdeaId = id;
+  history.replaceState(null, "", routeHash("ideas"));
+  drawIdeaList();
+  drawIdeaDetail();
+}
+
+function evidenceRunTable(runs, cols) {
+  const best = bestValues(runs, cols, (r, k) => runMetrics(r)[k]);
+  const head = `<tr><th>Run</th><th>状态</th>${cols.map((k) => `<th class="num">${esc(k)}</th>`).join("")}<th>结论</th></tr>`;
+  const body = runs
+    .map((r) => {
+      const m = runMetrics(r);
+      return `<tr><td><button type="button" class="link-btn" data-action="open-run" data-arg="${esc(r.id)}">${esc(r.name)}</button></td><td>${Utils.statusPill(r.status)}</td>${cols.map((k) => metricTd(m[k], best[k])).join("")}<td class="wrap">${esc(r.summary || "")}</td></tr>`;
+    })
+    .join("");
+  return `<div class="table-wrap"><table class="data-table"><thead>${head}</thead><tbody>${body}</tbody></table></div>`;
+}
+
+function evidenceGroupTable(groups, cols) {
+  const rows = [...groups].map(([gid, runs]) => ({
+    gid,
+    runs,
+    stats: Object.fromEntries(
+      cols.map((k) => [
+        k,
+        Utils.describe(runs.map((r) => runMetrics(r)[k]).filter(isNum)),
+      ]),
+    ),
+  }));
+  const best = bestValues(rows, cols, (row, k) =>
+    row.stats[k].n ? row.stats[k].mean : null,
+  );
+  const cell = (s, k) => {
+    if (!s.n) return `<td class="num">—</td>`;
+    const ci =
+      s.n > 1
+        ? `<span class="cell-sub">[${Utils.fmtNum(s.mean - s.ci)}, ${Utils.fmtNum(s.mean + s.ci)}]</span>`
+        : `<span class="cell-sub">n=1</span>`;
+    return `<td class="num${s.mean === best[k] ? " best" : ""}">${Utils.fmtNum(s.mean)}${ci}</td>`;
+  };
+  const head = `<tr><th>Group</th><th class="num">n</th><th>状态</th>${cols.map((k) => `<th class="num">${esc(k)}</th>`).join("")}</tr>`;
+  const body = rows
+    .map(
+      (row) =>
+        `<tr><td>${esc(row.gid)}</td><td class="num">${row.runs.length}</td><td>${statusSummaryHtml(row.runs)}</td>${cols.map((k) => cell(row.stats[k], k)).join("")}</tr>`,
+    )
+    .join("");
+  return `<div class="table-wrap"><table class="data-table"><thead>${head}</thead><tbody>${body}</tbody></table></div>
+    <p class="meta">每格为均值，下方为 95% 置信区间（t 分布，按 seed 数计算）。</p>`;
+}
+
+function drawEvidence(idea) {
+  const host = $("ideaEvidence");
+  if (!host) return;
+  const runs = evidenceRuns(idea);
+  if (!runs.length) {
+    host.innerHTML = `<p class="meta">还没有关联的 run。训练时传入 <code>lab.init(..., idea_id="${esc(idea.id)}")</code>，run 会自动出现在这里。</p>`;
+    return;
+  }
+  const cols = distinctMetricKeys(
+    metricKeysOf(runs).sort(byMetricRank),
+    runs,
+  ).slice(0, 4);
+  const groups = groupBy(runs, (r) => r.group_id || r.name);
+  const aggregate = [...groups.values()].some((g) => g.length > 1);
+  host.innerHTML = aggregate
+    ? evidenceGroupTable(groups, cols)
+    : evidenceRunTable(runs, cols);
+}
+
+// ---------------------------------------------------------------------------
+// 4. LLM (benchmark matrix + sample comparison)
+// ---------------------------------------------------------------------------
+
+function renderLlmView(root) {
+  const textSamples = State.samples.filter((s) => s.modality === "text");
+  const sampleRuns = new Set(textSamples.map((s) => s.run_id));
+  const runs = State.runs.filter(
+    (r) => r.domain === "llm" || sampleRuns.has(r.id),
+  );
+  if (!runs.length) {
+    root.innerHTML = `${viewHeader("LLM")}${emptyCard('这个工作区没有 LLM run。用 <code>lab.init(domain="llm")</code> 记录微调或评测实验。')}`;
+    return;
+  }
+  root.innerHTML = `${viewHeader("LLM", "", runCountSummary(runs))}
+    <div class="card" id="llmMatrix" data-testid="llm-matrix"></div>
+    <div class="card" id="llmSamples" data-testid="llm-samples"></div>`;
+  drawBenchMatrix(runs);
+  drawSampleCompare(textSamples);
+}
+
+function ensureBaseline(runs) {
+  const cfg = State.llmConfig;
+  if (runs.some((r) => r.id === cfg.baselineId)) return cfg.baselineId;
+  const base =
+    runs.find((r) => r.status === "baseline") ||
+    [...runs].sort((a, b) => (a.created_at || 0) - (b.created_at || 0))[0];
+  cfg.baselineId = base.id;
+  return base.id;
+}
+
+function deltaHtml(v, base, key) {
+  if (!isNum(v) || !isNum(base)) return "";
+  const d = v - base;
+  if (Math.abs(d) < 1e-12) return `<span class="cell-sub">±0</span>`;
+  const good = Utils.lowerIsBetter(key) ? d < 0 : d > 0;
+  return `<span class="cell-sub delta ${good ? "pos" : "neg"}">${d > 0 ? "+" : ""}${Utils.fmtNum(d, 3)}</span>`;
+}
+
+function drawBenchMatrix(runs) {
+  const host = $("llmMatrix");
+  const cols = [
+    ...new Set(
+      runs.flatMap((r) =>
+        (State.benchByRun[r.id] || []).map(
+          (b) => `${b.suite}/${b.metric_name}`,
+        ),
+      ),
+    ),
+  ].sort();
+  if (!cols.length) {
+    host.innerHTML = `<h2 class="card-title">评测榜单</h2><p class="meta">还没有评测结果。用 <code>run.log_benchmark("gsm8k", {"acc": 0.42})</code> 上报后会形成对比矩阵。</p>`;
+    return;
+  }
+  const baseId = ensureBaseline(runs);
+  const baseMetrics = runMetrics(runById(baseId));
+  const best = bestValues(runs, cols, (r, k) => runMetrics(r)[k]);
+  const body = runs
+    .map((r) => {
+      const m = runMetrics(r);
+      const tag =
+        r.id === baseId ? ` <span class="pill pill-outline">基线</span>` : "";
+      const cells = cols
+        .map((k) => {
+          const v = m[k];
+          const cls = isNum(v) && v === best[k] ? "num best" : "num";
+          return `<td class="${cls}">${isNum(v) ? Utils.fmtNum(v) : "—"}${r.id === baseId ? "" : deltaHtml(v, baseMetrics[k], k)}</td>`;
+        })
+        .join("");
+      return `<tr><td><button type="button" class="link-btn" data-action="open-run" data-arg="${esc(r.id)}">${esc(r.name)}</button>${tag}</td><td>${Utils.statusPill(r.status)}</td>${cells}</tr>`;
+    })
+    .join("");
+  host.innerHTML = `<div class="card-header">
+      <h2 class="card-title">评测榜单</h2>
+      <label class="field">基线 <select id="llmBaseline" data-testid="llm-baseline">${runs.map((r) => opt(r.id, r.name, r.id === baseId)).join("")}</select></label>
+    </div>
+    <div class="table-wrap"><table class="data-table"><thead><tr><th>Run</th><th>状态</th>${cols.map((k) => `<th class="num">${esc(k)}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table></div>
+    <p class="meta">小字为相对基线的差值，绿色表示更好（按指标方向判断）。</p>`;
+  $("llmBaseline").addEventListener("change", (ev) => {
+    State.llmConfig.baselineId = ev.target.value;
+    drawBenchMatrix(runs);
+  });
+}
+
+function latestSamples(samples) {
+  const index = new Map();
+  for (const s of samples) {
+    const key = `${s.run_id}|${s.sample_key}`;
+    const prev = index.get(key);
+    if (!prev || Number(s.step || 0) >= Number(prev.step || 0))
+      index.set(key, s);
+  }
+  return index;
+}
+
+function ensureSamplePair(runIds) {
+  const cfg = State.llmConfig;
+  const ordered = runIds.map(runById).filter(Boolean).sort(byCreatedDesc);
+  if (!runIds.includes(cfg.leftId))
+    cfg.leftId = runIds.includes(cfg.baselineId)
+      ? cfg.baselineId
+      : ordered[ordered.length - 1]?.id || runIds[0];
+  if (!runIds.includes(cfg.rightId) || cfg.rightId === cfg.leftId)
+    cfg.rightId =
+      (ordered.find((r) => r.id !== cfg.leftId) || ordered[0])?.id || runIds[0];
+}
+
+function scorePill(sample) {
+  if (!sample || !isNum(sample.score)) return "";
+  if (sample.score === 1) return `<span class="pill pill-green">正确</span>`;
+  if (sample.score === 0) return `<span class="pill pill-red">错误</span>`;
+  return `<span class="pill pill-outline">score ${Utils.fmtNum(sample.score, 3)}</span>`;
+}
+
+function sampleSideHtml(side, run, sample, diffText) {
+  if (!sample)
+    return `<div class="card"><div class="card-header"><strong>${esc(run?.name || "—")}</strong></div><p class="meta">这个 run 没有该样本。</p></div>`;
+  const tags = (sample.tags || []).length
+    ? `<div class="meta">标签：${sample.tags.map(esc).join(", ")}</div>`
+    : "";
+  return `<div class="card" data-testid="sample-${side}">
+    <div class="card-header"><strong>${esc(run?.name || sample.run_id)}</strong><span class="controls-row"><span class="meta">step ${esc(sample.step)}</span>${scorePill(sample)}</span></div>
+    <div class="sample-output">${diffText}</div>
+    ${tags}
+    <div class="controls-row sample-note">
+      <input type="text" id="sampleNote-${side}" value="${esc(sample.note || "")}" placeholder="标注（例如：算术错误）" aria-label="${esc(run?.name || "")} 的样本标注" />
+      <button type="button" class="btn btn-xs" data-action="save-sample-note" data-arg="${esc(sample.id)}|${side}">保存标注</button>
+    </div>
+  </div>`;
+}
+
+function sampleKeysFor(samples, index) {
+  const cfg = State.llmConfig;
+  const keys = [...new Set(samples.map((s) => s.sample_key))].sort();
+  const differs = (k) =>
+    index.get(`${cfg.leftId}|${k}`)?.score !==
+    index.get(`${cfg.rightId}|${k}`)?.score;
+  const diffKeys = keys.filter(differs);
+  return { keys: cfg.diffOnly ? diffKeys : keys, diffCount: diffKeys.length };
+}
+
+function drawSampleCompare(samples) {
+  const host = $("llmSamples");
+  if (!samples.length) {
+    host.innerHTML = `<h2 class="card-title">生成样本对比</h2><p class="meta">还没有文本样本。用 <code>run.log_sample(sample_key="q_001", modality="text", prompt=..., output=..., score=1)</code> 记录逐题生成结果。</p>`;
+    return;
+  }
+  const cfg = State.llmConfig;
+  const runIds = [...new Set(samples.map((s) => s.run_id))];
+  ensureSamplePair(runIds);
+  const index = latestSamples(samples);
+  const { keys, diffCount } = sampleKeysFor(samples, index);
+  if (!keys.includes(cfg.sampleKey)) cfg.sampleKey = keys[0] || "";
+  const runOpts = (selected) =>
+    runIds
+      .map((id) => opt(id, runById(id)?.name || id, id === selected))
+      .join("");
+  host.innerHTML = `<div class="card-header">
+      <h2 class="card-title">生成样本对比</h2>
+      <div class="controls-row">
+        <label class="field">左 <select id="llmLeft" data-testid="llm-left">${runOpts(cfg.leftId)}</select></label>
+        <label class="field">右 <select id="llmRight" data-testid="llm-right">${runOpts(cfg.rightId)}</select></label>
+        <label class="field"><input type="checkbox" id="llmDiffOnly" ${cfg.diffOnly ? "checked" : ""} /> 只看得分不同（${diffCount}）</label>
+      </div>
+    </div>
+    <div id="llmSampleBody"></div>`;
+  const rerender = () => drawSampleCompare(samples);
+  $("llmLeft").addEventListener("change", (ev) => {
+    cfg.leftId = ev.target.value;
+    rerender();
+  });
+  $("llmRight").addEventListener("change", (ev) => {
+    cfg.rightId = ev.target.value;
+    rerender();
+  });
+  $("llmDiffOnly").addEventListener("change", (ev) => {
+    cfg.diffOnly = ev.target.checked;
+    rerender();
+  });
+  drawSampleBody(keys, index, rerender);
+}
+
+function drawSampleBody(keys, index, rerender) {
+  const host = $("llmSampleBody");
+  const cfg = State.llmConfig;
+  if (!keys.length) {
+    host.innerHTML = `<p class="meta">两个 run 在所有样本上得分相同。</p>`;
+    return;
+  }
+  const i = keys.indexOf(cfg.sampleKey);
+  const left = index.get(`${cfg.leftId}|${cfg.sampleKey}`);
+  const right = index.get(`${cfg.rightId}|${cfg.sampleKey}`);
+  const diff =
+    left && right
+      ? Utils.renderWordDiff(left.output_text || "", right.output_text || "")
+      : {
+          left: esc(left?.output_text || ""),
+          right: esc(right?.output_text || ""),
+        };
+  const prompt = (left || right)?.prompt || "";
+  host.innerHTML = `<div class="controls-row sample-nav">
+      <button type="button" class="btn btn-xs" data-action="sample-step" data-arg="-1" ${i <= 0 ? "disabled" : ""}>上一个</button>
+      <select id="llmSampleKey" aria-label="样本" data-testid="llm-sample-key">${keys.map((k) => opt(k, k, k === cfg.sampleKey)).join("")}</select>
+      <span class="meta">${i + 1} / ${keys.length}</span>
+      <button type="button" class="btn btn-xs" data-action="sample-step" data-arg="1" ${i >= keys.length - 1 ? "disabled" : ""}>下一个</button>
+    </div>
+    ${prompt ? `<div class="prompt-block"><div class="meta">Prompt</div>${esc(prompt)}</div>` : ""}
+    <div class="grid-2">
+      ${sampleSideHtml("left", runById(cfg.leftId), left, diff.left)}
+      ${sampleSideHtml("right", runById(cfg.rightId), right, diff.right)}
+    </div>`;
+  $("llmSampleKey").addEventListener("change", (ev) => {
+    cfg.sampleKey = ev.target.value;
+    rerender();
+  });
+  State.llmStep = (delta) => {
+    const next = keys[Math.min(keys.length - 1, Math.max(0, i + delta))];
+    if (next) cfg.sampleKey = next;
+    rerender();
+  };
+}
+
+async function saveSampleNote(arg) {
+  const [id, side] = arg.split("|");
+  const note = $(`sampleNote-${side}`)?.value || "";
+  const res = await Utils.api(`/api/samples/${enc(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ note }),
+  });
+  Utils.toast(res.ok ? "已保存标注" : `保存失败：${res.error || "样本不存在"}`);
+  if (res.ok) {
+    const sample = State.samples.find((s) => s.id === id);
+    if (sample) sample.note = note;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 5. CV (metric curve + reports + image samples)
+// ---------------------------------------------------------------------------
+
+async function renderCvView(root) {
+  const runs = State.runs.filter((r) => r.domain === "cv");
+  const images = State.samples.filter(
+    (s) => s.modality === "image" && s.file_url,
+  );
+  if (!runs.length && !images.length) {
+    root.innerHTML = `${viewHeader("CV")}${emptyCard('这个工作区没有 CV run。用 <code>lab.init(domain="cv")</code> 记录视觉实验。')}`;
+    return;
+  }
+  const cfg = State.cvConfig;
+  const seq = State.renderSeq;
+  const res = runs.length
+    ? await Utils.api(
+        `/api/metrics?run_ids=${enc(runs.map((r) => r.id).join(","))}&x_axis=${enc(cfg.xAxis)}`,
+      )
+    : { ok: true, series: [], available_keys: [] };
+  if (seq !== State.renderSeq) return;
+  const keys = res.available_keys || [];
+  cfg.metric = pickMetric(cfg.metric, keys, /^val|top1|err|acc|fid|clip/i);
+  const trainKey = pairedTrainKey(cfg.metric, keys);
+  const overlay = trainKey && cfg.overlayTrain;
+  const controls = keys.length
+    ? `<label class="field">指标 <select id="cvMetric" data-testid="cv-metric">${[
+        ...keys,
+      ]
+        .sort(byMetricRank)
+        .map((k) => opt(k, k, k === cfg.metric))
+        .join("")}</select></label>
+       <label class="field">X 轴 <select id="cvXAxis">${X_AXES.slice(0, 4)
+         .map(([v, l]) => opt(v, l, v === cfg.xAxis))
+         .join("")}</select></label>
+       ${trainKey ? `<label class="field"><input id="cvOverlayTrain" type="checkbox" ${cfg.overlayTrain ? "checked" : ""} data-testid="cv-overlay-train" /> 叠加 ${esc(trainKey)}</label>` : ""}`
+    : "";
+  const legendNote = overlay
+    ? `<span class="meta">实线 val · 虚线 train</span>`
+    : "";
+  root.innerHTML = `${viewHeader("CV", controls, runCountSummary(runs))}
+    ${keys.length ? `<div class="card"><div class="card-header"><h2 class="card-title">${esc(cfg.metric)} ${legendNote}</h2>${svgButton(`cv_${cfg.metric}`)}</div><div class="chart-box" id="cvChart"></div>${images.length ? `<p class="meta">点击曲线可按 step 筛选下方图像样本。</p>` : ""}</div>` : ""}
+    ${cvReportsHtml(runs)}
+    <div id="cvImages"></div>`;
+  $("cvMetric")?.addEventListener("change", (ev) => {
+    cfg.metric = ev.target.value;
+    renderCurrentView();
+  });
+  $("cvXAxis")?.addEventListener("change", (ev) => {
+    cfg.xAxis = ev.target.value;
+    renderCurrentView();
+  });
+  $("cvOverlayTrain")?.addEventListener("change", (ev) => {
+    cfg.overlayTrain = ev.target.checked;
+    renderCurrentView();
+  });
+  if (keys.length) drawCvChart(res, images, overlay ? trainKey : "");
+  drawCvImages(images);
+}
+
+// Val metrics pair with their train/ twin so train-vs-val gaps (e.g. the ResNet
+// degradation problem) are visible in one chart.
+function pairedTrainKey(metric, keys) {
+  const m = /^(val|valid|eval|test)\/(.+)$/.exec(metric || "");
+  if (!m) return "";
+  const candidate = `train/${m[2]}`;
+  return keys.includes(candidate) ? candidate : "";
+}
+
+function drawCvChart(res, images, trainKey) {
+  const cfg = State.cvConfig;
+  const all = res.series || [];
+  const series = all
+    .filter((s) => s.key === cfg.metric)
+    .map((s) => ({
+      label: s.run_name || s.run_id,
+      color: State.runColors[s.run_id],
+      points: s.points,
+    }));
+  const trainSeries = all
+    .filter((s) => trainKey && s.key === trainKey)
+    .map((s) => ({
+      label: `${s.run_name || s.run_id} · train`,
+      color: State.runColors[s.run_id],
+      points: s.points,
+      dashed: true,
+      inLegend: false,
+    }));
+  const onPointClick = images.length
+    ? (xVal) => {
+        const steps = [...new Set(images.map((s) => Number(s.step)))].sort(
+          (a, b) => Math.abs(a - xVal) - Math.abs(b - xVal),
+        );
+        cfg.filterStep = steps[0] ?? null;
+        drawCvImages(images);
+      }
+    : null;
+  Charts.renderLineChart($("cvChart"), [...series, ...trainSeries], {
+    metricKey: cfg.metric,
+    xLabel: axisLabel(cfg.xAxis),
+    ariaLabel: `${cfg.metric} 随 ${axisLabel(cfg.xAxis)} 变化`,
+    onPointClick,
+  });
+}
+
+function cvReportsHtml(runs) {
+  const ids = new Set(runs.map((r) => r.id));
+  const reps = State.reports.filter((rep) => ids.has(rep.run_id));
+  if (!reps.length) return "";
+  const items = reps
+    .map(
+      (rep) =>
+        `<button type="button" class="btn btn-xs" data-action="open-report" data-arg="${esc(rep.url)}">${esc(rep.title || rep.filename)}</button>`,
+    )
+    .join("");
+  return `<div class="card"><div class="card-header"><h2 class="card-title">报告</h2><span class="meta">在「报告」中打开</span></div><div class="controls-row">${items}</div></div>`;
+}
+
+function drawCvImages(images) {
+  const host = $("cvImages");
+  if (!host || !images.length) return;
+  const cfg = State.cvConfig;
+  const keys = [...new Set(images.map((s) => s.sample_key))].sort();
+  if (!keys.includes(cfg.sliderKey)) cfg.sliderKey = keys[0];
+  const shown =
+    cfg.filterStep === null
+      ? images
+      : images.filter((s) => Number(s.step) === cfg.filterStep);
+  const tiles = shown
+    .map(
+      (
+        s,
+      ) => `<figure class="sample-tile"><img src="${esc(s.file_url)}" alt="${esc(s.sample_key)} · step ${esc(s.step)}" loading="lazy" />
+        <figcaption class="sample-tile-meta"><strong>${esc(s.sample_key)}</strong><div class="meta">${esc(runById(s.run_id)?.name || s.run_id)} · step ${esc(s.step)}${isNum(s.score) ? ` · ${Utils.fmtNum(s.score, 3)}` : ""}</div></figcaption></figure>`,
+    )
+    .join("");
+  const filter =
+    cfg.filterStep === null
+      ? ""
+      : `<button type="button" class="btn btn-ghost btn-xs" data-action="cv-clear-step">清除 step ${esc(cfg.filterStep)} 筛选</button>`;
+  host.innerHTML = `<div class="grid-2">
+      <div class="card"><div class="card-header"><h2 class="card-title">前后对比</h2><select id="cvSliderKey" aria-label="样本">${keys.map((k) => opt(k, k, k === cfg.sliderKey)).join("")}</select></div><div id="cvSlider"></div></div>
+      <div class="card"><div class="card-header"><h2 class="card-title">图像样本（${shown.length}）</h2>${filter}</div><div class="sample-grid">${tiles}</div></div>
+    </div>`;
+  $("cvSliderKey").addEventListener("change", (ev) => {
+    cfg.sliderKey = ev.target.value;
+    drawCvSlider(images);
+  });
+  drawCvSlider(images);
+}
+
+function drawCvSlider(images) {
+  const host = $("cvSlider");
+  const list = images
+    .filter((s) => s.sample_key === State.cvConfig.sliderKey)
+    .sort((a, b) => Number(a.step) - Number(b.step));
+  if (list.length < 2) {
+    host.innerHTML = `<p class="meta">同一个样本至少需要两个不同 step 的图像才能对比。</p>`;
+    return;
+  }
+  const first = list[0];
+  const last = list[list.length - 1];
+  host.innerHTML = `<div class="slider-wrap" id="sliderBox">
+      <img src="${esc(last.file_url)}" alt="step ${esc(last.step)}" />
+      <div class="slider-overlay" id="sliderOverlay" style="width:50%"><img src="${esc(first.file_url)}" alt="step ${esc(first.step)}" /></div>
+      <div class="slider-divider" id="sliderDivider" style="left:50%"></div>
+    </div>
+    <div class="controls-row"><span class="meta">step ${esc(first.step)}</span><input type="range" id="sliderRange" min="0" max="100" value="50" aria-label="对比分隔位置" /><span class="meta">step ${esc(last.step)}</span></div>`;
+  const box = $("sliderBox");
+  const overlayImg = $("sliderOverlay").querySelector("img");
+  overlayImg.style.width = `${box.clientWidth || 520}px`;
+  overlayImg.style.maxWidth = "none";
+  $("sliderRange").addEventListener("input", (ev) => {
+    $("sliderOverlay").style.width = `${ev.target.value}%`;
+    $("sliderDivider").style.left = `${ev.target.value}%`;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 6. RL (multi-seed bands + final performance statistics)
+// ---------------------------------------------------------------------------
+
+function fetchRlMetrics(runs, xAxis) {
+  const cfg = State.rlConfig;
+  const ids = enc(runs.map((r) => r.id).join(","));
+  return Utils.api(
+    `/api/metrics?run_ids=${ids}&x_axis=${enc(xAxis)}&group_by=group_id&agg=${enc(cfg.mode)}`,
+  );
+}
+
+async function loadRlData(runs) {
+  const cfg = State.rlConfig;
+  if (cfg.xAxis) return fetchRlMetrics(runs, cfg.xAxis);
+  let res = await fetchRlMetrics(runs, "env_step");
+  cfg.xAxis = "env_step";
+  if (res.ok && !(res.series || []).some((s) => s.points.length)) {
+    res = await fetchRlMetrics(runs, "step");
+    cfg.xAxis = "step";
+  }
+  return res;
+}
+
+function finalValue(points) {
+  if (!points.length) return NaN;
+  const k = Math.max(1, Math.ceil(points.length * 0.1));
+  const tail = points.slice(-k);
+  return tail.reduce((a, p) => a + p[1], 0) / tail.length;
+}
+
+function finalByGroup(series) {
+  const groups = groupBy(series, (s) => s.group_id || s.run_name || s.run_id);
+  return new Map(
+    [...groups].map(([g, list]) => [
+      g,
+      Utils.describe(list.map((s) => finalValue(s.points))),
+    ]),
+  );
+}
+
+function ensureRefGroup(finals) {
+  const cfg = State.rlConfig;
+  if (finals.has(cfg.refGroup)) return cfg.refGroup;
+  const baseline = State.runs.find(
+    (r) =>
+      r.domain === "rl" && r.status === "baseline" && finals.has(r.group_id),
+  );
+  cfg.refGroup = baseline
+    ? baseline.group_id
+    : [...finals.keys()].sort()[0] || "";
+  return cfg.refGroup;
+}
+
+function diffCell(diff, lower) {
+  if (!diff) return `<span class="meta">需每组 ≥2 个 seed</span>`;
+  const good = lower ? diff.diff < 0 : diff.diff > 0;
+  const cls = diff.significant ? `delta ${good ? "pos" : "neg"}` : "";
+  const sign = diff.diff > 0 ? "+" : "";
+  return `<span class="${cls}">${sign}${Utils.fmtNum(diff.diff, 2)}</span><span class="cell-sub">[${Utils.fmtNum(diff.low, 2)}, ${Utils.fmtNum(diff.high, 2)}] · ${diff.significant ? "显著" : "不显著"}</span>`;
+}
+
+function finalTableHtml(finals, refGroup, metric) {
+  const ref = finals.get(refGroup);
+  const lower = Utils.lowerIsBetter(metric);
+  const rows = [...finals]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([g, d]) => {
+      const isRef = g === refGroup;
+      const ci =
+        d.n > 1
+          ? `[${Utils.fmtNum(d.mean - d.ci, 2)}, ${Utils.fmtNum(d.mean + d.ci, 2)}]`
+          : "—";
+      return `<tr>
+        <td><span class="legend-swatch" style="background:${groupColor(g)}"></span> ${esc(g)}${isRef ? ` <span class="pill pill-outline">对照</span>` : ""}</td>
+        <td class="num">${d.n}</td>
+        <td class="num">${Utils.fmtNum(d.mean, 2)}<span class="cell-sub">± ${Utils.fmtNum(d.std, 2)}</span></td>
+        <td class="num">${ci}</td>
+        <td class="num">${Utils.fmtNum(d.iqm, 2)}</td>
+        <td class="num">${isRef ? "—" : diffCell(ref ? Utils.welchDiff(ref, d) : null, lower)}</td>
+      </tr>`;
+    })
+    .join("");
+  return `<div class="table-wrap"><table class="data-table" data-testid="rl-final-table">
+    <thead><tr><th>Group</th><th class="num">seed 数</th><th class="num">均值 ± 标准差</th><th class="num">95% CI</th><th class="num">IQM</th><th class="num">相对对照 Δ</th></tr></thead>
+    <tbody>${rows}</tbody></table></div>
+    <p class="meta">最终值 = 每个 seed 最后 10% 数据点的均值。95% CI 基于 t 分布；Δ 为相对对照组的差值及 Welch 95% CI，区间不含 0 记为显著。seed 数少时结论仅供参考。</p>`;
+}
+
+function rlControlsHtml(keys) {
+  const cfg = State.rlConfig;
+  return `<label class="field">指标 <select id="rlMetric" data-testid="rl-metric">${[
+    ...keys,
+  ]
+    .sort(byMetricRank)
+    .map((k) => opt(k, k, k === cfg.metric))
+    .join("")}</select></label>
+    <label class="field">聚合 <select id="rlMode" data-testid="rl-mode">${AGG_MODES.map(([v, l]) => opt(v, l, v === cfg.mode)).join("")}</select></label>
+    <label class="field">X 轴 <select id="rlXAxis">${X_AXES.map(([v, l]) => opt(v, l, v === cfg.xAxis)).join("")}</select></label>`;
+}
+
+async function renderRlView(root) {
+  const runs = State.runs.filter((r) => r.domain === "rl");
+  if (!runs.length) {
+    root.innerHTML = `${viewHeader("RL")}${emptyCard('这个工作区没有 RL run。用 <code>lab.init(domain="rl", group="ppo-clip0.2")</code> 记录，并为每个 seed 单独开一个 run。')}`;
+    return;
+  }
+  const cfg = State.rlConfig;
+  const seq = State.renderSeq;
+  const res = await loadRlData(runs);
+  if (seq !== State.renderSeq) return;
+  if (!res.ok) {
+    root.innerHTML = `${viewHeader("RL")}${emptyCard(esc(res.error))}`;
+    return;
+  }
+  const keys = res.available_keys || [];
+  cfg.metric = pickMetric(cfg.metric, keys, /reward|return/i);
+  const grouped = (res.grouped || []).filter((g) => g.key === cfg.metric);
+  const finals = finalByGroup(
+    (res.series || []).filter((s) => s.key === cfg.metric),
+  );
+  const refGroup = ensureRefGroup(finals);
+  const modeLabel = AGG_MODES.find(([v]) => v === cfg.mode)?.[1] || cfg.mode;
+  root.innerHTML = `${viewHeader("RL", rlControlsHtml(keys), `${runCountSummary(runs)} · ${finals.size} 个 group`)}
+    <div class="card"><div class="card-header"><h2 class="card-title">${esc(cfg.metric)} <span class="meta">实线 + 阴影：${esc(modeLabel)}</span></h2>${svgButton(`rl_${cfg.metric}`)}</div><div class="chart-box" id="rlBand"></div></div>
+    <div class="card"><div class="card-header"><h2 class="card-title">最终性能</h2><label class="field">对照组 <select id="rlRef" data-testid="rl-ref">${[
+      ...finals.keys(),
+    ]
+      .sort()
+      .map((g) => opt(g, g, g === refGroup))
+      .join(
+        "",
+      )}</select></label></div>${finalTableHtml(finals, refGroup, cfg.metric)}</div>
+    <div id="rlBreakdown"></div>`;
+  bindRlControls();
+  Charts.renderBandChart(
+    $("rlBand"),
+    grouped.map((g) => ({ ...g, color: groupColor(g.group_id) })),
+    {
+      xLabel: axisLabel(cfg.xAxis),
+      ariaLabel: `${cfg.metric} 多 seed 聚合曲线`,
+    },
+  );
+  drawRlBreakdown(res, keys);
+}
+
+function bindRlControls() {
+  const cfg = State.rlConfig;
+  const bind = (id, field) =>
+    $(id)?.addEventListener("change", (ev) => {
+      cfg[field] = ev.target.value;
+      renderCurrentView();
+    });
+  bind("rlMetric", "metric");
+  bind("rlMode", "mode");
+  bind("rlXAxis", "xAxis");
+  bind("rlRef", "refGroup");
+}
+
+function drawRlBreakdown(res, keys) {
+  const cfg = State.rlConfig;
+  const parts = keys.filter((k) => k.startsWith("reward/") && k !== cfg.metric);
+  const host = $("rlBreakdown");
+  if (!parts.length || !host) return;
+  const groups = [
+    ...new Set((res.grouped || []).map((g) => g.group_id)),
+  ].sort();
+  if (!groups.includes(cfg.breakdownGroup))
+    cfg.breakdownGroup = groups[0] || "";
+  const series = (res.grouped || [])
+    .filter((g) => g.group_id === cfg.breakdownGroup && parts.includes(g.key))
+    .map((g, i) => ({
+      label: g.key,
+      color: Charts.PALETTE[i % Charts.PALETTE.length],
+      points: g.band.map((b) => [b.x, b.center]),
+    }));
+  host.innerHTML = `<div class="card"><div class="card-header"><h2 class="card-title">奖励分解</h2>
+    <label class="field">Group <select id="rlBreakdownGroup">${groups.map((g) => opt(g, g, g === cfg.breakdownGroup)).join("")}</select></label></div>
+    <div class="chart-box" id="rlBreakdownChart"></div></div>`;
+  $("rlBreakdownGroup").addEventListener("change", (ev) => {
+    cfg.breakdownGroup = ev.target.value;
+    drawRlBreakdown(res, keys);
+  });
+  Charts.renderLineChart($("rlBreakdownChart"), series, {
+    xLabel: axisLabel(cfg.xAxis),
+    ariaLabel: "奖励分项曲线",
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 7. Systems (Pareto + scaling curves)
+// ---------------------------------------------------------------------------
+
+function numericConfigKeys(runs) {
+  const values = new Map();
+  for (const r of runs) {
+    for (const [k, v] of Object.entries(r.config || {})) {
+      if (!isNum(v) || /seed/i.test(k)) continue;
+      if (!values.has(k)) values.set(k, new Set());
+      values.get(k).add(v);
+    }
+  }
+  return [...values]
+    .filter(([, set]) => set.size > 1)
+    .map(([k]) => k)
+    .sort();
+}
+
+function varyingConfigKeys(runs) {
+  const values = new Map();
+  for (const r of runs) {
+    for (const [k, v] of Object.entries(r.config || {})) {
+      if (/seed/i.test(k)) continue;
+      if (!values.has(k)) values.set(k, new Set());
+      values.get(k).add(JSON.stringify(v));
+    }
+  }
+  return [...values]
+    .filter(([, set]) => set.size > 1)
+    .map(([k]) => k)
+    .slice(0, 3);
+}
+
+function directionLabel(key) {
+  return Utils.lowerIsBetter(key) ? "越低越好" : "越高越好";
+}
+
+function ensureSysKeys(keys, scaleKeys) {
+  const cfg = State.sysConfig;
+  cfg.xKey = pickMetric(cfg.xKey, keys, /latency|time|vram|mem/i);
+  if (!keys.includes(cfg.yKey) || cfg.yKey === cfg.xKey)
+    cfg.yKey =
+      keys.find(
+        (k) => k !== cfg.xKey && /throughput|tok|qps|sps|acc/i.test(k),
+      ) ||
+      keys.find((k) => k !== cfg.xKey) ||
+      cfg.xKey;
+  if (!scaleKeys.includes(cfg.scaleKey))
+    cfg.scaleKey =
+      scaleKeys.find((k) => /seq|len|batch|size|token/i.test(k)) ||
+      scaleKeys[0] ||
+      "";
+  if (!keys.includes(cfg.scaleMetric)) cfg.scaleMetric = cfg.xKey;
+}
+
+// Pareto points are only comparable under the same workload, so by default the
+// front is drawn at one value of the scaling key (the largest one with >=2 points).
+function ensureParetoAt(runs) {
+  const cfg = State.sysConfig;
+  if (!cfg.scaleKey) {
+    cfg.paretoAt = "all";
+    return [];
+  }
+  const values = [
+    ...new Set(runs.map((r) => r.config?.[cfg.scaleKey]).filter(isNum)),
+  ].sort((a, b) => a - b);
+  if (cfg.paretoAt === "all" || values.map(String).includes(cfg.paretoAt))
+    return values;
+  const complete = (v) =>
+    runs.filter((r) => {
+      const m = runMetrics(r);
+      return (
+        r.config?.[cfg.scaleKey] === v &&
+        isNum(m[cfg.xKey]) &&
+        isNum(m[cfg.yKey])
+      );
+    }).length;
+  const usable = values.filter((v) => complete(v) >= 2);
+  cfg.paretoAt = usable.length ? String(usable[usable.length - 1]) : "all";
+  return values;
+}
+
+function paretoAtSelect(values) {
+  const cfg = State.sysConfig;
+  if (!values.length) return "";
+  const options = [
+    opt("all", "全部", cfg.paretoAt === "all"),
+    ...values.map((v) => opt(String(v), String(v), String(v) === cfg.paretoAt)),
+  ].join("");
+  return `<label class="field">${esc(cfg.scaleKey)} = <select id="sysParetoAt" data-testid="sys-pareto-at">${options}</select></label>`;
+}
+
+function drawParetoChart(runs) {
+  const cfg = State.sysConfig;
+  const shown =
+    cfg.paretoAt === "all"
+      ? runs
+      : runs.filter((r) => String(r.config?.[cfg.scaleKey]) === cfg.paretoAt);
+  Charts.renderParetoChart(
+    $("sysPareto"),
+    shown.map((r) => ({
+      x: runMetrics(r)[cfg.xKey],
+      y: runMetrics(r)[cfg.yKey],
+      label: r.name,
+    })),
+    {
+      xLabel: `${cfg.xKey}（${directionLabel(cfg.xKey)}）`,
+      yLabel: `${cfg.yKey}（${directionLabel(cfg.yKey)}）`,
+      xLowerBetter: Utils.lowerIsBetter(cfg.xKey),
+      yHigherBetter: !Utils.lowerIsBetter(cfg.yKey),
+      ariaLabel: `${cfg.xKey} 与 ${cfg.yKey} 的 Pareto 前沿`,
+    },
+  );
+}
+
+function renderSysView(root) {
+  const runs = State.runs.filter((r) => r.domain === "sys");
+  if (!runs.length) {
+    root.innerHTML = `${viewHeader("系统")}${emptyCard('这个工作区没有系统性能 run。用 <code>lab.init(domain="sys")</code> 记录延迟、吞吐和显存。')}`;
+    return;
+  }
+  const keys = metricKeysOf(runs).sort(byMetricRank);
+  const scaleKeys = numericConfigKeys(runs);
+  ensureSysKeys(keys, scaleKeys);
+  const paretoValues = ensureParetoAt(runs);
+  const cfg = State.sysConfig;
+  const keySelect = (id, value) =>
+    `<select id="${id}">${keys.map((k) => opt(k, k, k === value)).join("")}</select>`;
+  root.innerHTML = `${viewHeader("系统", "", runCountSummary(runs))}
+    <div class="grid-2">
+      <div class="card"><div class="card-header"><h2 class="card-title">Pareto 前沿</h2>
+        <div class="controls-row">${paretoAtSelect(paretoValues)}<label class="field">X ${keySelect("sysX", cfg.xKey)}</label><label class="field">Y ${keySelect("sysY", cfg.yKey)}</label>${svgButton("pareto")}</div></div>
+        <div class="chart-box" id="sysPareto"></div></div>
+      ${scaleKeys.length ? sysScalingCardHtml(scaleKeys, keySelect) : ""}
+    </div>
+    <div class="card"><div class="card-header"><h2 class="card-title">全部结果</h2></div>${sysTableHtml(runs, keys)}</div>`;
+  bindSysControls();
+  drawParetoChart(runs);
+  if (scaleKeys.length) drawScalingChart(runs);
+}
+
+function sysScalingCardHtml(scaleKeys, keySelect) {
+  const cfg = State.sysConfig;
+  return `<div class="card"><div class="card-header"><h2 class="card-title">扩展曲线</h2>
+    <div class="controls-row">
+      <label class="field">X <select id="sysScaleKey">${scaleKeys.map((k) => opt(k, k, k === cfg.scaleKey)).join("")}</select></label>
+      <label class="field">Y ${keySelect("sysScaleMetric", cfg.scaleMetric)}</label>
+      <label class="field"><input type="checkbox" id="sysLogX" ${cfg.scaleLogX ? "checked" : ""} /> log₂ X</label>
+      <label class="field"><input type="checkbox" id="sysLogY" ${cfg.scaleLogY ? "checked" : ""} /> 对数 Y</label>
+      ${svgButton("scaling")}
+    </div></div>
+    <div class="chart-box" id="sysScaling"></div>
+    <p class="meta">每条线是一个 group；缺失的点通常表示该配置 OOM 或未完成。</p></div>`;
+}
+
+function bindSysControls() {
+  const cfg = State.sysConfig;
+  const bindSelect = (id, field) =>
+    $(id)?.addEventListener("change", (ev) => {
+      cfg[field] = ev.target.value;
+      renderCurrentView();
+    });
+  const bindCheck = (id, field) =>
+    $(id)?.addEventListener("change", (ev) => {
+      cfg[field] = ev.target.checked;
+      renderCurrentView();
+    });
+  bindSelect("sysParetoAt", "paretoAt");
+  bindSelect("sysX", "xKey");
+  bindSelect("sysY", "yKey");
+  bindSelect("sysScaleKey", "scaleKey");
+  bindSelect("sysScaleMetric", "scaleMetric");
+  bindCheck("sysLogX", "scaleLogX");
+  bindCheck("sysLogY", "scaleLogY");
+}
+
+function drawScalingChart(runs) {
+  const cfg = State.sysConfig;
+  const toX = (v) => (cfg.scaleLogX && v > 0 ? Math.log2(v) : v);
+  const groups = groupBy(
+    runs,
+    (r) => r.group_id || String(r.config?.impl ?? r.name),
+  );
+  const series = [...groups].map(([g, list]) => ({
+    label: g,
+    color: groupColor(g),
+    points: list
+      .map((r) => [
+        Number(r.config?.[cfg.scaleKey]),
+        runMetrics(r)[cfg.scaleMetric],
+      ])
+      .filter(([x, y]) => Number.isFinite(x) && isNum(y))
+      .map(([x, y]) => [toX(x), y])
+      .sort((a, b) => a[0] - b[0]),
+  }));
+  Charts.renderLineChart($("sysScaling"), series, {
+    metricKey: cfg.scaleMetric,
+    logY: cfg.scaleLogY,
+    xLabel: cfg.scaleLogX ? `log₂(${cfg.scaleKey})` : cfg.scaleKey,
+    ariaLabel: `${cfg.scaleMetric} 随 ${cfg.scaleKey} 的扩展曲线`,
+  });
+}
+
+function sysTableHtml(runs, keys) {
+  const cols = keys.slice(0, 8);
+  const cfgCols = varyingConfigKeys(runs);
+  const best = bestValues(runs, cols, (r, k) => runMetrics(r)[k]);
+  const showGpu = !sharedCompute(runs);
+  const head = `<tr><th>Run</th><th>状态</th>${cfgCols.map((k) => `<th>${esc(k)}</th>`).join("")}${cols.map((k) => `<th class="num">${esc(k)}</th>`).join("")}${showGpu ? "<th>GPU</th>" : ""}<th>结论</th></tr>`;
+  const body = [...runs]
+    .sort(byCreatedDesc)
+    .map((r) => {
+      const m = runMetrics(r);
+      return `<tr><td><button type="button" class="link-btn" data-action="open-run" data-arg="${esc(r.id)}">${esc(r.name)}</button></td><td>${Utils.statusPill(r.status)}</td>${cfgCols.map((k) => `<td class="mono">${esc(fmtVal(r.config?.[k]))}</td>`).join("")}${cols.map((k) => metricTd(m[k], best[k])).join("")}${showGpu ? `<td>${esc(r.gpu_type || "—")}</td>` : ""}<td class="wrap">${esc(r.summary || "")}</td></tr>`;
+    })
+    .join("");
+  return `<div class="table-wrap"><table class="data-table" data-testid="sys-table"><thead>${head}</thead><tbody>${body}</tbody></table></div>`;
+}
+
+// ---------------------------------------------------------------------------
+// 8. Reports & external tools
+// ---------------------------------------------------------------------------
+
+function openExternal(title, url) {
+  if (!url) return;
+  if (!Utils.postNative("open_tab", { title, url }))
+    window.open(url, "_blank", "noopener");
+}
+
+function toolsMenuHtml() {
+  const presets = TOOL_PRESETS.map(
+    ([name, url, desc]) =>
+      `<button type="button" class="btn btn-ghost btn-xs" data-action="open-tool" data-arg="${esc(url)}" data-title="${esc(name)}" title="${esc(desc)}">${esc(name)} <span class="meta">${esc(url.replace("http://127.0.0.1", ""))}</span></button>`,
+  ).join("");
+  return `<details class="menu"><summary class="btn btn-xs" data-testid="tools-menu">打开外部工具</summary><div class="menu-panel">
+    ${presets}
+    <form id="customToolForm" class="controls-row"><input type="url" name="url" placeholder="http://127.0.0.1:端口" aria-label="自定义工具地址" required /><button type="submit" class="btn btn-xs">打开</button></form>
+  </div></details>`;
+}
+
+function reportItemHtml(rep) {
+  const current = rep.url === State.activeReportUrl;
+  const run = runById(rep.run_id);
+  return `<li><button type="button" class="idea-item" aria-current="${current}" data-action="select-report" data-arg="${esc(rep.url)}">
+    <div class="title">${esc(rep.title || rep.filename)}</div>
+    <div class="meta-row"><span class="meta">${esc(run?.name || rep.run_id || "全局")} · ${Utils.fmtAgo(rep.created_at)}</span></div>
+  </button></li>`;
+}
+
+function renderReportsView(root) {
+  const reps = [...State.reports].sort(byCreatedDesc);
+  if (!reps.some((r) => r.url === State.activeReportUrl))
+    State.activeReportUrl = reps[0]?.url || "";
+  const active = reps.find((r) => r.url === State.activeReportUrl);
+  const body = active
+    ? `<div class="split">
+        <nav aria-label="报告列表"><ul class="report-list" id="reportList">${reps.map(reportItemHtml).join("")}</ul></nav>
+        <section class="card">
+          <div class="card-header"><h2 class="card-title">${esc(active.title || active.filename)}</h2><button type="button" class="btn btn-xs" data-action="pop-report">在新窗口打开</button></div>
+          <iframe class="report-frame" src="${esc(active.url)}" title="${esc(active.title || active.filename)}" data-testid="report-frame"></iframe>
+        </section>
+      </div>`
+    : emptyCard(
+        '还没有 HTML 报告。用 <code>run.log_html("confusion.html", html)</code> 或 MCP 工具 <code>research_publish_html</code> 推送。',
+        "reports-empty",
+      );
+  root.innerHTML = `${viewHeader("报告", toolsMenuHtml(), reps.length ? `${reps.length} 份报告` : "")}${body}`;
+  $("customToolForm").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const url = new FormData(ev.target).get("url");
+    openExternal(
+      String(url)
+        .replace(/^https?:\/\//, "")
+        .slice(0, 24),
+      String(url),
+    );
+  });
+  State.viewRefresh = refreshReportsView;
+}
+
+function refreshReportsView() {
+  const list = $("reportList");
+  const stillActive = State.reports.some(
+    (r) => r.url === State.activeReportUrl,
+  );
+  if (!list || !stillActive) {
+    renderCurrentView();
+    return;
+  }
+  list.innerHTML = [...State.reports]
+    .sort(byCreatedDesc)
+    .map(reportItemHtml)
+    .join("");
+}
+
+// ---------------------------------------------------------------------------
+// Import
+// ---------------------------------------------------------------------------
+
+function detectFormat(name, text) {
+  if (/tfevents/i.test(name)) return "tfevents";
+  if (/\.tsv$/i.test(name)) return "tsv";
+  if (/\.(jsonl|ndjson|json)$/i.test(name)) return "jsonl";
+  if (name) return "csv";
+  const first = text.trimStart().split("\n")[0] || "";
+  if (first.startsWith("{")) return "jsonl";
+  return first.includes("\t") ? "tsv" : "csv";
+}
+
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",")[1] || "");
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
+function openImportModal() {
+  const domain = workspaceMeta().default_domain || "general";
+  openModal(
+    "导入实验日志",
+    `<form id="importForm" autocomplete="off">
+      ${filePickField({ label: "文件", button: "选择文件", attrs: 'name="file" aria-label="选择日志文件" data-testid="import-file"' })}
+      ${filePickField({ label: "或 TensorBoard 日志目录（每个子目录导入为一个 run，目录名即 run 名称）", button: "选择目录", attrs: 'name="logdir" webkitdirectory multiple aria-label="选择 TensorBoard 日志目录" data-testid="import-logdir"' })}
+      <label class="block-label">或粘贴文本<textarea name="content" rows="5" placeholder="CSV / TSV / JSONL 内容"></textarea></label>
+      <div class="controls-row">
+        <label class="field">格式 <select name="format">${opt("auto", "自动识别", true)}${["csv", "tsv", "jsonl", "tfevents"].map((f) => opt(f, f, false)).join("")}</select></label>
+        <label class="field">领域 <select name="domain">${DOMAINS.map((d) => opt(d, d, d === domain)).join("")}</select></label>
+      </div>
+      <div class="controls-row">
+        <label class="field field-grow">Run 名称 <input type="text" name="run_name" placeholder="默认使用文件名" data-testid="import-run-name" /></label>
+        <label class="field field-grow">Group <input type="text" name="group_id" placeholder="留空时从 _s1 / _seed1 后缀推断" data-testid="import-group" /></label>
+      </div>
+      <p class="meta">导入到工作区「${esc(State.activeWorkspace)}」。已用 SDK 记录过的 run 不要再导入，否则多 seed 聚合会重复计数。</p>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-action="close-modal">取消</button>
+        <button type="submit" class="btn btn-primary" data-testid="import-submit">导入</button>
+      </div>
+    </form>`,
+    "import",
+  );
+  $("importForm").addEventListener("submit", submitImport);
+  $("importForm").addEventListener("change", showPickedFiles);
+}
+
+// The app's WKWebView draws native file buttons in English ("Choose File"), so the visible button is ours.
+function filePickField({ label, button, attrs }) {
+  return `<div class="block-label"><span>${label}</span>
+    <label class="file-pick"><input type="file" class="sr-only" ${attrs} /><span class="btn" aria-hidden="true">${button}</span><span class="file-pick-name">未选择</span></label>
+  </div>`;
+}
+
+function showPickedFiles(ev) {
+  const input = ev.target;
+  if (input.type !== "file") return;
+  const files = [...input.files];
+  const out = input.parentElement.querySelector(".file-pick-name");
+  if (!files.length) out.textContent = "未选择";
+  else if (input.webkitdirectory)
+    out.textContent = `${files[0].webkitRelativePath.split("/")[0]} · ${files.length} 个文件`;
+  else out.textContent = files.map((f) => f.name).join(", ");
+}
+
+// "ppo-clip0.2_s3" / "run-seed3" -> "ppo-clip0.2" / "run"; names without a seed suffix get no group.
+function seedGroup(name) {
+  const m = /^(.+?)[_-](?:s|seed)\d+$/i.exec(name || "");
+  return m ? m[1] : "";
+}
+
+async function buildImportPayload(form) {
+  const fd = new FormData(form);
+  const file = fd.get("file");
+  const hasFile = file && file.size > 0;
+  const text = String(fd.get("content") || "");
+  if (!hasFile && !text.trim())
+    return { error: "请选择文件或 TensorBoard 目录，或粘贴日志内容" };
+  const format =
+    fd.get("format") === "auto"
+      ? detectFormat(hasFile ? file.name : "", text)
+      : fd.get("format");
+  const runName = String(fd.get("run_name") || "").trim();
+  if (format === "tfevents" && !runName)
+    return {
+      error:
+        "TensorBoard 事件文件名里没有 run 名称：请填写 Run 名称（通常是文件所在目录名），或改选整个日志目录",
+    };
+  const payload = {
+    format,
+    run_name: runName || (hasFile ? file.name : ""),
+    domain: fd.get("domain"),
+    group_id: String(fd.get("group_id") || "").trim() || seedGroup(runName),
+  };
+  if (hasFile) payload.content_base64 = await fileToBase64(file);
+  else payload.content = text;
+  return { payload };
+}
+
+function setImportBusy(form, label) {
+  const submit = form.querySelector('[type="submit"]');
+  submit.disabled = Boolean(label);
+  submit.textContent = label || "导入";
+}
+
+async function submitImport(ev) {
+  ev.preventDefault();
+  const form = ev.target;
+  const dirFiles = form.elements.logdir.files;
+  if (dirFiles.length) return submitDirImport(form, tbRunsFromDir(dirFiles));
+  const built = await buildImportPayload(form);
+  if (built.error) {
+    Utils.toast(built.error);
+    return;
+  }
+  setImportBusy(form, "导入中…");
+  const res = await Utils.api("/api/import", {
+    method: "POST",
+    body: JSON.stringify(built.payload),
+  });
+  if (!res.ok) {
+    setImportBusy(form, "");
+    Utils.toast(`导入失败：${res.error}。请确认格式选择正确。`);
+    return;
+  }
+  closeModal();
+  Utils.toast(`已导入 ${res.ingested_points ?? 0} 个指标点`);
+  await refreshAll();
+  if (res.run?.id) openRun(res.run.id);
+}
+
+// TensorBoard keeps the run name in the directory: <logdir>/<run>/events.out.tfevents.*
+function tbRunsFromDir(files) {
+  return [...files]
+    .filter((f) => /tfevents/i.test(f.name))
+    .map((f) => {
+      const parts = (f.webkitRelativePath || f.name).split("/");
+      return {
+        file: f,
+        name: parts.length >= 2 ? parts[parts.length - 2] : f.name,
+      };
+    });
+}
+
+async function importTbEntries(form, entries) {
+  const domain = form.elements.domain.value;
+  const group = form.elements.group_id.value.trim();
+  const failed = [];
+  for (const { file, name } of entries) {
+    const res = await Utils.api("/api/import", {
+      method: "POST",
+      body: JSON.stringify({
+        format: "tfevents",
+        run_name: name,
+        domain,
+        group_id: group || seedGroup(name),
+        content_base64: await fileToBase64(file),
+      }),
+    });
+    if (!res.ok) failed.push(`${name}：${res.error}`);
+  }
+  return { imported: entries.length - failed.length, failed };
+}
+
+async function submitDirImport(form, entries) {
+  if (!entries.length) {
+    Utils.toast(
+      "所选目录里没有 events.out.tfevents.* 文件。请选择 TensorBoard 的 logdir，或其中某个 run 目录。",
+    );
+    return;
+  }
+  setImportBusy(form, `导入中…（${entries.length} 个 run）`);
+  const { imported, failed } = await importTbEntries(form, entries);
+  if (!imported) {
+    setImportBusy(form, "");
+    Utils.toast(`导入失败：${failed[0]}`);
+    return;
+  }
+  closeModal();
+  Utils.toast(
+    failed.length
+      ? `已导入 ${imported} 个 run，${failed.length} 个失败（${failed[0]}）`
+      : `已导入 ${imported} 个 run`,
+  );
+  await refreshAll();
+  navigate("runs");
+}
+
+// ---------------------------------------------------------------------------
+// Actions (event delegation: every interactive element carries data-action)
+// ---------------------------------------------------------------------------
+
+const ACTIONS = {
+  "retry-load": () => refreshAll(),
+  "close-modal": () => closeModal(),
+  "ack-alert": (id) => ackAlerts([id]),
+  "ack-all-alerts": () => ackAlerts(pendingAlerts().map((a) => a.id)),
+  "open-run": (id) => openRun(id),
+  "open-idea": (id) => {
+    closeModal();
+    State.selectedIdeaId = id;
+    navigate("ideas");
+  },
+  "live-run": (id) => {
+    closeModal();
+    State.liveConfig.activeRuns = new Set([id]);
+    State.liveConfig.seeded = true;
+    navigate("live");
+  },
+  "copy-text": (text) => Utils.copyText(text),
+  "send-to-terminal": (text) => Utils.postNative("send_to_terminal", { text }),
+  "copy-field": (id) =>
+    Utils.copyText($(id)?.value || $(id)?.textContent || ""),
+  "copy-snippet": () =>
+    Utils.copyText($("sdkSnippet")?.textContent || "", "已复制示例代码"),
+  "seed-demo": () => seedDemo(),
+  "export-svg": (name, el) =>
+    Charts.exportSvg(el.closest(".card")?.querySelector(".chart-box"), name),
+  "toggle-live-run": (id) => toggleLiveRun(id),
+  "pick-live-runs": (mode) => pickLiveRuns(mode),
+  "sort-runs": (key) => sortRunsBy(key),
+  "select-run": (id, el) => setRunsSelected([id], el.checked),
+  "select-group": (gid, el) =>
+    setRunsSelected(
+      filteredRuns()
+        .filter((r) => r.group_id === gid)
+        .map((r) => r.id),
+      el.checked,
+    ),
+  "select-all-runs": (_, el) =>
+    setRunsSelected(
+      filteredRuns().map((r) => r.id),
+      el.checked,
+    ),
+  "toggle-group": (gid) => {
+    const set = State.runsConfig.expanded;
+    if (set.has(gid)) set.delete(gid);
+    else set.add(gid);
+    drawRunsTable();
+  },
+  "clear-selection": () => setRunsSelected([...State.selectedRunIds], false),
+  "live-selected": () => {
+    State.liveConfig.activeRuns = new Set(State.selectedRunIds);
+    State.liveConfig.seeded = true;
+    navigate("live");
+  },
+  "diff-runs": () => openDiffModal(),
+  "delete-runs": () => deleteSelectedRuns(),
+  "export-latex": (_, el) => {
+    el.closest("details")?.removeAttribute("open");
+    exportLatex();
+  },
+  "show-tsv": (_, el) => {
+    el.closest("details")?.removeAttribute("open");
+    showResultsTsv();
+  },
+  "idea-filter": (value) => {
+    State.ideaFilter = value;
+    document
+      .querySelectorAll('[data-action="idea-filter"]')
+      .forEach((b) =>
+        b.setAttribute("aria-pressed", String(b.dataset.arg === value)),
+      );
+    drawIdeaList();
+  },
+  "select-idea": (id) => selectIdea(id),
+  "new-idea": () => createIdea(),
+  "delete-idea": (id) => deleteIdea(id),
+  "insert-arxiv": () => insertArxiv(),
+  "sample-step": (delta) => State.llmStep?.(Number(delta)),
+  "save-sample-note": (arg) => saveSampleNote(arg),
+  "cv-clear-step": () => {
+    State.cvConfig.filterStep = null;
+    drawCvImages(
+      State.samples.filter((s) => s.modality === "image" && s.file_url),
+    );
+  },
+  "open-report": (url) => {
+    State.activeReportUrl = url;
+    navigate("reports");
+  },
+  "select-report": (url) => {
+    State.activeReportUrl = url;
+    renderCurrentView();
+  },
+  "pop-report": () => {
+    const rep = State.reports.find((r) => r.url === State.activeReportUrl);
+    openExternal(rep?.title || "HTML 报告", State.activeReportUrl);
+  },
+  "open-tool": (url, el) => openExternal(el.dataset.title, url),
+  ...READER_ACTIONS,
+};
+
+function onDocumentClick(ev) {
+  const el = ev.target.closest("[data-action]");
+  if (!el || el.disabled) return;
+  const fn = ACTIONS[el.dataset.action];
+  if (fn) fn(el.dataset.arg || "", el, ev);
+}
+
+// ---------------------------------------------------------------------------
+// Init
+// ---------------------------------------------------------------------------
+
+function initEvents() {
+  document.addEventListener("click", onDocumentClick);
+  document.addEventListener("visibilitychange", onVisibilityChange);
+  window.addEventListener("hashchange", applyRoute);
+  $("workspaceSelect").addEventListener("change", (ev) =>
+    switchWorkspace(ev.target.value),
+  );
+  $("btnNewWorkspace").addEventListener("click", openNewWorkspaceModal);
+  $("btnRevealWs").addEventListener("click", revealWorkspace);
+  $("btnImport").addEventListener("click", openImportModal);
+  $("modalClose").addEventListener("click", closeModal);
+  $("modal").addEventListener("click", (ev) => {
+    if (ev.target === $("modal")) closeModal();
+  });
+  $("modal").addEventListener("close", onModalClosed);
+  if (!hasNativeHost()) {
+    $("btnRevealWs").textContent = "复制路径";
+    $("btnRevealWs").title = "复制工作区目录路径";
+  }
+  setInterval(tickClock, 15000);
+}
+
+async function init() {
+  initTheme();
+  initEvents();
+  const route = parseRoute();
+  State.activeWorkspace = route.ws;
+  State.view = route.view;
+  if (route.idea) State.selectedIdeaId = route.idea;
+  if (route.file) State.readerFile = route.file;
+  connectSSE();
+  const res = await loadAllData();
+  if (!res.ok) {
+    renderServerDown(res.error);
+    return;
+  }
+  history.replaceState(null, "", routeHash(State.view, { run: route.run }));
+  renderAlertBanner();
+  updateNav();
+  renderCurrentView();
+  if (route.run) openRunDetail(route.run);
+}
+
+init();
