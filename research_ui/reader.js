@@ -128,6 +128,10 @@ function readerShellHtml() {
       <input type="text" id="readerArxivInput" placeholder="arXiv 编号或链接，如 2402.03300" aria-label="arXiv 编号或链接" data-testid="reader-arxiv-input" />
       <button type="submit" class="btn btn-primary btn-xs" id="readerArxivBtn" data-testid="reader-arxiv-download">${ARXIV_BUTTON_LABEL}</button>
     </form>`;
+  // lang="" on the PDF scroll box: under <html lang="zh-CN"> WebKit resolves
+  // the text layer's generic sans-serif to PingFang, while PDF.js sizes each
+  // span by measuring Helvetica on a canvas, so selectable text runs ~6% wider
+  // than the glyphs. PDF.js clears lang on its own viewer div on load.
   return `${viewHeader("文献", controls)}
   <div class="reader" id="readerShell" data-mode="empty" data-invert="${readStore(READER_INVERT_KEY, "false") === "true"}" data-testid="reader">
     <aside class="reader-side card" aria-label="工作区文件">
@@ -140,7 +144,7 @@ function readerShellHtml() {
     <section class="reader-main card">
       <div class="reader-bar">${readerBarHtml()}</div>
       <div class="reader-panes">
-        <div class="reader-pdf"><div class="reader-pdf-scroll" id="readerPdfScroll" tabindex="0" aria-label="PDF 页面"><div class="pdfViewer" id="readerPdfViewer"></div></div></div>
+        <div class="reader-pdf"><div class="reader-pdf-scroll" id="readerPdfScroll" lang="" tabindex="0" aria-label="PDF 页面"><div class="pdfViewer" id="readerPdfViewer"></div></div></div>
         <div class="reader-note">
           <div class="reader-note-status" id="readerNoteStatus" role="status"></div>
           <div class="reader-note-editor" id="readerNoteEditor" data-testid="reader-note"></div>
@@ -168,11 +172,8 @@ function bindReaderShell() {
     const start = RD.dragStart;
     const end = blankPointInLayer(ev);
     setTimeout(() => {
-      const s0 = window.getSelection();
-      const dbg = `DBG up=${ev.target.tagName}.${ev.target.className} x=${ev.clientX} y=${ev.clientY} end=${!!end} edge=${end ? JSON.stringify(lineEdgeNear(end) && { dx: lineEdgeNear(end).dx, off: lineEdgeNear(end).offset, t: lineEdgeNear(end).node.data.slice(-8) }) : "-"} focus=${JSON.stringify(s0.focusNode?.data?.slice(0, 12))}@${s0.focusOffset}`;
       snapSelectionEnds(start, end);
       captureSelection();
-      Utils.toast(dbg);
     }, 0);
   });
   scroll.addEventListener("click", onPdfClick);
