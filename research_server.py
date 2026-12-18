@@ -218,6 +218,9 @@ API_INDEX: dict[str, Any] = {
         "POST   /api/export/latex {run_ids, metrics, higher_is_better:{key:bool}, group_by:'group_id' (mean ± std per group)}",
         "GET    /api/results_tsv",
         "POST   /api/import {format: csv|tsv|jsonl|tfevents, content | content_base64, run_name, domain}",
+        "GET    /api/sync/list  (bindings from <workspace>/sync_bindings.json)",
+        "POST   /api/sync/preview {binding_id}  (read-only diff for Overleaf / Feishu Bitable / Notion)",
+        "POST   /api/sync/push {binding_id, expected_hash?, force?}",
     ],
 }
 
@@ -2845,10 +2848,20 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
                 self._send_json({"ok": True, "path": str(tsv_path), "content": tsv_path.read_text(encoding="utf-8")})
                 return
 
+            if path.startswith("/api/sync/"):
+                self._handle_sync("GET", path, {})
+                return
+
             if self._handle_reader_get(path, qs):
                 return
 
             self._send_json({"ok": False, "error": f"Unknown GET endpoint: {path}"}, 404)
+
+        def _handle_sync(self, method: str, path: str, body: dict[str, Any]) -> None:
+            import research_sync
+
+            payload, status = research_sync.handle_api(store, self._ws, method, path, body)
+            self._send_json(payload, status)
 
         def do_POST(self) -> None:
             if not self._check_auth():
@@ -2991,6 +3004,10 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
                     self._send_json({"ok": True, "demo": summary})
                 except Exception as exc:
                     self._send_json({"ok": False, "error": str(exc)}, 500)
+                return
+
+            if path.startswith("/api/sync/"):
+                self._handle_sync("POST", path, body)
                 return
 
             if self._handle_reader_post(path, body):
