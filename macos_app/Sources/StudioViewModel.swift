@@ -167,8 +167,8 @@ class StudioViewModel: ObservableObject {
     @Published var officialBurnRate: Double? = nil
     @Published var activeVMCount: Int = 0
     @Published var wakeGPUChoice: String = {
-        let saved = UserDefaults.standard.string(forKey: "wakeGPUChoiceV2") ?? "G4"
-        return ["G4", "H100", "A100", "L4", "T4"].contains(saved) ? saved : "G4"
+        let saved = UserDefaults.standard.string(forKey: "wakeGPUChoiceV2") ?? "T4"
+        return ["G4", "H100", "A100", "L4", "T4"].contains(saved) ? saved : "T4"
     }() {
         didSet {
             UserDefaults.standard.set(wakeGPUChoice, forKey: "wakeGPUChoiceV2")

@@ -633,8 +633,8 @@ struct MainStudioView: View {
                 .labelsHidden()
                 .frame(width: 138)
                 .help(L(
-                    "默认推荐 G4 (NVIDIA RTX PRO 6000 Blackwell · 96GB 显存)",
-                    "Recommended: G4 (NVIDIA RTX PRO 6000 Blackwell · 96GB VRAM)"
+                    "第一次建议 T4（16GB，约 2.2 CU/小时）；跑大模型选 G4 (NVIDIA RTX PRO 6000 Blackwell · 96GB 显存)",
+                    "T4 (16GB, about 2.2 CU/h) is a good first choice; pick G4 (NVIDIA RTX PRO 6000 Blackwell · 96GB VRAM) for large models"
                 ))
                 .accessibilityIdentifier("colab.gpuPicker")
                 .accessibilityLabel(L("Colab GPU 机型", "Colab GPU type"))
