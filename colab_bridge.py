@@ -1645,8 +1645,10 @@ def _drain_proxy_ws_frames(ws: websocket.WebSocket, wait_s: float = 1.0, stop_on
 def _send_proxy_ws_heartbeat(ws: websocket.WebSocket, session_id: str, touch_client_hb: bool = False) -> bool:
     """在已打开的外部 Runtime Proxy WebSocket 上发送 Ping 与 Jupyter execute_request，刷新代理与内核活跃度"""
     msg_id = uuid.uuid4().hex
-    hb_file = "/tmp/.epochdesk_client_hb" if touch_client_hb else "/tmp/.epochdesk_proxy_hb"
-    code = f"import pathlib; pathlib.Path('{hb_file}').touch(); _epochdesk_hb = 1"
+    code = "_epochdesk_hb = 1"
+    if touch_client_hb:
+        # app.py reads this file's mtime to tell that a client is still attached.
+        code = "import pathlib; pathlib.Path('/tmp/.epochdesk_client_hb').touch(); " + code
     msg = {
         "channel": "shell",
         "header": {
