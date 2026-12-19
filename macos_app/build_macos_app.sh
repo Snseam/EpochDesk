@@ -258,7 +258,9 @@ echo "✅ Successfully built: ${BUNDLE_DIR}"
 if [ "${DEV_MODE}" -eq 0 ]; then
     ZIP_PATH="${PROJECT_ROOT}/EpochDesk-macOS.zip"
     rm -f "${ZIP_PATH}"
-    ditto -c -k --sequesterRsrc --keepParent "${BUNDLE_DIR}" "${ZIP_PATH}"
+    # Leave out xattrs: --sequesterRsrc adds a __MACOSX folder, and inline ._ files
+    # break the code signature when the zip is extracted with unzip.
+    ditto -c -k --norsrc --noextattr --keepParent "${BUNDLE_DIR}" "${ZIP_PATH}"
     echo "✅ Successfully packaged: ${ZIP_PATH}"
 fi
 
