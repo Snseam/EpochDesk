@@ -2059,10 +2059,13 @@ class ResearchStore:
 
 
 def _truncate_at_word(text: str, limit: int) -> str:
+    text = re.sub(r"\s+", " ", text or "").strip()
+    if limit <= 0:
+        return ""
     if len(text) <= limit:
         return text
     cut = text.rfind(" ", 0, limit + 1)
-    head = text[:cut] if cut > 0 else text[:limit]
+    head = text[:cut] if cut >= limit // 2 and text[:cut].strip() else text[:limit]
     return head.rstrip() + "…"
 
 

@@ -604,10 +604,9 @@ def build_remote_exec_script(
     if conda_env:
         q_env = shlex.quote(conda_env)
         prefix_parts.append(
-            f"(source ~/miniconda3/etc/profile.d/conda.sh 2>/dev/null || "
-            f"source ~/anaconda3/etc/profile.d/conda.sh 2>/dev/null || "
-            f"source /opt/conda/etc/profile.d/conda.sh 2>/dev/null || true); "
-            f"command -v conda >/dev/null 2>&1 && conda activate {q_env} || true"
+            "{ for f in ~/miniconda3/etc/profile.d/conda.sh ~/anaconda3/etc/profile.d/conda.sh "
+            '/opt/conda/etc/profile.d/conda.sh; do [ -f "$f" ] && . "$f" && break; done; '
+            f"command -v conda >/dev/null 2>&1 && conda activate {q_env} || true; }}"
         )
     full_cmd = " && ".join(prefix_parts + [command]) if prefix_parts else command
     if tmux_session:
@@ -961,6 +960,8 @@ def _cmd_save_host(ns: argparse.Namespace) -> int:
         obj = json.loads(ns.json)
     except Exception as exc:
         return _json_out({"ok": False, "error": f"Invalid JSON: {exc}"}, 1)
+    if not isinstance(obj, dict):
+        return _json_out({"ok": False, "error": "Invalid JSON: expected an object"}, 1)
     alias = str(obj.get("alias", "") or "").strip()
     if not alias:
         return _json_out({"ok": False, "error": "alias is required"}, 1)

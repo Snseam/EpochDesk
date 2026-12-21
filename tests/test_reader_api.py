@@ -468,6 +468,23 @@ class ArxivSummaryTruncationTest(unittest.TestCase):
         self.assertEqual(research_server._truncate_at_word("x" * 700, 600), "x" * 600 + "…")
         self.assertEqual(research_server._truncate_at_word("a" * 600 + " tail", 600), "a" * 600 + "…")
 
+        # Pure CJK (exact limit and over limit)
+        cjk_exact = "中" * 600
+        self.assertEqual(research_server._truncate_at_word(cjk_exact, 600), cjk_exact)
+        self.assertEqual(research_server._truncate_at_word("中" * 700, 600), "中" * 600 + "…")
+
+        # Early space before long CJK or long URL must not collapse to a tiny stub
+        early_cjk = "摘要 " + "中" * 700
+        self.assertEqual(research_server._truncate_at_word(early_cjk, 600), early_cjk[:600] + "…")
+        early_url = "See https://example.com/" + "a" * 700
+        self.assertEqual(research_server._truncate_at_word(early_url, 600), early_url[:600] + "…")
+
+        # Leading spaces and newlines/tabs when called directly
+        self.assertEqual(research_server._truncate_at_word("   " + "x" * 700, 600), "x" * 600 + "…")
+        self.assertEqual(research_server._truncate_at_word("   " + "a" * 600, 600), "a" * 600)
+        self.assertEqual(research_server._truncate_at_word("   ", 600), "")
+        self.assertEqual(research_server._truncate_at_word("alpha\nbeta\tgamma " + "z" * 20, 12), "alpha beta…")
+
 
 if __name__ == "__main__":
     unittest.main()
