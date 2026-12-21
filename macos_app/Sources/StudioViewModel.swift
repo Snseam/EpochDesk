@@ -178,7 +178,7 @@ class StudioViewModel: ObservableObject {
         }
     }
     @Published var gpuFallbackEnabled: Bool = {
-        if UserDefaults.standard.object(forKey: "gpuFallbackEnabled") == nil { return true }
+        if UserDefaults.standard.object(forKey: "gpuFallbackEnabled") == nil { return false }
         return UserDefaults.standard.bool(forKey: "gpuFallbackEnabled")
     }() {
         didSet {
@@ -187,8 +187,8 @@ class StudioViewModel: ObservableObject {
         }
     }
     @Published var gpuFallbackChain: String = {
-        let saved = UserDefaults.standard.string(forKey: "gpuFallbackChain") ?? "G4,A100,L4"
-        return saved.isEmpty ? "G4,A100,L4" : saved
+        let saved = UserDefaults.standard.string(forKey: "gpuFallbackChain")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return saved.isEmpty ? "T4,L4" : saved
     }() {
         didSet {
             UserDefaults.standard.set(gpuFallbackChain, forKey: "gpuFallbackChain")

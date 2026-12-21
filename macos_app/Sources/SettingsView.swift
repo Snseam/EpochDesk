@@ -49,7 +49,7 @@ struct SettingsMenuButton: View {
 }
 
 extension StudioViewModel {
-    static let gpuFallbackChainPresets = ["G4,A100,L4", "H100,G4,A100", "G4,H100,A100,L4", "A100,L4,T4"]
+    static let gpuFallbackChainPresets = ["T4,L4", "G4,A100,L4", "H100,G4,A100", "G4,H100,A100,L4", "A100,L4,T4"]
 
     func effectiveGPUChainLabel(_ fallbackPreset: String) -> String {
         var chain = [wakeGPUChoice]
