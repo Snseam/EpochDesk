@@ -1114,8 +1114,6 @@ REMOTE_INITIAL_BALANCE_CU = _parse_env_float("EPOCHDESK_INITIAL_BALANCE_CU", -1.
 REMOTE_MAX_UPTIME_MINUTES = max(0, _parse_env_int("EPOCHDESK_MAX_UPTIME_MINUTES", 0))
 REMOTE_COST_GUARD_TRIGGERED_REASON = ""
 
-import gc
-
 PIPELINE = None
 LLM_BUNDLE = None  # {"backend": "transformers"|"gguf", ...}
 LOADED_RUNTIMES: Dict[str, Dict[str, Any]] = {}  # 多模型显存共驻表: model_id -> runtime dict
@@ -1295,7 +1293,7 @@ def setup_colab_ramdisk() -> Optional[str]:
 
 RAM_ROOT_DIR = setup_colab_ramdisk()
 
-# 如果挂载了 Google Drive，优先将模型持久化保存在云盘 EpochDesk_Models（并自动兼容读取历史 Aevix_Models / MiniMax_H3_Models 目录）
+# 如果挂载了 Google Drive，优先将模型持久化保存在云盘 EpochDesk_Models
 def _is_drive_mounted_live() -> bool:
     if not os.path.isdir("/content/drive/MyDrive"):
         return False
@@ -1375,11 +1373,6 @@ MODEL_BASE_ROOT = (
     if DRIVE_MOUNTED
     else os.path.join(os.getcwd(), "models")
 )
-LEGACY_DRIVE_MODEL_ROOT = "/content/drive/MyDrive/MiniMax_H3_Models"
-LEGACY_DRIVE_MODEL_ROOTS = [
-    "/content/drive/MyDrive/Aevix_Models",
-    "/content/drive/MyDrive/MiniMax_H3_Models",
-]
 os.environ["DIFFSYNTH_MODEL_BASE_PATH"] = MODEL_BASE_ROOT
 
 MINIMAX_H3_BF16_FILES = (
@@ -1532,7 +1525,15 @@ def _make_custom_model_id(repo_id: str, include_pattern: str = "") -> str:
 def _normalize_hf_repo_and_pattern(raw_repo: str, raw_pattern: str = "") -> Tuple[str, str]:
     s = (raw_repo or "").strip()
     pat = (raw_pattern or "").strip()
-    s = re.sub(r"^https?://(?:www\.)?(?:huggingface\.co|hf\.co|hf-mirror\.com)/", "", s, flags=re.IGNORECASE)
+    s = re.split(r"[?#]", s, maxsplit=1)[0].strip()
+    s = re.sub(
+        r"^(?:https?://)?(?:www\.)?(?:huggingface\.co|hf\.co|hf-mirror\.com)/",
+        "",
+        s,
+        flags=re.IGNORECASE,
+    )
+    if "://" in s:
+        return "", pat
     s = s.strip("/")
     for marker in ("/blob/", "/resolve/", "/raw/"):
         if marker in s:
@@ -1589,6 +1590,7 @@ def _load_persisted_custom_models():
                     "approx_size_gb": float(item.get("approx_size_gb") or 0.0),
                     "files": norm_files,
                     "is_custom": True,
+                    "source": str(item.get("source") or "huggingface"),
                 }
             break
         except Exception as e:
@@ -1611,6 +1613,7 @@ def _save_persisted_custom_models():
             "approx_size_gb": round(float(spec.get("approx_size_gb") or 0.0), 2),
             "files": [[fn, desc] for fn, desc in (spec.get("files") or [])],
             "is_custom": True,
+            "source": str(spec.get("source") or "huggingface"),
         })
     for path in _get_custom_models_json_paths():
         try:
@@ -1642,6 +1645,7 @@ def _get_custom_models_public_list() -> List[Dict[str, Any]]:
                 for fn, desc in (spec.get("files") or [])
             ],
             "is_custom": True,
+            "source": str(spec.get("source") or "huggingface"),
         })
     return out
 
@@ -1957,8 +1961,12 @@ def fetch_hf_model_detail_core(repo_id: str, hf_token: str = "") -> Dict[str, An
     获取单个 HuggingFace 模型仓库的完整详情：
     参数量、架构、上下文长度、开源协议、基座模型、各权重/量化分片精确体积与单文件 Colab 卡型适配评估，以及 README 摘要。
     """
-    clean_id = _normalize_hf_repo_id(repo_id)
-    if not clean_id or "/" not in clean_id:
+    clean_id, _ = _normalize_hf_repo_and_pattern(repo_id)
+    if (
+        not clean_id
+        or not re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", clean_id)
+        or any(seg in (".", "..") for seg in clean_id.split("/"))
+    ):
         return {"ok": False, "error": "Invalid HuggingFace Repo ID"}
 
     token = (hf_token or os.environ.get("HF_TOKEN") or "").strip()
@@ -2111,11 +2119,41 @@ def fetch_hf_model_detail_core(repo_id: str, hf_token: str = "") -> Dict[str, An
     }
 
 
+def _validate_app_hf_endpoint(hf_endpoint: str) -> str:
+    """Validate optional custom HF endpoint (https:// only, no loopback/link-local/metadata)."""
+    raw = (hf_endpoint or "").strip().rstrip("/")
+    if not raw:
+        return ""
+    try:
+        import model_hub as _mh
+
+        return _mh.validate_hf_endpoint(raw)
+    except ImportError:
+        import ipaddress
+
+        parsed = urllib.parse.urlsplit(raw)
+        if parsed.scheme.lower() != "https":
+            raise ValueError(f"HF endpoint must use https:// (got {raw!r})")
+        if parsed.username or parsed.password or parsed.query or parsed.fragment:
+            raise ValueError("Invalid HF endpoint URL")
+        host = (parsed.hostname or "").strip().lower()
+        if not host or host in ("localhost", "localhost.localdomain", "metadata", "metadata.google.internal") or host.endswith(".localhost"):
+            raise ValueError(f"HF endpoint host is not allowed: {host!r}")
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            ip = None
+        if ip is not None and (ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved):
+            raise ValueError(f"HF endpoint IP is not allowed: {host!r}")
+        return raw
+
+
 def inspect_and_resolve_hf_repo(
     repo_id: str,
     include_pattern: str = "",
     preferred_modality: str = "auto",
     hf_token: str = "",
+    hf_endpoint: str = "",
 ) -> Dict[str, Any]:
     """
     通过 HuggingFace Hub API 实时扫描任意自定义模型仓库，支持通配符过滤 (include_pattern)、
@@ -2177,16 +2215,27 @@ def inspect_and_resolve_hf_repo(
     token = (hf_token or os.environ.get("HF_TOKEN") or "").strip()
     if token:
         os.environ["HF_TOKEN"] = token
-    headers = {"User-Agent": "EpochDesk/0.1.0", "Accept": "application/json"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
+    valid_ep = ""
+    if (hf_endpoint or "").strip():
+        _val_fn = globals().get("_validate_app_hf_endpoint")
+        valid_ep = _val_fn(hf_endpoint) if callable(_val_fn) else hf_endpoint.strip().rstrip("/")
+    host_entries: List[Tuple[str, bool]] = []
+    if valid_ep:
+        host_entries.append((valid_ep, True))
+    if not any(h == "https://huggingface.co" for h, _ in host_entries):
+        host_entries.append(("https://huggingface.co", True))
+    if not any(h == "https://hf-mirror.com" for h, _ in host_entries):
+        host_entries.append(("https://hf-mirror.com", False))
 
     meta = None
     last_http_code = 0
     last_err = None
-    for host in ("https://huggingface.co", "https://hf-mirror.com"):
+    for host, allow_auth in host_entries:
+        req_headers = {"User-Agent": "EpochDesk/0.1.0", "Accept": "application/json"}
+        if token and allow_auth:
+            req_headers["Authorization"] = f"Bearer {token}"
         api_url = f"{host}/api/models/{repo_clean}?blobs=true"
-        req = urllib.request.Request(api_url, headers=headers)
+        req = urllib.request.Request(api_url, headers=req_headers)
         try:
             with urllib.request.urlopen(req, timeout=20) as resp:
                 meta = json.loads(resp.read().decode("utf-8"))
@@ -2427,19 +2476,84 @@ def register_custom_hf_model_core(
     hf_token: str = "",
     model_id_override: str = "",
     modality_hint: str = "",
+    source: str = "huggingface",
+    ms_token: str = "",
+    hf_endpoint: str = "",
 ) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
     global SELECTED_MODEL_ID
     touch_activity()
     try:
         effective_modality = (modality_hint or modality or "auto").strip()
+        src_clean = (source or "huggingface").strip().lower()
+        if "modelscope.cn/" in (repo_id or "").lower():
+            src_clean = "modelscope"
         if hf_token and hf_token.strip():
             os.environ["HF_TOKEN"] = hf_token.strip()
-        resolved = inspect_and_resolve_hf_repo(
-            repo_id=repo_id,
-            include_pattern=include_pattern,
-            preferred_modality=effective_modality,
-            hf_token=hf_token,
-        )
+        if ms_token and ms_token.strip():
+            os.environ["MODELSCOPE_API_TOKEN"] = ms_token.strip()
+        valid_hf_endpoint = _validate_app_hf_endpoint(hf_endpoint) if src_clean != "modelscope" else ""
+
+        if src_clean == "modelscope":
+            import fnmatch
+            import model_hub as _mh
+
+            clean_id, _ = _mh.normalize_repo_id(repo_id, source="modelscope")
+            if not _mh.is_valid_repo_id(clean_id):
+                raise ValueError(f"无效的魔搭仓库地址: {repo_id}")
+            detail = _mh.fetch_modelscope_model_detail(
+                clean_id,
+                token=ms_token or os.environ.get("MODELSCOPE_API_TOKEN", ""),
+                max_weight_files=0,
+            )
+            if not detail.get("ok"):
+                raise ValueError(detail.get("error") or f"无法解析魔搭仓库 {clean_id}")
+            pat_clean = (include_pattern or "").strip()
+            all_wf = list(detail.get("weight_files") or [])
+            if pat_clean:
+                pats = [p.strip() for p in re.split(r"[,;\s]+", pat_clean) if p.strip()]
+                matched = []
+                for w in all_wf:
+                    rfn_low = str(w.get("filename") or "").lower()
+                    base_low = os.path.basename(rfn_low)
+                    for pat in pats:
+                        pl = pat.lower()
+                        glob_pat = pl if ("*" in pl or "?" in pl or "[" in pl) else f"*{pl}*"
+                        if fnmatch.fnmatch(rfn_low, glob_pat) or fnmatch.fnmatch(base_low, glob_pat) or pl in rfn_low:
+                            matched.append(w)
+                            break
+                if not matched:
+                    raise ValueError(
+                        f"在魔搭仓库 {clean_id} 中未找到匹配 '{pat_clean}' 的权重文件，请检查通配符或文件名是否正确"
+                    )
+                all_wf = matched
+            files_list = [(w["filename"], f"{w.get('size_gb', 0):.2f} GB") for w in all_wf]
+            if not files_list:
+                if float(detail.get("used_storage_gb") or 0.0) <= 0.0:
+                    raise ValueError(f"在魔搭仓库 {clean_id} 中未检测到模型权重文件")
+                files_list = [("config.json", "ModelScope snapshot")]
+            mod_resolved = effective_modality if effective_modality != "auto" else (detail.get("modality") or "llm_vlm")
+            is_gguf = bool(detail.get("is_gguf")) or (".gguf" in pat_clean.lower()) or any(
+                str(fn).lower().endswith(".gguf") for fn, _ in files_list
+            )
+            arch = "gguf" if is_gguf else ("diffusers_image" if mod_resolved == "image" else "transformers")
+            approx_gb = round(sum(float(w.get("size_gb") or 0.0) for w in all_wf), 2) or float(detail.get("used_storage_gb") or 0.0)
+            resolved = {
+                "repo_id": clean_id,
+                "include_pattern": pat_clean,
+                "modality": mod_resolved,
+                "pipeline_arch": arch,
+                "category": f"魔搭社区 ({clean_id})",
+                "approx_size_gb": approx_gb,
+                "files": files_list,
+            }
+        else:
+            resolved = inspect_and_resolve_hf_repo(
+                repo_id=repo_id,
+                include_pattern=include_pattern,
+                preferred_modality=effective_modality,
+                hf_token=hf_token,
+                hf_endpoint=valid_hf_endpoint,
+            )
         repo_clean = resolved["repo_id"]
         pat_clean = resolved["include_pattern"]
         if repo_clean.lower() == "minimaxai/minimax-h3-image" and not pat_clean:
@@ -2483,6 +2597,7 @@ def register_custom_hf_model_core(
             "approx_size_gb": resolved["approx_size_gb"],
             "files": resolved["files"],
             "is_custom": True,
+            "source": src_clean,
         }
         with CUSTOM_MODELS_LOCK:
             MODEL_CATALOG[mid] = spec
@@ -2533,11 +2648,6 @@ DEFAULT_OUTPUT_DIR = (
     if DRIVE_MOUNTED
     else os.path.join(os.getcwd(), "outputs")
 )
-LEGACY_DRIVE_OUTPUT_DIR = "/content/drive/MyDrive/MiniMax_H3_Outputs"
-LEGACY_DRIVE_OUTPUT_DIRS = [
-    "/content/drive/MyDrive/Aevix_Outputs",
-    "/content/drive/MyDrive/MiniMax_H3_Outputs",
-]
 os.makedirs(DEFAULT_OUTPUT_DIR, exist_ok=True)
 os.makedirs(os.path.join(os.getcwd(), "models"), exist_ok=True)
 
@@ -2647,6 +2757,7 @@ def fast_parallel_hf_download(
     dest_dir: str,
     hf_token: str = "",
     num_connections: int = 8,
+    hf_endpoint: str = "",
 ) -> str:
     """
     使用 8 路并发 HTTP Range 连接直接从 HuggingFace CDN 下载大权重文件至内存盘/本地盘，
@@ -2657,7 +2768,12 @@ def fast_parallel_hf_download(
     os.makedirs(os.path.dirname(dest_path), exist_ok=True)
     temp_path = dest_path + ".part"
 
-    url = f"https://huggingface.co/{repo_id}/resolve/main/{filename}"
+    valid_ep = ""
+    if (hf_endpoint or "").strip():
+        _val_fn = globals().get("_validate_app_hf_endpoint")
+        valid_ep = _val_fn(hf_endpoint) if callable(_val_fn) else hf_endpoint.strip().rstrip("/")
+    base_host = valid_ep or "https://huggingface.co"
+    url = f"{base_host}/{repo_id}/resolve/main/{filename}"
     opener = urllib.request.build_opener(_StripAuthRedirectHandler())
     headers = {"User-Agent": "EpochDesk/0.1.0"}
     token = (hf_token or os.environ.get("HF_TOKEN") or "").strip()
@@ -2678,7 +2794,10 @@ def fast_parallel_hf_download(
         # 若文件较小 (<32MB) 或未返回支持分片的大小，直接走 hf_hub_download
         if total_size < 32 * 1024 * 1024:
             from huggingface_hub import hf_hub_download
-            return hf_hub_download(repo_id=repo_id, filename=filename, local_dir=dest_dir, token=token or None)
+            dl_kw: Dict[str, Any] = dict(repo_id=repo_id, filename=filename, local_dir=dest_dir, token=token or None)
+            if valid_ep:
+                dl_kw["endpoint"] = valid_ep
+            return hf_hub_download(**dl_kw)
 
         with open(temp_path, "wb") as f:
             f.truncate(total_size)
@@ -2751,7 +2870,10 @@ def fast_parallel_hf_download(
             except Exception:
                 pass
         from huggingface_hub import hf_hub_download
-        return hf_hub_download(repo_id=repo_id, filename=filename, local_dir=dest_dir, token=token or None)
+        dl_kw: Dict[str, Any] = dict(repo_id=repo_id, filename=filename, local_dir=dest_dir, token=token or None)
+        if valid_ep:
+            dl_kw["endpoint"] = valid_ep
+        return hf_hub_download(**dl_kw)
 
 
 
@@ -3209,10 +3331,24 @@ def _safe_shm_available_bytes(reserve_ram_gb: float = 34.0) -> int:
     return shm_free
 
 
+def _repo_slug_subpath(repo_id: str) -> str:
+    try:
+        import model_hub as _mh
+
+        return _mh.slugify_repo(repo_id)
+    except Exception:
+        slug = re.sub(r"[^A-Za-z0-9._-]+", "__", (repo_id or "").strip().strip("/")).strip(".")
+        if not slug or slug in (".", "..") or ".." in slug:
+            slug = re.sub(r"\.+", "_", slug).strip("_")
+        return slug or "model"
+
+
 def _get_model_dirs(model_id: str) -> Tuple[Optional[str], str, str]:
     """返回指定模型的 (RAM内存盘目录或None, 本地高速NVMe目录, Google Drive/持久盘目录)"""
     spec = MODEL_CATALOG.get(model_id, MODEL_CATALOG["minimax_h3"])
     repo_sub = spec["repo_id"]
+    _slug_fn = globals().get("_repo_slug_subpath")
+    slug_sub = _slug_fn(repo_sub) if callable(_slug_fn) else (re.sub(r"[^A-Za-z0-9._-]+", "__", (repo_sub or "").strip().strip("/")).strip(".") or "model")
     pipeline_arch = spec.get("pipeline_arch") or model_id
     ram_dir = None
     # MiniMax-H3 / MiniMax-H3-Image (~135GB) 推理期依赖 CPU DDR5 内存热备或 ComponentsManager 轮换，禁止拷入 /dev/shm 以免与匿名内存争抢 Cgroup 上限
@@ -3222,39 +3358,55 @@ def _get_model_dirs(model_id: str) -> Tuple[Optional[str], str, str]:
             # 仅当 /dev/shm 配额与容器真实可用物理内存均足以容纳模型时才把新模型放入内存盘
             if shm_free_gb >= spec["approx_size_gb"] + 3.0:
                 ram_dir = f"/dev/shm/EpochDesk_Models/{model_id}"
-            elif spec["approx_size_gb"] <= 60.0 and (
-                os.path.exists(f"/dev/shm/EpochDesk_Models/{model_id}")
-                or os.path.exists(f"/dev/shm/Aevix_Models/{model_id}")
-                or os.path.exists(f"/dev/shm/OpenModels/{model_id}")
-            ):
+            elif spec["approx_size_gb"] <= 60.0 and os.path.exists(f"/dev/shm/EpochDesk_Models/{model_id}"):
                 ram_dir = f"/dev/shm/EpochDesk_Models/{model_id}"
         except Exception:
             pass
     nvme_dir = os.path.join(os.getcwd(), "models", repo_sub)
     drive_dir = os.path.join(MODEL_BASE_ROOT, repo_sub)
+    if not os.path.isdir(drive_dir):
+        slug_drive = os.path.join(MODEL_BASE_ROOT, slug_sub)
+        if os.path.isdir(slug_drive):
+            drive_dir = slug_drive
+    if not os.path.isdir(nvme_dir):
+        for fb in (
+            os.path.join(os.getcwd(), "models", slug_sub),
+            os.path.join("/content/EpochDesk_Models", repo_sub),
+            os.path.join("/content/EpochDesk_Models", slug_sub),
+        ):
+            if os.path.isdir(fb):
+                nvme_dir = fb
+                break
     return ram_dir, nvme_dir, drive_dir
 
 
 def _find_existing_model_file(model_id: str, fname: str, _allow_peer_share: bool = True) -> Optional[str]:
-    """按速度优先级查找已存在的模型权重文件：1. /dev/shm 内存盘 -> 2. 本地 NVMe -> 3. Google Drive (含历史目录与跨模型共享编码器兼容)"""
+    """按速度优先级查找已存在的模型权重文件：1. /dev/shm 内存盘 -> 2. 本地 NVMe -> 3. Google Drive (含跨模型共享编码器兼容)"""
     ram_dir, nvme_dir, drive_dir = _get_model_dirs(model_id)
     spec = MODEL_CATALOG.get(model_id, MODEL_CATALOG["minimax_h3"])
     repo_sub = spec["repo_id"]
+    _slug_fn = globals().get("_repo_slug_subpath")
+    slug_sub = _slug_fn(repo_sub) if callable(_slug_fn) else (re.sub(r"[^A-Za-z0-9._-]+", "__", (repo_sub or "").strip().strip("/")).strip(".") or "model")
     pipeline_arch = spec.get("pipeline_arch") or model_id
     candidates = []
     if ram_dir:
         candidates.append(os.path.join(ram_dir, fname))
     candidates.append(os.path.join(f"/dev/shm/EpochDesk_Models/{model_id}", fname))
-    candidates.append(os.path.join(f"/dev/shm/Aevix_Models/{model_id}", fname))
-    candidates.append(os.path.join(f"/dev/shm/OpenModels/{model_id}", fname))
     candidates.append(os.path.join(nvme_dir, fname))
     candidates.append(os.path.join(drive_dir, fname))
-    if DRIVE_MOUNTED:
-        for leg_root in LEGACY_DRIVE_MODEL_ROOTS:
-            if os.path.isdir(leg_root):
-                candidates.append(os.path.join(leg_root, repo_sub, fname))
+    for alt_root in (
+        os.path.join(os.getcwd(), "models", slug_sub),
+        os.path.join(MODEL_BASE_ROOT, slug_sub),
+        os.path.join("/content/EpochDesk_Models", repo_sub),
+        os.path.join("/content/EpochDesk_Models", slug_sub),
+    ):
+        alt_p = os.path.join(alt_root, fname)
+        if alt_p not in candidates:
+            candidates.append(alt_p)
+    is_small_meta = fname.lower().endswith((".json", ".txt", ".yaml", ".yml", ".model"))
+    min_bytes = 1 if is_small_meta else 64 * 1024
     for p in candidates:
-        if os.path.exists(p) and os.path.getsize(p) > 64 * 1024:
+        if os.path.isfile(p) and os.path.getsize(p) >= min_bytes:
             return p
 
     # MiniMax-H3 与 MiniMax-H3-Image 的 14 个 32B VLM text_encoder 分片 (66.7 GB) 二进制 100% 一致，支持双向零拷贝共享免重复下载！
@@ -3650,7 +3802,12 @@ def _async_backup_to_drive(src_file: str, dst_dir: str, fname: str):
         print(f"[后台云盘同步跳过] {fname}: {e}")
 
 
-def download_model_weights_core(model_id: Optional[str] = None, hf_token: str = "") -> Tuple[bool, str]:
+def download_model_weights_core(
+    model_id: Optional[str] = None,
+    hf_token: str = "",
+    ms_token: str = "",
+    hf_endpoint: str = "",
+) -> Tuple[bool, str]:
     global SELECTED_MODEL_ID
     touch_activity()
     _refresh_drive_mount_state()
@@ -3663,15 +3820,23 @@ def download_model_weights_core(model_id: Optional[str] = None, hf_token: str = 
     spec = MODEL_CATALOG[target_id]
     repo_id = spec["repo_id"]
     req_files = spec["files"]
+    hub_source = str(spec.get("source") or "huggingface").strip().lower()
 
     MODEL_DOWNLOAD_STATE["is_downloading"] = True
     MODEL_DOWNLOAD_STATE["progress"] = 0.02
-    MODEL_DOWNLOAD_STATE["message"] = f"正在为 {spec['name']} 启动 8 路并发 HTTP Range 极速下载通道..."
+    MODEL_DOWNLOAD_STATE["message"] = (
+        f"正在从魔搭社区为 {spec['name']} 拉取权重..."
+        if hub_source == "modelscope"
+        else f"正在为 {spec['name']} 启动 8 路并发 HTTP Range 极速下载通道..."
+    )
     with CONSOLE_LOCK:
         ACTIVE_TQDM_BARS.clear()
 
     try:
-        if hf_token and hf_token.strip():
+        valid_hf_endpoint = _validate_app_hf_endpoint(hf_endpoint) if hub_source != "modelscope" else ""
+        if ms_token and ms_token.strip():
+            os.environ["MODELSCOPE_API_TOKEN"] = ms_token.strip()
+        if hf_token and hf_token.strip() and hub_source != "modelscope":
             os.environ["HF_TOKEN"] = hf_token.strip()
             from huggingface_hub import login
             login(token=hf_token.strip(), add_to_git_credential=False)
@@ -3699,6 +3864,53 @@ def download_model_weights_core(model_id: Optional[str] = None, hf_token: str = 
 
         primary_dl_dir = ram_dir if ram_dir else (drive_dir if (DRIVE_MOUNTED and drive_has_space) else nvme_dir)
         os.makedirs(primary_dl_dir, exist_ok=True)
+
+        if hub_source == "modelscope":
+            try:
+                from modelscope.hub.api import HubApi
+                from modelscope.hub.snapshot_download import snapshot_download as ms_snapshot_download
+            except ImportError:
+                MODEL_DOWNLOAD_STATE["message"] = "正在自动安装 modelscope SDK..."
+                print(MODEL_DOWNLOAD_STATE["message"])
+                subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "modelscope"])
+                from modelscope.hub.api import HubApi
+                from modelscope.hub.snapshot_download import snapshot_download as ms_snapshot_download
+
+            tok = (ms_token or os.environ.get("MODELSCOPE_API_TOKEN") or "").strip()
+            if tok:
+                try:
+                    HubApi().login(tok)
+                except Exception as exc:
+                    print(f"[ModelScope] Token login warning: {exc}")
+            pipeline_arch = spec.get("pipeline_arch") or target_id
+            pat = str(spec.get("include_pattern") or "").strip()
+            ms_kwargs: Dict[str, Any] = {"model_id": repo_id, "local_dir": primary_dl_dir}
+            if pat:
+                allow_pats = [p.strip() for p in re.split(r"[,;\s]+", pat) if p.strip()]
+                if pipeline_arch not in ("qwen38_27b_gguf", "gguf"):
+                    for meta_pat in ("*.json", "*.txt", "*.model", "tokenizer*", "preprocessor*"):
+                        if meta_pat not in allow_pats:
+                            allow_pats.append(meta_pat)
+                ms_kwargs["allow_patterns"] = allow_pats
+            MODEL_DOWNLOAD_STATE["progress"] = 0.20
+            MODEL_DOWNLOAD_STATE["message"] = f"正在从魔搭社区下载 {repo_id} → {primary_dl_dir}..."
+            print(MODEL_DOWNLOAD_STATE["message"])
+            ms_snapshot_download(**ms_kwargs)
+            if DRIVE_MOUNTED and drive_has_space and primary_dl_dir != drive_dir:
+                for fn_sync, _ in req_files:
+                    src_f = os.path.join(primary_dl_dir, fn_sync)
+                    if os.path.exists(src_f):
+                        threading.Thread(target=_async_backup_to_drive, args=(src_f, drive_dir, fn_sync), daemon=True).start()
+            if pipeline_arch in ("qwen38_27b_gguf", "gguf"):
+                MODEL_DOWNLOAD_STATE["progress"] = 0.92
+                MODEL_DOWNLOAD_STATE["message"] = "正在预装并校验 llama.cpp CUDA 高速推理引擎..."
+                _ensure_llama_server_binary()
+            MODEL_DOWNLOAD_STATE["progress"] = 1.0
+            MODEL_DOWNLOAD_STATE["message"] = f"{spec['name']} (魔搭) 权重已就绪：{primary_dl_dir}"
+            print(MODEL_DOWNLOAD_STATE["message"])
+            with _TELEMETRY_LOCK:
+                _CACHED_FILE_STATUS_MAP.pop(target_id, None)
+            return True, MODEL_DOWNLOAD_STATE["message"]
         total_files = len(req_files)
 
         for idx, (fname, desc) in enumerate(req_files):
@@ -3731,6 +3943,7 @@ def download_model_weights_core(model_id: Optional[str] = None, hf_token: str = 
                 dest_dir=primary_dl_dir,
                 hf_token=hf_token,
                 num_connections=8,
+                hf_endpoint=valid_hf_endpoint,
             )
             if DRIVE_MOUNTED and drive_has_space and primary_dl_dir != drive_dir:
                 threading.Thread(
@@ -3757,12 +3970,15 @@ def download_model_weights_core(model_id: Optional[str] = None, hf_token: str = 
                 )
                 proc_cfg.download_if_necessary()
             elif pipeline_arch in ("qwen38_27b", "transformers", "diffusers_image"):
-                snapshot_download(
+                snap_kw: Dict[str, Any] = dict(
                     repo_id=repo_id,
                     local_dir=primary_dl_dir,
                     ignore_patterns=["*.safetensors", "*.bin", "*.pth", "*.gguf", "*.pt"],
                     token=(hf_token or os.environ.get("HF_TOKEN") or "").strip() or None,
                 )
+                if valid_hf_endpoint:
+                    snap_kw["endpoint"] = valid_hf_endpoint
+                snapshot_download(**snap_kw)
             elif pipeline_arch == "qwen_image_21":
                 from diffsynth.pipelines.qwen_image_21 import ModelConfig
                 proc_cfg = ModelConfig(
@@ -7662,11 +7878,17 @@ class SelectModelRequest(BaseModel):
     custom_name: str = ""
     modality: str = "auto"
     hf_token: str = ""
+    source: str = "huggingface"
+    ms_token: str = ""
+    hf_endpoint: str = ""
 
 
 class DownloadModelRequest(BaseModel):
     model_id: Optional[str] = None
     hf_token: str = ""
+    ms_token: str = ""
+    hf_endpoint: str = ""
+    source: str = "huggingface"
     repo_id: str = ""
     include_pattern: str = ""
     custom_name: str = ""
@@ -7683,6 +7905,9 @@ class LoadModelRequest(BaseModel):
     include_pattern: str = ""
     custom_name: str = ""
     modality: str = "auto"
+    source: str = "huggingface"
+    ms_token: str = ""
+    hf_endpoint: str = ""
 
 
 class ContextConfigRequest(BaseModel):
@@ -8525,6 +8750,9 @@ class RegisterCustomModelRequest(BaseModel):
     modality: str = "auto"
     modality_hint: str = "auto"
     hf_token: str = ""
+    ms_token: str = ""
+    hf_endpoint: str = ""
+    source: str = "huggingface"
     auto_download: bool = False
 
 
@@ -9325,6 +9553,9 @@ def attach_macos_api_routes(app: FastAPI):
                 modality=req.modality or "auto",
                 hf_token=req.hf_token,
                 model_id_override=norm_id,
+                source=req.source,
+                ms_token=req.ms_token,
+                hf_endpoint=req.hf_endpoint,
             )
         return get_gpu_status_dict(model_id=norm_id)
 
@@ -9369,6 +9600,116 @@ def attach_macos_api_routes(app: FastAPI):
         print(f"[上下文配置] 目标最大上下文长度已设为 {QWEN_CONTEXT_LENGTH // 1024}K ({QWEN_CONTEXT_LENGTH} tokens)")
         return get_gpu_status_dict(model_id=SELECTED_MODEL_ID)
 
+    _ENV_INFO_CACHE: Dict[str, Any] = {"key": None, "data": None}
+    _ENV_INFO_LOCK = threading.Lock()
+
+    @app.get("/minimax_api/env_info")
+    def api_env_info(refresh: int = 0, extra_packages: str = ""):
+        extras = [p.strip() for p in (extra_packages or "").split(",") if p.strip()]
+        cache_key = ",".join(sorted(p.lower() for p in extras))
+        if not refresh:
+            with _ENV_INFO_LOCK:
+                if _ENV_INFO_CACHE["data"] is not None and _ENV_INFO_CACHE["key"] == cache_key:
+                    return _ENV_INFO_CACHE["data"]
+        try:
+            import model_hub as _mh
+
+            info = _mh.collect_local_env_info(extra_packages=extras, backend="colab", host="colab")
+        except Exception:
+            import importlib.metadata
+            import platform
+
+            def _safe_pkg_version(pkg_name: str) -> str:
+                if not pkg_name:
+                    return "not installed"
+                try:
+                    return importlib.metadata.version(pkg_name)
+                except importlib.metadata.PackageNotFoundError:
+                    return "not installed"
+                except Exception:
+                    return "not installed"
+
+            info = {
+                "ok": True,
+                "backend": "colab",
+                "host": "colab",
+                "python_version": platform.python_version(),
+                "torch_cuda": getattr(torch.version, "cuda", "") or "",
+                "cudnn_version": str(torch.backends.cudnn.version() or "") if torch.cuda.is_available() else "",
+                "core_libs": [{"name": "torch", "version": getattr(torch, "__version__", "")}],
+                "eco_libs": [],
+                "custom_libs": [
+                    {"name": p, "version": _safe_pkg_version(p)}
+                    for p in extras
+                ],
+                "probed_at": time.strftime("%H:%M:%S"),
+            }
+        # Enrich cuDNN & torch CUDA accurately since torch is already loaded in app.py
+        if torch.cuda.is_available():
+            if not info.get("torch_cuda") and getattr(torch.version, "cuda", None):
+                info["torch_cuda"] = str(torch.version.cuda)
+            try:
+                cudnn_v = torch.backends.cudnn.version()
+                if cudnn_v:
+                    info["cudnn_version"] = str(cudnn_v)
+            except Exception:
+                pass
+        with _ENV_INFO_LOCK:
+            _ENV_INFO_CACHE["key"] = cache_key
+            _ENV_INFO_CACHE["data"] = info
+        return info
+
+    @app.get("/minimax_api/model_hub/search")
+    def api_model_hub_search(
+        request: Request,
+        source: str = "huggingface",
+        category: str = "all",
+        limit: int = 12,
+        token: str = "",
+        hf_endpoint: str = "",
+        search_query: str = "",
+        target_vram_gb: float = 0.0,
+    ):
+        try:
+            import model_hub as _mh
+
+            eff_token = (request.headers.get("X-Hub-Token", "") or token).strip()
+            items = _mh.search_models(
+                source=source,
+                category=category,
+                search_query=search_query,
+                limit=limit,
+                token=eff_token,
+                hf_endpoint=hf_endpoint,
+                target_vram_gb=target_vram_gb,
+            )
+            return {"ok": True, "source": source, "category": category, "search_query": search_query, "models": items}
+        except Exception as exc:
+            return {"ok": False, "source": source, "models": [], "error": str(exc)}
+
+    @app.get("/minimax_api/model_hub/detail")
+    def api_model_hub_detail(
+        request: Request,
+        source: str = "auto",
+        repo_id: str = "",
+        token: str = "",
+        hf_endpoint: str = "",
+        target_vram_gb: float = 0.0,
+    ):
+        try:
+            import model_hub as _mh
+
+            eff_token = (request.headers.get("X-Hub-Token", "") or token).strip()
+            return _mh.fetch_model_detail(
+                source=source,
+                repo_id=repo_id,
+                token=eff_token,
+                hf_endpoint=hf_endpoint,
+                target_vram_gb=target_vram_gb,
+            )
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
     @app.get("/minimax_api/hf_trending")
     def api_hf_trending(
         category: str = "all",
@@ -9400,11 +9741,14 @@ def attach_macos_api_routes(app: FastAPI):
             include_pattern=req.include_pattern,
             modality=eff_mod,
             hf_token=req.hf_token,
+            source=req.source,
+            ms_token=req.ms_token,
+            hf_endpoint=req.hf_endpoint,
         )
         if ok and spec and req.auto_download and not MODEL_DOWNLOAD_STATE["is_downloading"]:
             threading.Thread(
                 target=download_model_weights_core,
-                args=(spec["id"], req.hf_token),
+                args=(spec["id"], req.hf_token, req.ms_token, req.hf_endpoint),
                 daemon=True,
             ).start()
         res = get_gpu_status_dict(model_id=spec["id"] if (ok and spec) else SELECTED_MODEL_ID)
@@ -9421,6 +9765,7 @@ def attach_macos_api_routes(app: FastAPI):
                 "include_pattern": spec.get("include_pattern", ""),
                 "pipeline_arch": spec.get("pipeline_arch", "gguf"),
                 "is_custom": True,
+                "source": spec.get("source", "huggingface"),
             }
         return res
 
@@ -10104,12 +10449,15 @@ def attach_macos_api_routes(app: FastAPI):
                 modality=req.modality or "auto",
                 hf_token=req.hf_token,
                 model_id_override=norm_id,
+                source=req.source,
+                ms_token=req.ms_token,
+                hf_endpoint=req.hf_endpoint,
             )
         target_id = norm_id if (norm_id and norm_id in MODEL_CATALOG) else SELECTED_MODEL_ID
         if not MODEL_DOWNLOAD_STATE["is_downloading"]:
             t = threading.Thread(
                 target=download_model_weights_core,
-                args=(target_id, req.hf_token),
+                args=(target_id, req.hf_token, req.ms_token, req.hf_endpoint),
                 daemon=True,
             )
             t.start()
@@ -10130,6 +10478,9 @@ def attach_macos_api_routes(app: FastAPI):
                 modality=req.modality or "auto",
                 hf_token=req.hf_token,
                 model_id_override=norm_id,
+                source=req.source,
+                ms_token=req.ms_token,
+                hf_endpoint=req.hf_endpoint,
             )
         target_id = norm_id if (norm_id and norm_id in MODEL_CATALOG) else SELECTED_MODEL_ID
         if not MODEL_DOWNLOAD_STATE["is_loading_vram"]:
@@ -10280,12 +10631,6 @@ def attach_macos_api_routes(app: FastAPI):
             local_fallback = os.path.join(os.getcwd(), "outputs", safe_name)
             if os.path.exists(local_fallback):
                 file_path = local_fallback
-        if not os.path.exists(file_path) and DRIVE_MOUNTED:
-            for leg_out in LEGACY_DRIVE_OUTPUT_DIRS:
-                alt_path = os.path.join(leg_out, safe_name)
-                if os.path.exists(alt_path):
-                    file_path = alt_path
-                    break
         if not os.path.exists(file_path):
             raise HTTPException(status_code=404, detail="Media file not found")
         ext = os.path.splitext(safe_name)[1].lower()
@@ -10604,7 +10949,7 @@ def create_ui() -> gr.Blocks:
             with gr.Column(scale=6):
                 task_mode_state = gr.State(value="t2va")
 
-                with gr.Tabs() as mode_tabs:
+                with gr.Tabs():
                     with gr.TabItem("✨ 文生音视频 / T2VA", id="t2va") as tab_t2va:
                         t2va_desc_md = gr.Markdown("输入画面描述与声音细节，同步生成高清视频与 **32kHz 立体声音轨**。")
 

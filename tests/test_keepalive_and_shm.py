@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+import typing
 import unittest
 from unittest import mock
 
@@ -41,7 +42,7 @@ def _load_app_helpers():
         "os": os,
         "socket": socket,
         "shutil": mock.MagicMock(),
-        "Optional": object,
+        "Optional": typing.Optional,
         "Tuple": tuple,
         "LOADED_RUNTIMES": {},
         "_get_system_ram_gb": lambda: (0.0, 0.0),
@@ -402,7 +403,6 @@ def _load_minimax_h3_image_helpers(tmp_root: str):
         "torch": fake_torch,
         "DRIVE_MOUNTED": False,
         "MODEL_BASE_ROOT": os.path.join(tmp_root, "drive_models"),
-        "LEGACY_DRIVE_MODEL_ROOTS": [],
         "_safe_shm_available_bytes": lambda reserve_ram_gb=34.0: 0,
         "_stage_model_files_to_local_nvme": lambda mid, paths, rels, lbl: paths,
         "_reclaim_transient_gpu_memory": mock.MagicMock(),

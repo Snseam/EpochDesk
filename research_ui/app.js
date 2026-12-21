@@ -316,10 +316,6 @@ window.setEpochDeskTheme = function (theme) {
   document.dispatchEvent(new CustomEvent("epochdesk-theme"));
 };
 
-window.onEpochDeskHostUpdate = function (info) {
-  if (info && info.theme) window.setEpochDeskTheme(info.theme);
-};
-
 function initTheme() {
   const btn = $("btnThemeToggle");
   if (hasNativeHost()) {

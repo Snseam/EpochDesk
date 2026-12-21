@@ -37,7 +37,7 @@ RESOURCES_DIR="${CONTENTS_DIR}/Resources"
 mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 
 # Bundle backend services, bridges, local gateway, MCP, Research Cockpit UI, and configs
-for res_file in "VERSION" "app.py" "runtime_auth.py" "colab_bridge.py" "local_gateway.py" "epochdesk_mcp.py" "research_server.py" "research_sync.py" "research_sdk.py" "ssh_bridge.py" "requirements.txt" "GETTING_STARTED.md"; do
+for res_file in "VERSION" "app.py" "runtime_auth.py" "model_hub.py" "colab_bridge.py" "local_gateway.py" "epochdesk_mcp.py" "research_server.py" "research_sync.py" "research_sdk.py" "ssh_bridge.py" "requirements.txt" "GETTING_STARTED.md"; do
     if [ -f "${PROJECT_ROOT}/${res_file}" ]; then
         cp -f "${PROJECT_ROOT}/${res_file}" "${RESOURCES_DIR}/${res_file}"
     fi
@@ -258,7 +258,9 @@ echo "✅ Successfully built: ${BUNDLE_DIR}"
 if [ "${DEV_MODE}" -eq 0 ]; then
     ZIP_PATH="${PROJECT_ROOT}/EpochDesk-macOS.zip"
     rm -f "${ZIP_PATH}"
-    ditto -c -k --sequesterRsrc --keepParent "${BUNDLE_DIR}" "${ZIP_PATH}"
+    # Leave out xattrs: --sequesterRsrc adds a __MACOSX folder, and inline ._ files
+    # break the code signature when the zip is extracted with unzip.
+    ditto -c -k --norsrc --noextattr --keepParent "${BUNDLE_DIR}" "${ZIP_PATH}"
     echo "✅ Successfully packaged: ${ZIP_PATH}"
 fi
 
