@@ -1527,7 +1527,15 @@ def _make_custom_model_id(repo_id: str, include_pattern: str = "") -> str:
 def _normalize_hf_repo_and_pattern(raw_repo: str, raw_pattern: str = "") -> Tuple[str, str]:
     s = (raw_repo or "").strip()
     pat = (raw_pattern or "").strip()
-    s = re.sub(r"^https?://(?:www\.)?(?:huggingface\.co|hf\.co|hf-mirror\.com)/", "", s, flags=re.IGNORECASE)
+    s = re.split(r"[?#]", s, maxsplit=1)[0].strip()
+    s = re.sub(
+        r"^(?:https?://)?(?:www\.)?(?:huggingface\.co|hf\.co|hf-mirror\.com)/",
+        "",
+        s,
+        flags=re.IGNORECASE,
+    )
+    if "://" in s:
+        return "", pat
     s = s.strip("/")
     for marker in ("/blob/", "/resolve/", "/raw/"):
         if marker in s:
@@ -1952,8 +1960,12 @@ def fetch_hf_model_detail_core(repo_id: str, hf_token: str = "") -> Dict[str, An
     获取单个 HuggingFace 模型仓库的完整详情：
     参数量、架构、上下文长度、开源协议、基座模型、各权重/量化分片精确体积与单文件 Colab 卡型适配评估，以及 README 摘要。
     """
-    clean_id = _normalize_hf_repo_id(repo_id)
-    if not clean_id or "/" not in clean_id:
+    clean_id, _ = _normalize_hf_repo_and_pattern(repo_id)
+    if (
+        not clean_id
+        or not re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", clean_id)
+        or any(seg in (".", "..") for seg in clean_id.split("/"))
+    ):
         return {"ok": False, "error": "Invalid HuggingFace Repo ID"}
 
     token = (hf_token or os.environ.get("HF_TOKEN") or "").strip()

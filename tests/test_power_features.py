@@ -6,6 +6,7 @@ import sys
 import tempfile
 import threading
 import time
+import typing
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
@@ -36,7 +37,7 @@ def _load_app_cost_guard_helpers():
     ast.fix_missing_locations(mod)
     ns = {
         "time": time,
-        "Optional": object,
+        "Optional": typing.Optional,
         "BOOT_TIME": 1000.0,
         "REMOTE_COST_GUARD_ENABLED": True,
         "REMOTE_SESSION_CU_CAP": 0.0,
