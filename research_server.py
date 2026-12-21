@@ -2058,6 +2058,17 @@ class ResearchStore:
         return {"ok": True, "run": self.get_run(run["id"], ws_name=ws), "ingested_points": ingested}
 
 
+def _truncate_at_word(text: str, limit: int) -> str:
+    text = re.sub(r"\s+", " ", text or "").strip()
+    if limit <= 0:
+        return ""
+    if len(text) <= limit:
+        return text
+    cut = text.rfind(" ", 0, limit + 1)
+    head = text[:cut] if cut >= limit // 2 and text[:cut].strip() else text[:limit]
+    return head.rstrip() + "…"
+
+
 def fetch_arxiv_metadata(url_or_id: str) -> dict[str, Any]:
     m = re.search(r"(\d{4}\.\d{4,5}(?:v\d+)?)", url_or_id or "")
     if not m:
@@ -2084,7 +2095,7 @@ def fetch_arxiv_metadata(url_or_id: str) -> dict[str, Any]:
             "title": title,
             "authors": [a for a in authors if a][:8],
             "published": published,
-            "summary": summary[:600],
+            "summary": _truncate_at_word(summary, 600),
         }
     except Exception as exc:
         return {"ok": False, "error": str(exc)}

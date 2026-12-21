@@ -431,5 +431,60 @@ class ReaderAPITestCase(unittest.TestCase):
             self.assertIn("research_read_paper_notes", names)
 
 
+class ArxivSummaryTruncationTest(unittest.TestCase):
+    @staticmethod
+    def _atom(summary: str) -> bytes:
+        return (
+            '<feed xmlns="http://www.w3.org/2005/Atom"><entry>'
+            "<title>Paper</title>"
+            f"<summary>{summary}</summary>"
+            "<published>2024-02-05T00:00:00Z</published>"
+            "<author><name>A. Author</name></author>"
+            "</entry></feed>"
+        ).encode()
+
+    def _fetch_summary(self, summary: str) -> str:
+        with mock.patch.object(
+            research_server.urllib.request, "urlopen", return_value=_FakeURLResponse(self._atom(summary))
+        ):
+            meta = research_server.fetch_arxiv_metadata("2402.03300")
+        self.assertTrue(meta["ok"])
+        return str(meta["summary"])
+
+    def test_long_summary_is_cut_at_a_word_boundary_with_ellipsis(self) -> None:
+        words = [f"word{i:03d}" for i in range(120)]
+        full = " ".join(words)
+        summary = self._fetch_summary(full)
+        self.assertTrue(summary.endswith("…"))
+        # 75 words take 599 chars; a 76th would end past 600.
+        self.assertEqual(summary[:-1], " ".join(words[:75]))
+
+    def test_short_summary_is_left_untouched(self) -> None:
+        self.assertEqual(self._fetch_summary("We introduce GRPO."), "We introduce GRPO.")
+
+    def test_truncate_at_word_edges(self) -> None:
+        exact = "a" * 595 + " bcde"
+        self.assertEqual(research_server._truncate_at_word(exact, 600), exact)
+        self.assertEqual(research_server._truncate_at_word("x" * 700, 600), "x" * 600 + "…")
+        self.assertEqual(research_server._truncate_at_word("a" * 600 + " tail", 600), "a" * 600 + "…")
+
+        # Pure CJK (exact limit and over limit)
+        cjk_exact = "中" * 600
+        self.assertEqual(research_server._truncate_at_word(cjk_exact, 600), cjk_exact)
+        self.assertEqual(research_server._truncate_at_word("中" * 700, 600), "中" * 600 + "…")
+
+        # Early space before long CJK or long URL must not collapse to a tiny stub
+        early_cjk = "摘要 " + "中" * 700
+        self.assertEqual(research_server._truncate_at_word(early_cjk, 600), early_cjk[:600] + "…")
+        early_url = "See https://example.com/" + "a" * 700
+        self.assertEqual(research_server._truncate_at_word(early_url, 600), early_url[:600] + "…")
+
+        # Leading spaces and newlines/tabs when called directly
+        self.assertEqual(research_server._truncate_at_word("   " + "x" * 700, 600), "x" * 600 + "…")
+        self.assertEqual(research_server._truncate_at_word("   " + "a" * 600, 600), "a" * 600)
+        self.assertEqual(research_server._truncate_at_word("   ", 600), "")
+        self.assertEqual(research_server._truncate_at_word("alpha\nbeta\tgamma " + "z" * 20, 12), "alpha beta…")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1435,7 +1435,7 @@ def _cmd_save_host(ns: argparse.Namespace) -> int:
     except (json.JSONDecodeError, TypeError, ValueError) as exc:
         return _json_out({"ok": False, "error": f"Invalid JSON: {exc}"}, 1)
     if not isinstance(obj, dict):
-        return _json_out({"ok": False, "error": "Host JSON payload must be an object"}, 1)
+        return _json_out({"ok": False, "error": "Invalid JSON: host payload must be an object"}, 1)
     alias = str(obj.get("alias", "") or "").strip()
     if not alias:
         return _json_out({"ok": False, "error": "alias is required"}, 1)
