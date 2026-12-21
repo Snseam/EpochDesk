@@ -409,6 +409,33 @@ class ModelHubCoreAndSecurityTests(unittest.TestCase):
         self.assertIn('"$HOME"/models/Qwen3-8B-GGUF/q4.gguf', ollama_cmd)
         subprocess.run(["bash", "-n", "-c", ollama_cmd], check=True)
 
+        # Execute Ollama + GGUF script with a fake ollama binary to verify $MODELFILE scoping and cleanup
+        with tempfile.TemporaryDirectory() as fake_home:
+            bin_dir = Path(fake_home, "bin")
+            bin_dir.mkdir()
+            record_file = Path(fake_home, "modelfile_captured.txt")
+            fake_ollama = bin_dir / "ollama"
+            fake_ollama.write_text(
+                "#!/usr/bin/env bash\n"
+                'case "$1" in\n'
+                '  serve) sleep 0.6 ;;\n'
+                '  list) exit 0 ;;\n'
+                '  create) cat "$4" > ' + shlex.quote(str(record_file)) + ' ;;\n'
+                'esac\n',
+                encoding="utf-8",
+            )
+            fake_ollama.chmod(0o755)
+            env = dict(os.environ)
+            env["HOME"] = fake_home
+            env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+            proc = subprocess.run(["bash", "-c", ollama_cmd], env=env, capture_output=True, text=True, check=True)
+            self.assertIn("[EpochDesk] Ollama model ready: qwen3-8b-gguf", proc.stdout)
+            captured_mf = record_file.read_text(encoding="utf-8").strip()
+            self.assertEqual(captured_mf, f"FROM {fake_home}/models/Qwen3-8B-GGUF/q4.gguf")
+            # Modelfile temp file must be cleaned up by EXIT trap
+            leftover = list(Path(fake_home, ".cache", "epochdesk").glob("Modelfile_*"))
+            self.assertEqual(leftover, [])
+
         # comfyui tilde expansion
         comfy_cmd = model_hub.build_serve_shell_script("comfyui", "~/models/wan", 8188, comfy_dir="~/ComfyUI")
         self.assertIn('cd "$HOME"/ComfyUI', comfy_cmd)
@@ -436,6 +463,15 @@ class SSHBridgeSecurityAndContractTests(unittest.TestCase):
         for bad_sess in ("bad;id", "bad'quote", "has space", "bad.dot", "a" * 65):
             with self.assertRaises(ValueError):
                 ssh_bridge.build_remote_exec_script("echo hi", tmux_session=bad_sess)
+
+        # Compound command with ';' must NOT run when cd fails
+        fail_script = ssh_bridge.build_remote_exec_script(
+            "export OLLAMA_HOST='127.0.0.1:19999'; echo SHOULD_NOT_RUN",
+            cwd="/nonexistent_epochdesk_dir_xyz_99999",
+        )
+        res = subprocess.run(["bash", "-c", fail_script], check=False, capture_output=True, text=True)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertNotIn("SHOULD_NOT_RUN", res.stdout)
 
     def test_ssh_bridge_download_token_via_stdin_and_hash_collision_avoidance(self):
         exec_calls: list[tuple[str, str, dict]] = []

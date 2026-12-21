@@ -1083,7 +1083,8 @@ class StudioViewModel: ObservableObject {
     }()
 
     var allAvailableModels: [OpenModelSpec] {
-        externalModelsCatalog + customModels
+        let catalogIds = Set(externalModelsCatalog.map(\.id))
+        return externalModelsCatalog + customModels.filter { !catalogIds.contains($0.id) }
     }
 
     var activeModelSpec: OpenModelSpec {
@@ -1227,7 +1228,27 @@ class StudioViewModel: ObservableObject {
             var req = try adminRequest(url)
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.httpBody = try JSONSerialization.data(withJSONObject: ["model_id": modelId])
+            let spec = allAvailableModels.first(where: { $0.id == modelId }) ?? activeModelSpec
+            let isNonBuiltin = spec.isCustom || !OPEN_MODEL_CATALOG.contains(where: { $0.id == spec.id })
+            let modalityStr: String = {
+                switch spec.modality {
+                case .videoAudio, .video: return "video_audio"
+                case .image: return "image"
+                case .comfyUI: return "comfyui"
+                case .llmVLM: return "llm_vlm"
+                }
+            }()
+            req.httpBody = try JSONSerialization.data(withJSONObject: [
+                "model_id": modelId,
+                "hf_token": hfToken,
+                "ms_token": modelScopeToken,
+                "hf_endpoint": hfMirrorURL.trimmingCharacters(in: .whitespacesAndNewlines),
+                "source": spec.resolvedSource.rawValue,
+                "repo_id": isNonBuiltin ? spec.repoId : "",
+                "include_pattern": isNonBuiltin ? spec.includePattern : "",
+                "custom_name": isNonBuiltin ? spec.nameZh : "",
+                "modality": isNonBuiltin ? modalityStr : ""
+            ])
             let (data, _) = try await adminSession.data(for: req)
             let decoded = try JSONDecoder().decode(ColabStatusResponse.self, from: data)
             applyStatusResponse(decoded)

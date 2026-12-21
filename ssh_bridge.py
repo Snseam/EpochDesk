@@ -636,7 +636,7 @@ def build_remote_exec_script(
             '[ -f "$_c" ] && . "$_c" && break; done; '
             f"command -v conda >/dev/null 2>&1 && conda activate {q_env} || true; }}"
         )
-    full_cmd = " && ".join(prefix_parts + [command]) if prefix_parts else command
+    full_cmd = (" && ".join(prefix_parts) + f" && {{ {command}\n}}") if prefix_parts else command
     if tmux_session:
         safe_sess = _validate_tmux_session(tmux_session)
         q_sess = shlex.quote(safe_sess)

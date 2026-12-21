@@ -792,7 +792,7 @@ extension StudioViewModel {
         let readGroup = DispatchGroup()
         readGroup.enter()
         DispatchQueue.global(qos: .userInitiated).async {
-            outputBox.data = outPipe.fileHandleForReading.readDataToEndOfFile()
+            outputBox.data = (try? outPipe.fileHandleForReading.readToEnd()) ?? Data()
             readGroup.leave()
         }
 
@@ -812,11 +812,12 @@ extension StudioViewModel {
             }
         }
         proc.waitUntilExit()
-        if readGroup.wait(timeout: .now() + 2.0) == .timedOut {
+        var readCompleted = (readGroup.wait(timeout: .now() + 2.0) == .success)
+        if !readCompleted {
             try? outPipe.fileHandleForReading.close()
-            _ = readGroup.wait(timeout: .now() + 0.5)
+            readCompleted = (readGroup.wait(timeout: .now() + 0.5) == .success)
         }
-        if timedOut {
+        if timedOut || !readCompleted {
             return nil
         }
         return String(data: outputBox.data, encoding: .utf8)

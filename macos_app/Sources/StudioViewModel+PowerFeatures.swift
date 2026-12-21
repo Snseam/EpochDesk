@@ -1355,7 +1355,10 @@ extension StudioViewModel {
 
     func stopSSHForward(id: String) async {
         _ = await runSSHBridgeCommand(["forward_stop", "--id", id])
-        sshServeSessions.removeAll { $0.forward_id == id }
+        for idx in sshServeSessions.indices where sshServeSessions[idx].forward_id == id {
+            sshServeSessions[idx].forward_id = nil
+            sshServeSessions[idx].local_url = ""
+        }
         await refreshSSHForwards()
     }
 }

@@ -880,15 +880,20 @@ extension StudioViewModel {
     }
 
     func mergeRemoteCustomModels(_ remoteDTOs: [CustomHFModelDTO]) {
-        let validRemote = remoteDTOs.filter { $0.repo_id.lowercased() != "minimaxai/minimax-h3-image" }
+        let catalogIds = Set(externalModelsCatalog.map(\.id))
+        let validRemote = remoteDTOs.filter {
+            $0.repo_id.lowercased() != "minimaxai/minimax-h3-image" && !catalogIds.contains($0.id)
+        }
         var existingById: [String: OpenModelSpec] = [:]
-        for item in customModels where item.repoId.lowercased() != "minimaxai/minimax-h3-image" {
+        for item in customModels where item.repoId.lowercased() != "minimaxai/minimax-h3-image" && !catalogIds.contains(item.id) {
             existingById[item.id] = item
         }
         for dto in validRemote {
             existingById[dto.id] = OpenModelSpec.fromCustomDTO(dto)
         }
-        let orderedIds = validRemote.map { $0.id } + customModels.map { $0.id }.filter { id in !validRemote.contains(where: { $0.id == id }) }
+        let orderedIds = validRemote.map { $0.id } + customModels.map { $0.id }.filter { id in
+            !catalogIds.contains(id) && !validRemote.contains(where: { $0.id == id })
+        }
         customModels = orderedIds.compactMap { existingById[$0] }
         savePersistedCustomModels()
     }
@@ -1012,29 +1017,40 @@ extension StudioViewModel {
         var seen = Set<String>()
 
         let customHost = ep.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        var hfHosts: [String] = []
-        if customHost.hasPrefix("http://") || customHost.hasPrefix("https://") {
-            hfHosts.append(customHost)
+        var hfHostEntries: [(host: String, allowAuth: Bool)] = []
+        if customHost.hasPrefix("https://"),
+           let parsedCustom = URL(string: customHost),
+           let h = parsedCustom.host?.lowercased(),
+           !h.isEmpty, h != "localhost", !h.hasPrefix("127."), !h.hasPrefix("169.254."), h != "::1" {
+            hfHostEntries.append((customHost, true))
         }
-        for fallbackHost in ["https://huggingface.co", "https://hf-mirror.com"] where !hfHosts.contains(fallbackHost) {
-            hfHosts.append(fallbackHost)
+        if !hfHostEntries.contains(where: { $0.host == "https://huggingface.co" }) {
+            hfHostEntries.append(("https://huggingface.co", true))
+        }
+        if !hfHostEntries.contains(where: { $0.host == "https://hf-mirror.com" }) {
+            hfHostEntries.append(("https://hf-mirror.com", false))
         }
 
         for qpath in queryPaths {
             var rawArr: [[String: Any]]? = nil
-            for host in hfHosts {
-                guard let url = URL(string: "\(host)\(qpath)") else { continue }
+            for entry in hfHostEntries {
+                guard let url = URL(string: "\(entry.host)\(qpath)") else { continue }
                 var req = URLRequest(url: url)
                 req.timeoutInterval = 10
                 req.setValue("EpochDesk-macOS/0.1.0", forHTTPHeaderField: "User-Agent")
-                if !tok.isEmpty {
+                if !tok.isEmpty && entry.allowAuth {
                     req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
                 }
                 if let (data, resp) = try? await URLSession.shared.data(for: req),
-                   (resp as? HTTPURLResponse)?.statusCode == 200,
-                   let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] {
-                    rawArr = arr
-                    break
+                   let http = resp as? HTTPURLResponse {
+                    if http.statusCode == 200,
+                       let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] {
+                        rawArr = arr
+                        break
+                    }
+                    if [401, 403, 404].contains(http.statusCode) {
+                        break
+                    }
                 }
             }
             guard hubSearchSeq == seq else { return }
@@ -1157,27 +1173,38 @@ extension StudioViewModel {
 
         // Offline / direct HuggingFace API fallback
         let customDetailHost = ep.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        var detailHosts: [String] = []
-        if customDetailHost.hasPrefix("http://") || customDetailHost.hasPrefix("https://") {
-            detailHosts.append(customDetailHost)
+        var detailHostEntries: [(host: String, allowAuth: Bool)] = []
+        if customDetailHost.hasPrefix("https://"),
+           let parsedCustom = URL(string: customDetailHost),
+           let h = parsedCustom.host?.lowercased(),
+           !h.isEmpty, h != "localhost", !h.hasPrefix("127."), !h.hasPrefix("169.254."), h != "::1" {
+            detailHostEntries.append((customDetailHost, true))
         }
-        for fh in ["https://huggingface.co", "https://hf-mirror.com"] where !detailHosts.contains(fh) {
-            detailHosts.append(fh)
+        if !detailHostEntries.contains(where: { $0.host == "https://huggingface.co" }) {
+            detailHostEntries.append(("https://huggingface.co", true))
+        }
+        if !detailHostEntries.contains(where: { $0.host == "https://hf-mirror.com" }) {
+            detailHostEntries.append(("https://hf-mirror.com", false))
         }
         var metaObj: [String: Any]? = nil
-        for host in detailHosts {
-            guard let url = URL(string: "\(host)/api/models/\(cleanId)?blobs=true") else { continue }
+        for entry in detailHostEntries {
+            guard let url = URL(string: "\(entry.host)/api/models/\(cleanId)?blobs=true") else { continue }
             var req = URLRequest(url: url)
             req.timeoutInterval = 12
             req.setValue("EpochDesk-macOS/0.1.0", forHTTPHeaderField: "User-Agent")
-            if !tok.isEmpty {
+            if !tok.isEmpty && entry.allowAuth {
                 req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
             }
             if let (data, resp) = try? await URLSession.shared.data(for: req),
-               (resp as? HTTPURLResponse)?.statusCode == 200,
-               let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
-                metaObj = dict
-                break
+               let http = resp as? HTTPURLResponse {
+                if http.statusCode == 200,
+                   let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                    metaObj = dict
+                    break
+                }
+                if [401, 403, 404].contains(http.statusCode) {
+                    break
+                }
             }
         }
         guard hubDetailSeq == seq else { return }
@@ -1266,19 +1293,24 @@ extension StudioViewModel {
         let detailFit = classifyVramFit(estVramGB: sizing.estVramGb, targetVramGB: targetVram)
 
         var readmeExcerpt = ""
-        for host in detailHosts {
-            guard let rURL = URL(string: "\(host)/\(rid)/raw/main/README.md") else { continue }
+        for entry in detailHostEntries {
+            guard let rURL = URL(string: "\(entry.host)/\(rid)/raw/main/README.md") else { continue }
             var rReq = URLRequest(url: rURL)
             rReq.timeoutInterval = 6
             rReq.setValue("EpochDesk-macOS/0.1.0", forHTTPHeaderField: "User-Agent")
-            if !tok.isEmpty {
+            if !tok.isEmpty && entry.allowAuth {
                 rReq.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
             }
             if let (rData, rResp) = try? await URLSession.shared.data(for: rReq),
-               (rResp as? HTTPURLResponse)?.statusCode == 200,
-               let rawMd = String(data: rData.prefix(32768), encoding: .utf8) {
-                readmeExcerpt = cleanHFReadmeExcerpt(rawMd)
-                if !readmeExcerpt.isEmpty { break }
+               let http = rResp as? HTTPURLResponse {
+                if http.statusCode == 200,
+                   let rawMd = String(data: rData.prefix(32768), encoding: .utf8) {
+                    readmeExcerpt = cleanHFReadmeExcerpt(rawMd)
+                    if !readmeExcerpt.isEmpty { break }
+                }
+                if [401, 403, 404].contains(http.statusCode) {
+                    break
+                }
             }
         }
 

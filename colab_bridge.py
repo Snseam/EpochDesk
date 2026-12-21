@@ -2164,6 +2164,8 @@ def _build_colab_model_download_code(
         "            'stdout': (_p.stdout or '')[-4000:],\n"
         "            'stderr': (_p.stderr or '')[-2000:],\n"
         "        }\n"
+        "        if _p.returncode != 0:\n"
+        "            _res['error'] = ((_p.stderr or '').strip() or (_p.stdout or '').strip() or f'Download exited with code {_p.returncode}')[-2000:]\n"
         "    except subprocess.TimeoutExpired as _te:\n"
         "        _out = _te.stdout.decode('utf-8', 'replace') if isinstance(_te.stdout, bytes) else (_te.stdout or '')\n"
         "        _err = _te.stderr.decode('utf-8', 'replace') if isinstance(_te.stderr, bytes) else (_te.stderr or '')\n"
@@ -2282,6 +2284,11 @@ def cmd_model_download(
                     rt.stop()
                 except Exception:
                     pass
+        def _scrub(val: str) -> str:
+            if eff_token and val:
+                return val.replace(eff_token, "[REDACTED]")
+            return val
+
         for out in reversed(outputs):
             for ln in (out.get("text") or "").splitlines():
                 if ln.startswith("__EPOCHDESK_DL_JSON__"):
@@ -2292,12 +2299,17 @@ def cmd_model_download(
                     if isinstance(payload, dict):
                         payload["source"] = detected_src
                         payload["repo_id"] = clean_repo
+                        for k in ("stdout", "stderr", "error"):
+                            if isinstance(payload.get(k), str):
+                                payload[k] = _scrub(payload[k])
                         print(json.dumps(payload, ensure_ascii=False))
                         return
-        err_msg = _extract_colab_error(outputs, "No download response returned")
+        err_msg = _scrub(_extract_colab_error(outputs, "No download response returned"))
         print(json.dumps({"ok": False, "source": detected_src, "repo_id": clean_repo, "error": err_msg}, ensure_ascii=False))
     except Exception as e:
-        print(json.dumps({"ok": False, "source": source, "repo_id": repo_id, "error": str(e)}, ensure_ascii=False))
+        eff_tok_err = (token or os.environ.get("EPOCHDESK_HUB_TOKEN", "")).strip()
+        msg = str(e).replace(eff_tok_err, "[REDACTED]") if eff_tok_err else str(e)
+        print(json.dumps({"ok": False, "source": source, "repo_id": repo_id, "error": msg}, ensure_ascii=False))
 
 
 def cmd_upload(local_path: str, remote_path: str):

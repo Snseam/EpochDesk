@@ -410,7 +410,9 @@ def search_huggingface_models(
                     break
             except urllib.error.HTTPError as he:
                 code = he.code
-                he.close()
+                if getattr(he, "fp", None) is not None:
+                    with contextlib.suppress(Exception):
+                        he.close()
                 if code in (401, 403, 404):
                     break
                 continue
@@ -492,7 +494,9 @@ def fetch_huggingface_model_detail(
                 break
         except urllib.error.HTTPError as he:
             last_http_code = he.code
-            he.close()
+            if getattr(he, "fp", None) is not None:
+                with contextlib.suppress(Exception):
+                    he.close()
             if last_http_code in (401, 403, 404):
                 break
             continue
@@ -1340,16 +1344,17 @@ def build_serve_shell_script(
             q_tag = shlex.quote(model_tag)
             ready_msg = shlex.quote(f"[EpochDesk] Ollama model ready: {model_tag}")
             return (
-                f"export OLLAMA_HOST={shlex.quote(f'{host}:{port_i}')}; "
+                f"export OLLAMA_HOST={shlex.quote(f'{host}:{port_i}')} && "
                 f'mkdir -p "$HOME/.cache/epochdesk" && '
-                f'OLLAMA_LOG=$(mktemp "$HOME/.cache/epochdesk/ollama_XXXXXX.log") && '
+                f'OLLAMA_LOG=$(mktemp "$HOME/.cache/epochdesk/ollama_log_XXXXXX") && '
                 f'MODELFILE=$(mktemp "$HOME/.cache/epochdesk/Modelfile_XXXXXX") && '
-                f'ollama serve >"$OLLAMA_LOG" 2>&1 & OLLAMA_PID=$!; '
+                f'{{ ollama serve >"$OLLAMA_LOG" 2>&1 & OLLAMA_PID=$!; '
                 f"trap 'kill \"$OLLAMA_PID\" 2>/dev/null || true; rm -f \"$MODELFILE\"' EXIT INT TERM; "
-                f'i=0; while [ "$i" -lt 30 ]; do ollama list >/dev/null 2>&1 && break; sleep 0.5; i=$((i+1)); done; '
+                f'i=0; while [ "$i" -lt 30 ]; do ollama list >/dev/null 2>&1 && break; '
+                f'kill -0 "$OLLAMA_PID" 2>/dev/null || break; sleep 0.5; i=$((i+1)); done; '
                 f"printf 'FROM %s\\n' {q_target} > \"$MODELFILE\" && "
                 f'ollama create {q_tag} -f "$MODELFILE" && '
-                f'echo {ready_msg} && wait "$OLLAMA_PID"'
+                f'echo {ready_msg} && wait "$OLLAMA_PID"; }}'
             )
         return f"export OLLAMA_HOST={shlex.quote(f'{host}:{port_i}')}; ollama serve{extra_suffix}"
 

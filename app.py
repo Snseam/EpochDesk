@@ -3355,14 +3355,9 @@ def _get_model_dirs(model_id: str) -> Tuple[Optional[str], str, str]:
     nvme_dir = os.path.join(os.getcwd(), "models", repo_sub)
     drive_dir = os.path.join(MODEL_BASE_ROOT, repo_sub)
     if not os.path.isdir(drive_dir):
-        for fb in (
-            os.path.join(MODEL_BASE_ROOT, slug_sub),
-            os.path.join("/content/EpochDesk_Models", repo_sub),
-            os.path.join("/content/EpochDesk_Models", slug_sub),
-        ):
-            if os.path.isdir(fb):
-                drive_dir = fb
-                break
+        slug_drive = os.path.join(MODEL_BASE_ROOT, slug_sub)
+        if os.path.isdir(slug_drive):
+            drive_dir = slug_drive
     if not os.path.isdir(nvme_dir):
         for fb in (
             os.path.join(os.getcwd(), "models", slug_sub),
