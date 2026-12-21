@@ -461,15 +461,17 @@ struct ServicesDrawerView: View {
                 ) {
                     VStack(alignment: .leading, spacing: 6) {
                         if vm.comfyRunning {
+                            let comfyTabURL = vm.localGatewayRunning ? vm.comfyGatewayBaseURL : vm.comfyPublicURL
                             HStack(spacing: 6) {
                                 StatusDot(color: .green)
                                 Text("Colab ComfyUI")
                                     .font(.system(size: 11, weight: .semibold))
                                 Spacer()
                                 Button(L("中栏打开", "Tab")) {
-                                    vm.openResearchTab(title: "ComfyUI", url: vm.comfyGatewayBaseURL)
+                                    vm.openResearchTab(title: "ComfyUI", url: comfyTabURL)
                                 }
                                 .controlSize(.mini)
+                                .disabled(comfyTabURL.isEmpty)
                                 Button(L("浏览器", "Web")) {
                                     vm.openComfyUIInBrowser()
                                 }
@@ -478,24 +480,29 @@ struct ServicesDrawerView: View {
                         }
 
                         ForEach(vm.sshServeSessions) { sess in
+                            let hasLocalURL = !sess.local_url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                             HStack(spacing: 6) {
                                 StatusDot(color: .green)
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text("\(sess.engine.uppercased()) · \(sess.model_name)")
                                         .font(.system(size: 10.5, weight: .semibold))
                                         .lineLimit(1)
-                                    Text(sess.local_url)
+                                    Text(hasLocalURL
+                                         ? sess.local_url
+                                         : L("远端 :\(sess.remote_port)（未转发）", "Remote :\(sess.remote_port) (unforwarded)"))
                                         .font(.system(size: 9.5, design: .monospaced))
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
                                 }
                                 Spacer()
-                                quickCopyPill(L("复制", "Copy"), value: sess.local_url)
-                                if sess.engine == SSHServeEngine.comfyui.rawValue {
-                                    Button(L("打开", "Open")) {
-                                        vm.openResearchTab(title: "ComfyUI (\(sess.host))", url: sess.local_url)
+                                if hasLocalURL {
+                                    quickCopyPill(L("复制", "Copy"), value: sess.local_url)
+                                    if sess.engine == SSHServeEngine.comfyui.rawValue {
+                                        Button(L("打开", "Open")) {
+                                            vm.openResearchTab(title: "ComfyUI (\(sess.host))", url: sess.local_url)
+                                        }
+                                        .controlSize(.mini)
                                     }
-                                    .controlSize(.mini)
                                 }
                                 Button {
                                     Task { await vm.stopSSHServeSession(sess) }

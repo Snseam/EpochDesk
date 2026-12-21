@@ -68,7 +68,11 @@ extension StudioViewModel {
         let rawName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanRepo.isEmpty || !rawName.isEmpty else { return false }
 
-        let finalRepo = cleanRepo.isEmpty ? rawName : cleanRepo
+        let effSource = detectEffectiveHubSource(for: cleanRepo, fallback: source)
+        let normalizedRepo = cleanRepo.isEmpty
+            ? rawName
+            : (effSource == .modelscope ? normalizeModelScopeRepoId(cleanRepo) : normalizeHFRepoId(cleanRepo))
+        let finalRepo = normalizedRepo.isEmpty ? rawName : normalizedRepo
         let finalName = rawName.isEmpty
             ? String(finalRepo.split(separator: "/").last ?? Substring(finalRepo))
             : rawName
@@ -135,8 +139,8 @@ extension StudioViewModel {
             repoId: finalRepo,
             badgeZh: cleanBadge.isEmpty ? defaultBadgeZh : cleanBadge,
             badgeEn: cleanBadge.isEmpty ? defaultBadgeEn : cleanBadge,
-            summaryZh: "外部目录模型 [\(source.shortTag)] \(finalRepo)",
-            summaryEn: "Catalog model [\(source.shortTag)] \(finalRepo)",
+            summaryZh: "外部目录模型 [\(effSource.shortTag)] \(finalRepo)",
+            summaryEn: "Catalog model [\(effSource.shortTag)] \(finalRepo)",
             approxSizeGB: max(0.0, approxSizeGB),
             icon: iconName,
             modality: modality,
@@ -145,7 +149,7 @@ extension StudioViewModel {
             defaultFiles: [],
             includePattern: includePattern.trimmingCharacters(in: .whitespacesAndNewlines),
             isCustom: false,
-            hubSource: source.rawValue
+            hubSource: effSource.rawValue
         )
 
         externalModelsCatalog.append(newSpec)
@@ -155,10 +159,14 @@ extension StudioViewModel {
             "已添加模型「\(finalName)」并写入 models.json。",
             "Added model '\(finalName)' and saved to models.json."
         )
-        liveConsoleLines.append(L(
-            "[模型目录] 新增模型: \(finalName) (\(finalRepo))",
-            "[Model Catalog] Added model: \(finalName) (\(finalRepo))"
-        ))
+        appendLocalLog(
+            source: .modelHub,
+            level: .success,
+            message: L(
+                "[模型目录] 新增模型: \(finalName) (\(finalRepo))",
+                "[Model Catalog] Added model: \(finalName) (\(finalRepo))"
+            )
+        )
         return true
     }
 
@@ -180,10 +188,14 @@ extension StudioViewModel {
             "已从列表移除「\(spec.name)」并同步更新 models.json（可在「设置 → 模型目录」恢复默认）。",
             "Removed '\(spec.name)' and saved to models.json (restore defaults in Settings → Model Catalog)."
         )
-        liveConsoleLines.append(L(
-            "[模型目录] 已移除模型: \(spec.name) (\(spec.repoId))",
-            "[Model Catalog] Removed model: \(spec.name) (\(spec.repoId))"
-        ))
+        appendLocalLog(
+            source: .modelHub,
+            level: .info,
+            message: L(
+                "[模型目录] 已移除模型: \(spec.name) (\(spec.repoId))",
+                "[Model Catalog] Removed model: \(spec.name) (\(spec.repoId))"
+            )
+        )
     }
 
     func moveCatalogModel(_ spec: OpenModelSpec, offset: Int) {
@@ -1036,7 +1048,11 @@ extension StudioViewModel {
         }
     }
 
-    func runSSHBridgeCommand(_ args: [String], timeoutSec: TimeInterval = 45) async -> String {
+    func runSSHBridgeCommand(
+        _ args: [String],
+        timeoutSec: TimeInterval = 45,
+        extraEnv: [String: String] = [:]
+    ) async -> String {
         let script = sshBridgeScriptPath
         guard FileManager.default.fileExists(atPath: script) else { return "" }
         let pyBin = await ensureBridgePythonBin(installIfMissing: false)
@@ -1044,21 +1060,16 @@ extension StudioViewModel {
             ?? "/usr/bin/python3"
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                let proc = Process()
-                proc.executableURL = URL(fileURLWithPath: pyBin)
-                proc.arguments = [script] + args
-                let outPipe = Pipe()
-                proc.standardOutput = outPipe
-                proc.standardError = FileHandle.nullDevice
-                do {
-                    try proc.run()
-                    let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-                    proc.waitUntilExit()
-                    let out = String(data: data, encoding: .utf8) ?? ""
-                    continuation.resume(returning: Self.extractJSONPayload(from: out))
-                } catch {
+                guard let raw = Self.runProcessCapturingStdout(
+                    executablePath: pyBin,
+                    arguments: [script] + args,
+                    timeoutSec: timeoutSec,
+                    extraEnv: extraEnv
+                ) else {
                     continuation.resume(returning: "")
+                    return
                 }
+                continuation.resume(returning: Self.extractJSONPayload(from: raw))
             }
         }
     }
@@ -1074,6 +1085,8 @@ extension StudioViewModel {
         if selectedSSHHostAlias.isEmpty || !sshHosts.contains(where: { $0.alias == selectedSSHHostAlias }),
            let first = sshHosts.first {
             selectedSSHHostAlias = first.alias
+        } else {
+            loadSSHModelDestDirForCurrentHost()
         }
         await refreshSSHForwards()
     }
@@ -1136,10 +1149,18 @@ extension StudioViewModel {
         stopSSHStatusPolling()
         if !host.isEmpty {
             _ = await runSSHBridgeCommand(["disconnect", "--host", host])
+            sshServeSessions.removeAll { $0.host == host }
+        } else {
+            sshServeSessions.removeAll()
         }
         sshConnected = false
+        sshEnvSeq += 1
+        sshLocalModelsSeq += 1
+        isProbingSSHEnv = false
+        isLoadingSSHModels = false
         sshEnvInfo = nil
         sshLocalModels = []
+        lastSSHDownloadTmux = ""
         sshConnectedAt = nil
         sshUptimeSeconds = 0
         sshGPUs = []
@@ -1190,6 +1211,12 @@ extension StudioViewModel {
         sshDiskFreeGB = decoded.disk_free_gb ?? 0.0
         sshDiskTotalGB = decoded.disk_total_gb ?? 0.0
         sshTmuxSessions = decoded.tmux_sessions ?? []
+        if let activeTmux = decoded.tmux_sessions {
+            let activeNames = Set(activeTmux.map(\.name))
+            sshServeSessions.removeAll { sess in
+                sess.host == host && !activeNames.contains(sess.tmux_session)
+            }
+        }
         sshSlurmJobs = decoded.slurm_jobs ?? []
         if let envs = decoded.conda_envs {
             sshCondaEnvs = envs
@@ -1271,12 +1298,22 @@ extension StudioViewModel {
         guard let data = out.data(using: .utf8),
               let decoded = try? JSONDecoder().decode(SSHTmuxTailResponse.self, from: data),
               decoded.ok == true else {
-            liveConsoleLines.append("[tmux:\(name)] 无法拉取日志")
+            appendLocalLog(
+                source: .ssh,
+                level: .error,
+                message: "[tmux:\(name)] " + L("无法拉取日志", "Failed to fetch logs")
+            )
             return
         }
-        liveConsoleLines.append("──── [SSH \(host) · tmux:\(name)] ────")
+        appendLocalLog(
+            source: .ssh,
+            level: .info,
+            message: "──── [SSH \(host) · tmux:\(name)] ────"
+        )
         for line in (decoded.output ?? "").components(separatedBy: .newlines) {
-            liveConsoleLines.append(line)
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            appendLocalLog(source: .ssh, level: LogLevel.infer(from: trimmed), message: trimmed)
         }
     }
 
@@ -1318,6 +1355,7 @@ extension StudioViewModel {
 
     func stopSSHForward(id: String) async {
         _ = await runSSHBridgeCommand(["forward_stop", "--id", id])
+        sshServeSessions.removeAll { $0.forward_id == id }
         await refreshSSHForwards()
     }
 }

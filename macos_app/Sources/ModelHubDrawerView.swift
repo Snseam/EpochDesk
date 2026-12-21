@@ -13,7 +13,6 @@ struct ModelHubDrawerView: View {
     @State private var inlineRepo: String = ""
     @State private var inlineSource: ModelHubSource = .huggingface
     @State private var inlineModality: ModelModality = .llmVLM
-    @State private var inlineSize: String = ""
     @State private var inlinePattern: String = ""
     @State private var showFileList: Bool = false
     @State private var copiedHint: String = ""
@@ -197,20 +196,18 @@ struct ModelHubDrawerView: View {
                 .controlSize(.mini)
                 Spacer()
                 Button(L("添加", "Add")) {
-                    let sz = Double(inlineSize.trimmingCharacters(in: .whitespaces)) ?? 0.0
                     if vm.addCatalogModelDirectly(
                         name: inlineName,
                         repoId: inlineRepo,
                         modality: inlineModality,
                         badge: inlinePattern,
-                        approxSizeGB: sz,
+                        approxSizeGB: 0.0,
                         source: inlineSource,
                         includePattern: inlinePattern
                     ) {
                         inlineName = ""
                         inlineRepo = ""
                         inlinePattern = ""
-                        inlineSize = ""
                         withAnimation(.easeInOut(duration: 0.14)) { showInlineAdd = false }
                     }
                 }
@@ -229,83 +226,87 @@ struct ModelHubDrawerView: View {
         let isLoaded = vm.loadedModelIds.contains(spec.id) || (vm.loadedModelId == spec.id && vm.modelLoaded)
         let isMS = spec.resolvedSource == .modelscope
 
-        return Button {
-            withAnimation(.easeInOut(duration: 0.14)) {
-                vm.switchSelectedModel(spec)
-            }
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: spec.icon)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(isSelected ? .white : (isMS ? Color.purple : Color.accentColor))
-                    .frame(width: 24, height: 24)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6)
-                            .fill(isSelected ? (isMS ? Color.purple : Color.accentColor) : (isMS ? Color.purple : Color.accentColor).opacity(0.12))
-                    )
+        return HStack(spacing: 6) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.14)) {
+                    vm.switchSelectedModel(spec)
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: spec.icon)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(isSelected ? .white : (isMS ? Color.purple : Color.accentColor))
+                        .frame(width: 24, height: 24)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(isSelected ? (isMS ? Color.purple : Color.accentColor) : (isMS ? Color.purple : Color.accentColor).opacity(0.12))
+                        )
 
-                VStack(alignment: .leading, spacing: 1.5) {
-                    HStack(spacing: 4) {
-                        Text(spec.name)
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        Text(spec.resolvedSource.shortTag)
-                            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                            .foregroundStyle(isMS ? Color.purple : Color.accentColor)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 0.5)
-                            .background(Capsule().fill((isMS ? Color.purple : Color.accentColor).opacity(0.14)))
-                        if spec.modality == .comfyUI && vm.comfyRunning {
-                            Text(L("在线", "Live"))
-                                .font(.system(size: 8.5, weight: .bold))
-                                .foregroundStyle(.green)
+                    VStack(alignment: .leading, spacing: 1.5) {
+                        HStack(spacing: 4) {
+                            Text(spec.name)
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text(spec.resolvedSource.shortTag)
+                                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(isMS ? Color.purple : Color.accentColor)
                                 .padding(.horizontal, 4)
                                 .padding(.vertical, 0.5)
-                                .background(Capsule().fill(Color.green.opacity(0.15)))
-                        } else if isLoaded {
-                            Text(L("显存", "VRAM"))
-                                .font(.system(size: 8.5, weight: .bold))
-                                .foregroundStyle(.green)
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 0.5)
-                                .background(Capsule().fill(Color.green.opacity(0.15)))
+                                .background(Capsule().fill((isMS ? Color.purple : Color.accentColor).opacity(0.14)))
+                            if spec.modality == .comfyUI && vm.comfyRunning {
+                                Text(L("在线", "Live"))
+                                    .font(.system(size: 8.5, weight: .bold))
+                                    .foregroundStyle(.green)
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 0.5)
+                                    .background(Capsule().fill(Color.green.opacity(0.15)))
+                            } else if isLoaded {
+                                Text(L("显存", "VRAM"))
+                                    .font(.system(size: 8.5, weight: .bold))
+                                    .foregroundStyle(.green)
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 0.5)
+                                    .background(Capsule().fill(Color.green.opacity(0.15)))
+                            }
                         }
+                        Text(spec.repoId)
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                     }
-                    Text(spec.repoId)
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
 
-                Spacer(minLength: 2)
-
-                if vm.allAvailableModels.count > 1 {
-                    Button {
-                        Task { await vm.removeModelFromList(spec) }
-                    } label: {
-                        Image(systemName: "trash")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary.opacity(0.7))
-                    }
-                    .buttonStyle(.plain)
-                    .help(L("从列表移除", "Remove from list"))
+                    Spacer(minLength: 2)
                 }
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 5)
-            .background(
-                RoundedRectangle(cornerRadius: 7.5)
-                    .fill(isSelected ? Color.accentColor.opacity(0.10) : palette.inputFill.opacity(0.65))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 7.5)
-                    .strokeBorder(isSelected ? Color.accentColor.opacity(0.5) : Color.clear, lineWidth: 1)
-            )
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+
+            if vm.allAvailableModels.count > 1 {
+                Button {
+                    Task { await vm.removeModelFromList(spec) }
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary.opacity(0.7))
+                        .frame(width: 20, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(L("从列表移除", "Remove from list"))
+            }
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 7.5)
+                .fill(isSelected ? Color.accentColor.opacity(0.10) : palette.inputFill.opacity(0.65))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7.5)
+                .strokeBorder(isSelected ? Color.accentColor.opacity(0.5) : Color.clear, lineWidth: 1)
+        )
     }
 
     private var coResidentVRAMSection: some View {
@@ -322,6 +323,7 @@ struct ModelHubDrawerView: View {
                     .buttonStyle(.borderless)
                     .font(.system(size: 9.5, weight: .medium))
                     .foregroundStyle(.red)
+                    .disabled(vm.isUnloadingModel)
                 }
             }
             ForEach(vm.loadedModelsDetail) { item in
@@ -344,6 +346,7 @@ struct ModelHubDrawerView: View {
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
+                    .disabled(vm.isUnloadingModel)
                 }
                 .padding(.horizontal, 6)
                 .padding(.vertical, 3.5)
@@ -500,6 +503,7 @@ struct ModelHubDrawerView: View {
                                 Image(systemName: "eject.fill")
                             }
                             .controlSize(.small)
+                            .disabled(vm.isUnloadingModel)
                             .help(L("从显存卸载", "Unload from VRAM"))
                         }
                     }
@@ -752,6 +756,7 @@ struct ModelHubDrawerView: View {
             ) {
                 VStack(spacing: 6) {
                     ForEach(vm.sshServeSessions) { sess in
+                        let hasLocalURL = !sess.local_url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 5) {
                                 StatusDot(color: .green)
@@ -772,17 +777,21 @@ struct ModelHubDrawerView: View {
                                 .buttonStyle(.plain)
                             }
                             HStack(spacing: 5) {
-                                Text(sess.local_url)
+                                Text(hasLocalURL
+                                     ? sess.local_url
+                                     : L("远端 :\(sess.remote_port)（未建立本地转发）", "Remote :\(sess.remote_port) (unforwarded)"))
                                     .font(.system(size: 10, design: .monospaced))
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
                                 Spacer()
-                                copyChip(L("复制 URL", "Copy URL"), text: sess.local_url, id: "srv_\(sess.id)")
-                                if sess.engine == SSHServeEngine.comfyui.rawValue {
-                                    Button(L("打开画布", "Open")) {
-                                        vm.openResearchTab(title: "ComfyUI (\(sess.host))", url: sess.local_url)
+                                if hasLocalURL {
+                                    copyChip(L("复制 URL", "Copy URL"), text: sess.local_url, id: "srv_\(sess.id)")
+                                    if sess.engine == SSHServeEngine.comfyui.rawValue {
+                                        Button(L("打开画布", "Open")) {
+                                            vm.openResearchTab(title: "ComfyUI (\(sess.host))", url: sess.local_url)
+                                        }
+                                        .controlSize(.mini)
                                     }
-                                    .controlSize(.mini)
                                 }
                             }
                         }
@@ -918,10 +927,28 @@ struct ModelHubDrawerView: View {
                             .font(.system(size: 10))
                         Spacer()
                         Button {
-                            let rPort = Int(servePortInput) ?? selectedServeEngine.defaultPort
-                            let lPort = Int(serveLocalPortInput) ?? (rPort >= 10000 ? rPort : rPort + 10000)
+                            let parsedRemote = Int(servePortInput.trimmingCharacters(in: .whitespacesAndNewlines))
+                            let parsedLocal = Int(serveLocalPortInput.trimmingCharacters(in: .whitespacesAndNewlines))
+                            guard let rPort = parsedRemote, (1...65535).contains(rPort) else {
+                                let msg = L("远端端口无效，请输入 1–65535 之间的整数", "Invalid remote port: enter an integer between 1 and 65535")
+                                vm.statusMessage = msg
+                                vm.appendLocalLog(source: .modelHub, level: .error, message: msg)
+                                return
+                            }
+                            let lPort: Int
+                            if serveAutoForward {
+                                guard let validLocal = parsedLocal, (1...65535).contains(validLocal) else {
+                                    let msg = L("本地映射端口无效，请输入 1–65535 之间的整数", "Invalid local port: enter an integer between 1 and 65535")
+                                    vm.statusMessage = msg
+                                    vm.appendLocalLog(source: .modelHub, level: .error, message: msg)
+                                    return
+                                }
+                                lPort = validLocal
+                            } else {
+                                lPort = parsedLocal.flatMap { (1...65535).contains($0) ? $0 : nil } ?? rPort
+                            }
                             Task {
-                                await vm.serveModelOnSSH(
+                                let ok = await vm.serveModelOnSSH(
                                     engine: selectedServeEngine,
                                     modelName: item.name,
                                     modelPath: item.path,
@@ -932,7 +959,9 @@ struct ModelHubDrawerView: View {
                                     extraArgs: serveExtraArgsInput,
                                     autoForward: serveAutoForward
                                 )
-                                expandedServeModelPath = nil
+                                if ok {
+                                    expandedServeModelPath = nil
+                                }
                             }
                         } label: {
                             HStack(spacing: 4) {

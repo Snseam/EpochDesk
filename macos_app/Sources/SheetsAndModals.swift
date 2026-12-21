@@ -655,21 +655,27 @@ struct AddCustomHFModelMacSheet: View {
         ("image_video", "生图 / 视频", "Image / Video"),
     ]
 
-    private var filteredTrendingModels: [HFTrendingModelItem] {
-        let q = trendingFilterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return vm.trendingHFModels }
-        return vm.trendingHFModels.filter {
-            $0.repo_id.lowercased().contains(q)
-                || $0.name.lowercased().contains(q)
-                || $0.pipeline_tag.lowercased().contains(q)
-        }
-    }
-
     var body: some View {
         let palette = StudioPalette(colorScheme: colorScheme)
         Group {
             if vm.showHFModelDetailOverlay {
-                HFModelDetailMacOverlayView(vm: vm)
+                HFModelDetailMacOverlayView(vm: vm) { query in
+                    trendingFilterText = query
+                    vm.trendingHFCategory = "all"
+                    vm.showHFModelDetailOverlay = false
+                    if vm.activeHubBrowseSource != .modelscope {
+                        vm.activeHubBrowseSource = .modelscope
+                    } else {
+                        Task {
+                            await vm.fetchHubTrendingModels(
+                                source: .modelscope,
+                                category: "all",
+                                searchQuery: query,
+                                forceRefresh: true
+                            )
+                        }
+                    }
+                }
             } else {
                 mainFormView
             }
@@ -880,7 +886,9 @@ struct AddCustomHFModelMacSheet: View {
                                                 Image(systemName: "lock.fill")
                                                     .font(.system(size: 9.5))
                                                     .foregroundStyle(.orange)
-                                                    .help(L("受限模型 (Gated Repo)：需填写 HF Token 并同意协议", "Gated repo: requires HF Token & license agreement"))
+                                                    .help(item.resolvedSource == .modelscope
+                                                          ? L("受限模型 (Gated Repo)：需填写 ModelScope Token 并同意协议", "Gated repo: requires ModelScope Token & license agreement")
+                                                          : L("受限模型 (Gated Repo)：需填写 HF Token 并同意协议", "Gated repo: requires HF Token & license agreement"))
                                             }
                                             Text(item.name)
                                                 .font(.system(size: 11.5, weight: .bold))
@@ -1172,7 +1180,7 @@ struct AddCustomHFModelMacSheet: View {
                     .buttonStyle(.borderedProminent)
                     .tint(.purple)
                     .controlSize(.large)
-                    .disabled(vm.customRepoInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(vm.sshModelDownloading || vm.customRepoInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
 
                 if vm.isConnected {
@@ -1195,13 +1203,15 @@ struct AddCustomHFModelMacSheet: View {
 
 struct HFModelDetailMacOverlayView: View {
     @ObservedObject var vm: StudioViewModel
+    let onFindOnModelScope: (String) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if vm.isLoadingHFModelDetail {
+                let hubName = vm.activeHubDetailSource.displayName
                 VStack(spacing: 12) {
                     ProgressView()
-                    Text(L("正在从 HuggingFace Hub 解析模型详情、张量参数与分片体积...", "Inspecting HuggingFace model metadata, tensor parameters & weight shards..."))
+                    Text(L("正在从 \(hubName) 解析模型详情、张量参数与分片体积...", "Inspecting \(hubName) model metadata, tensor parameters & weight shards..."))
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                     Button(L("返回模型列表", "Back to List")) {
@@ -1279,11 +1289,7 @@ struct HFModelDetailMacOverlayView: View {
                     let isMSDetail = (d.source?.lowercased() == "modelscope")
                     if !isMSDetail {
                         Button {
-                            vm.activeHubBrowseSource = .modelscope
-                            vm.showHFModelDetailOverlay = false
-                            Task {
-                                await vm.fetchHubTrendingModels(source: .modelscope, category: "all", searchQuery: d.name, forceRefresh: true)
-                            }
+                            onFindOnModelScope(d.name)
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: "sparkle.magnifyingglass")
@@ -1457,6 +1463,66 @@ struct HFModelDetailMacOverlayView: View {
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
                 }
+            } else {
+                VStack(spacing: 12) {
+                    HStack {
+                        Spacer()
+                        Button {
+                            vm.showHFModelDetailOverlay = false
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 17))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Spacer()
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 26))
+                        .foregroundStyle(.orange)
+                    Text(L("未能加载模型详情", "Failed to Load Model Details"))
+                        .font(.system(size: 14, weight: .bold))
+                    Text(L(
+                        "请检查网络连接、确认仓库 ID (\(vm.activeHubDetailRepoId.isEmpty ? "-" : vm.activeHubDetailRepoId)) 是否正确，或在表单中填写对应的 \(vm.activeHubDetailSource.displayName) Token 后重试。",
+                        "Check your network, verify Repo ID (\(vm.activeHubDetailRepoId.isEmpty ? "-" : vm.activeHubDetailRepoId)), or add a \(vm.activeHubDetailSource.displayName) Token for gated/private repos and retry."
+                    ))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 28)
+
+                    HStack(spacing: 10) {
+                        Button {
+                            vm.showHFModelDetailOverlay = false
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "chevron.left")
+                                Text(L("返回模型列表", "Back to List"))
+                            }
+                        }
+                        .controlSize(.regular)
+
+                        if !vm.activeHubDetailRepoId.isEmpty {
+                            Button {
+                                Task {
+                                    await vm.fetchHubModelDetail(
+                                        source: vm.activeHubDetailSource,
+                                        repoId: vm.activeHubDetailRepoId
+                                    )
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "arrow.clockwise")
+                                    Text(L("重试", "Retry"))
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.regular)
+                        }
+                    }
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, minHeight: 360)
             }
         }
     }

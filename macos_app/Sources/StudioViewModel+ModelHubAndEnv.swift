@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Darwin
 
 // MARK: - StudioViewModel 扩展：Activity Rail、结构化运行日志、可配置环境探测、HF+魔搭双源模型中心与 SSH 多引擎部署
 
@@ -60,19 +61,55 @@ extension StudioViewModel {
 
     func syncRemoteColabConsoleLines(_ lines: [String]) {
         let cleaned = lines.map { stripEmoji($0) }.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-        guard cleaned != lastSyncedRemoteColabLines else { return }
-        lastSyncedRemoteColabLines = cleaned
-        remoteColabLogEntries = cleaned.map { line in
-            ConsoleLogEntry(timestamp: "", source: .colab, level: LogLevel.infer(from: line), message: line, isRemoteStream: true)
+        lastRawRemoteColabLines = cleaned
+
+        let visible: [String]
+        if !clearedRemoteColabLines.isEmpty {
+            if cleaned.count >= clearedRemoteColabLines.count
+                && cleaned.prefix(clearedRemoteColabLines.count).elementsEqual(clearedRemoteColabLines) {
+                visible = Array(cleaned.dropFirst(clearedRemoteColabLines.count))
+            } else {
+                clearedRemoteColabLines.removeAll()
+                visible = cleaned
+            }
+        } else {
+            visible = cleaned
         }
+
+        guard visible != lastSyncedRemoteColabLines else { return }
+        lastSyncedRemoteColabLines = visible
+
+        var updated: [ConsoleLogEntry] = []
+        updated.reserveCapacity(visible.count)
+        let existing = remoteColabLogEntries
+        var prefixMatches = true
+        for (idx, line) in visible.enumerated() {
+            if prefixMatches && idx < existing.count && existing[idx].message == line {
+                updated.append(existing[idx])
+            } else {
+                prefixMatches = false
+                updated.append(
+                    ConsoleLogEntry(
+                        timestamp: "",
+                        source: .colab,
+                        level: LogLevel.infer(from: line),
+                        message: line,
+                        isRemoteStream: true
+                    )
+                )
+            }
+        }
+        remoteColabLogEntries = updated
     }
 
     func clearAllConsoleLogs() {
+        clearedRemoteColabLines = lastRawRemoteColabLines
         localLogEntries.removeAll()
         remoteColabLogEntries.removeAll()
         lastSyncedRemoteColabLines.removeAll()
         isSynchronizingLegacyConsole = true
         liveConsoleLines.removeAll()
+        syncedLegacyConsoleCount = 0
         isSynchronizingLegacyConsole = false
     }
 
@@ -147,8 +184,20 @@ extension StudioViewModel {
 
     // MARK: - 可配置远端环境与库版本探测（仅按需探测，绝不拖慢轮询）
 
+    var isColabEnvAvailable: Bool {
+        isConnected || (cliLoggedIn && activeVMCount > 0)
+    }
+
+    var shouldAutoProbeEnv: Bool {
+        showTopBarEnvBadges || showSidebarEnvCard || logEnvSummaryOnConnect
+    }
+
     var activeBackendEnvInfo: RemoteEnvironmentInfo? {
-        computeBackend == .ssh ? sshEnvInfo : colabEnvInfo
+        if computeBackend == .ssh {
+            guard let env = sshEnvInfo, env.host == selectedSSHHostAlias else { return nil }
+            return env
+        }
+        return colabEnvInfo
     }
 
     var parsedCustomEnvPackages: [String] {
@@ -167,10 +216,20 @@ extension StudioViewModel {
     }
 
     func probeColabEnvironment(force: Bool = false) async {
-        if !force && colabEnvInfo != nil { return }
-        guard !isProbingColabEnv else { return }
+        if !force {
+            guard shouldAutoProbeEnv else { return }
+            if colabEnvInfo != nil || didAttemptColabEnvProbe { return }
+        }
+        guard isColabEnvAvailable else { return }
+        didAttemptColabEnvProbe = true
+        colabEnvSeq += 1
+        let seq = colabEnvSeq
         isProbingColabEnv = true
-        defer { isProbingColabEnv = false }
+        defer {
+            if colabEnvSeq == seq {
+                isProbingColabEnv = false
+            }
+        }
 
         let extras = parsedCustomEnvPackages.joined(separator: ",")
         let base = normalizedBaseURL
@@ -186,6 +245,7 @@ extension StudioViewModel {
                    (resp as? HTTPURLResponse)?.statusCode == 200,
                    let decoded = try? JSONDecoder().decode(RemoteEnvironmentInfo.self, from: data),
                    decoded.ok == true {
+                    guard colabEnvSeq == seq, isColabEnvAvailable else { return }
                     colabEnvInfo = decoded
                     maybeLogEnvSummary(decoded)
                     return
@@ -203,6 +263,7 @@ extension StudioViewModel {
                let data = out.data(using: .utf8),
                let decoded = try? JSONDecoder().decode(RemoteEnvironmentInfo.self, from: data),
                decoded.ok == true {
+                guard colabEnvSeq == seq, isColabEnvAvailable else { return }
                 colabEnvInfo = decoded
                 maybeLogEnvSummary(decoded)
             }
@@ -212,22 +273,33 @@ extension StudioViewModel {
     func probeSSHEnvironment(force: Bool = false) async {
         let host = selectedSSHHostAlias.trimmingCharacters(in: .whitespacesAndNewlines)
         guard sshConnected, !host.isEmpty else { return }
-        if !force && sshEnvInfo?.host == host && (sshEnvInfo?.conda_env ?? "") == sshSelectedCondaEnv {
+        let targetConda = sshSelectedCondaEnv
+        if !force && sshEnvInfo?.host == host && (sshEnvInfo?.conda_env ?? "") == targetConda {
             return
         }
-        guard !isProbingSSHEnv else { return }
+        sshEnvSeq += 1
+        let seq = sshEnvSeq
         isProbingSSHEnv = true
-        defer { isProbingSSHEnv = false }
+        defer {
+            if sshEnvSeq == seq {
+                isProbingSSHEnv = false
+            }
+        }
 
         var args = ["env", "--host", host]
-        if !sshSelectedCondaEnv.isEmpty {
-            args += ["--conda-env", sshSelectedCondaEnv]
+        if !targetConda.isEmpty {
+            args += ["--conda-env", targetConda]
         }
         let extras = parsedCustomEnvPackages.joined(separator: ",")
         if !extras.isEmpty {
             args += ["--extra-packages", extras]
         }
         let out = await runSSHBridgeCommand(args, timeoutSec: 25)
+        guard sshEnvSeq == seq,
+              sshConnected,
+              selectedSSHHostAlias.trimmingCharacters(in: .whitespacesAndNewlines) == host else {
+            return
+        }
         guard let data = out.data(using: .utf8),
               let decoded = try? JSONDecoder().decode(RemoteEnvironmentInfo.self, from: data),
               decoded.ok == true else {
@@ -235,7 +307,7 @@ extension StudioViewModel {
         }
         sshEnvInfo = decoded
         if let sdir = decoded.suggested_model_dir, !sdir.isEmpty,
-           (sshModelDestDir.isEmpty || sshModelDestDir == "~/EpochDesk_Models") {
+           (sshModelDestDir.isEmpty || sshModelDestDir == Self.defaultSSHModelDestDir) {
             sshModelDestDir = sdir
         }
         maybeLogEnvSummary(decoded)
@@ -294,12 +366,13 @@ extension StudioViewModel {
     // MARK: - 双源模型中心（HuggingFace + 魔搭社区）检索、详情与跨端拉取/部署
 
     var activeTargetVRAMGB: Double {
-        if modelDeployTarget == .ssh, sshConnected, !sshGPUs.isEmpty {
+        if modelDeployTarget == .ssh {
+            guard sshConnected, !sshGPUs.isEmpty else { return 0.0 }
             let selected = sshSelectedGPUIndices.isEmpty
                 ? sshGPUs
                 : sshGPUs.filter { sshSelectedGPUIndices.contains($0.index) }
             let totalMB = selected.reduce(0.0) { $0 + ($1.vram_total_mb ?? 0.0) }
-            if totalMB > 0 { return totalMB / 1024.0 }
+            return totalMB > 0 ? (totalMB / 1024.0) : 0.0
         }
         if isConnected, vramTotalGB > 0 { return vramTotalGB }
         switch wakeGPUChoice {
@@ -311,12 +384,30 @@ extension StudioViewModel {
         }
     }
 
+    func detectEffectiveHubSource(for repoId: String, fallback: ModelHubSource) -> ModelHubSource {
+        let low = repoId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if low.contains("modelscope.cn") {
+            return .modelscope
+        }
+        if low.contains("huggingface.co") || low.contains("hf.co/") || low.hasPrefix("hf.co") || low.contains("hf-mirror.com") {
+            return .huggingface
+        }
+        return fallback
+    }
+
     func expectedColabModelPath(for spec: OpenModelSpec) -> String {
-        let slug = spec.repoId
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-            .replacingOccurrences(of: "[^A-Za-z0-9._-]+", with: "__", options: .regularExpression)
-        let root = drivePersisted ? "/content/drive/MyDrive/EpochDesk_Models" : "/content/EpochDesk_Models"
-        return "\(root)/\(slug.isEmpty ? spec.id : slug)"
+        let effSource = detectEffectiveHubSource(for: spec.repoId, fallback: spec.resolvedSource)
+        let normalized = effSource == .modelscope
+            ? normalizeModelScopeRepoId(spec.repoId)
+            : normalizeHFRepoId(spec.repoId)
+        let parts = normalized
+            .split(separator: "/")
+            .map { part in
+                String(part).replacingOccurrences(of: "[^A-Za-z0-9._-]+", with: "_", options: .regularExpression)
+            }
+            .filter { !$0.isEmpty && $0 != "." && $0 != ".." }
+        let cleanRepo = parts.count >= 2 ? "\(parts[0])/\(parts[1])" : (parts.first ?? spec.id)
+        return "/content/drive/MyDrive/EpochDesk_Models/\(cleanRepo)"
     }
 
     func fetchHubTrendingModels(
@@ -329,8 +420,16 @@ extension StudioViewModel {
         if activeHubBrowseSource != effSource {
             activeHubBrowseSource = effSource
         }
+        hubSearchSeq += 1
+        let seq = hubSearchSeq
+
         if effSource == .huggingface {
-            await fetchTrendingHFModels(category: category, searchQuery: searchQuery, forceRefresh: forceRefresh)
+            await fetchTrendingHFModels(
+                category: category,
+                searchQuery: searchQuery,
+                forceRefresh: forceRefresh,
+                requestSeq: seq
+            )
             return
         }
 
@@ -339,9 +438,14 @@ extension StudioViewModel {
         let sq = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         if trendingHFCategory != cat { trendingHFCategory = cat }
         isLoadingTrendingHF = true
-        defer { isLoadingTrendingHF = false }
+        defer {
+            if hubSearchSeq == seq {
+                isLoadingTrendingHF = false
+            }
+        }
 
         let targetVram = activeTargetVRAMGB
+        let tok = modelScopeToken.trimmingCharacters(in: .whitespacesAndNewlines)
         let base = normalizedBaseURL
         if isConnected, !base.isEmpty {
             var comps = URLComponents(string: "\(base)/minimax_api/model_hub/search")
@@ -349,16 +453,19 @@ extension StudioViewModel {
                 URLQueryItem(name: "source", value: "modelscope"),
                 URLQueryItem(name: "category", value: cat),
                 URLQueryItem(name: "limit", value: "12"),
-                URLQueryItem(name: "token", value: modelScopeToken),
                 URLQueryItem(name: "search_query", value: sq),
                 URLQueryItem(name: "target_vram_gb", value: String(format: "%.1f", targetVram))
             ]
             if let url = comps?.url, var req = try? adminRequest(url) {
                 req.timeoutInterval = 14
+                if !tok.isEmpty {
+                    req.setValue(tok, forHTTPHeaderField: "X-Hub-Token")
+                }
                 if let (data, resp) = try? await adminSession.data(for: req),
                    (resp as? HTTPURLResponse)?.statusCode == 200,
                    let dec = try? JSONDecoder().decode(HFTrendingAPIResponse.self, from: data),
                    let models = dec.models, !models.isEmpty {
+                    guard hubSearchSeq == seq else { return }
                     trendingHFModels = models
                     return
                 }
@@ -367,43 +474,54 @@ extension StudioViewModel {
 
         // 离线 / 直连魔搭公开 OpenAPI
         let direct = await searchModelScopeDirectly(category: cat, searchQuery: sq, targetVramGB: targetVram)
+        guard hubSearchSeq == seq else { return }
         trendingHFModels = direct
     }
 
     func fetchHubModelDetail(source: ModelHubSource? = nil, repoId: String) async {
         let trimmed = repoId.trimmingCharacters(in: .whitespacesAndNewlines)
-        let detected: ModelHubSource = {
-            if trimmed.lowercased().contains("modelscope.cn/") { return .modelscope }
-            if trimmed.lowercased().contains("huggingface.co/") || trimmed.lowercased().contains("hf.co/") { return .huggingface }
-            return source ?? activeHubBrowseSource
-        }()
+        let detected = detectEffectiveHubSource(for: trimmed, fallback: source ?? activeHubBrowseSource)
+        hubDetailSeq += 1
+        let seq = hubDetailSeq
+
         if detected == .huggingface {
-            await fetchHFModelDetail(repoId: trimmed)
+            await fetchHFModelDetail(repoId: trimmed, requestSeq: seq)
             return
         }
 
         let cleanId = normalizeModelScopeRepoId(trimmed)
         guard cleanId.contains("/") else { return }
+        activeHubDetailSource = .modelscope
+        activeHubDetailRepoId = cleanId
+        activeHFModelDetail = nil
         showHFModelDetailOverlay = true
         isLoadingHFModelDetail = true
-        defer { isLoadingHFModelDetail = false }
+        defer {
+            if hubDetailSeq == seq {
+                isLoadingHFModelDetail = false
+            }
+        }
 
         let targetVram = activeTargetVRAMGB
+        let tok = modelScopeToken.trimmingCharacters(in: .whitespacesAndNewlines)
         let base = normalizedBaseURL
         if isConnected, !base.isEmpty {
             var comps = URLComponents(string: "\(base)/minimax_api/model_hub/detail")
             comps?.queryItems = [
                 URLQueryItem(name: "source", value: "modelscope"),
                 URLQueryItem(name: "repo_id", value: cleanId),
-                URLQueryItem(name: "token", value: modelScopeToken),
                 URLQueryItem(name: "target_vram_gb", value: String(format: "%.1f", targetVram))
             ]
             if let url = comps?.url, var req = try? adminRequest(url) {
                 req.timeoutInterval = 14
+                if !tok.isEmpty {
+                    req.setValue(tok, forHTTPHeaderField: "X-Hub-Token")
+                }
                 if let (data, resp) = try? await adminSession.data(for: req),
                    (resp as? HTTPURLResponse)?.statusCode == 200,
                    let dec = try? JSONDecoder().decode(HFModelDetailInfo.self, from: data),
                    dec.ok == true {
+                    guard hubDetailSeq == seq else { return }
                     activeHFModelDetail = dec
                     return
                 }
@@ -411,18 +529,30 @@ extension StudioViewModel {
         }
 
         if let detail = await fetchModelScopeDetailDirectly(repoId: cleanId, targetVramGB: targetVram) {
+            guard hubDetailSeq == seq else { return }
             activeHFModelDetail = detail
         }
     }
 
     func normalizeModelScopeRepoId(_ raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        for prefix in ["https://www.modelscope.cn/models/", "https://modelscope.cn/models/", "http://www.modelscope.cn/models/", "http://modelscope.cn/models/", "modelscope.cn/models/"] {
+        if let qIdx = s.firstIndex(where: { $0 == "?" || $0 == "#" }) {
+            s = String(s[..<qIdx])
+        }
+        for prefix in [
+            "https://www.modelscope.cn/models/",
+            "https://modelscope.cn/models/",
+            "http://www.modelscope.cn/models/",
+            "http://modelscope.cn/models/",
+            "www.modelscope.cn/models/",
+            "modelscope.cn/models/"
+        ] {
             if s.lowercased().hasPrefix(prefix) {
                 s = String(s.dropFirst(prefix.count))
                 break
             }
         }
+        s = s.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         let parts = s.split(separator: "/").map(String.init)
         return parts.count >= 2 ? "\(parts[0])/\(parts[1])" : s
     }
@@ -620,29 +750,98 @@ extension StudioViewModel {
 
     // MARK: - Colab Bare 轻量直拉权重至 Google Drive
 
-    func runColabBridgeCapture(_ bridgeArgs: [String], timeoutSec: Int = 60) async -> String? {
+    nonisolated static func runProcessCapturingStdout(
+        executablePath: String,
+        arguments: [String],
+        timeoutSec: TimeInterval,
+        extraEnv: [String: String] = [:]
+    ) -> String? {
+        final class OutputBox: @unchecked Sendable {
+            var data = Data()
+        }
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: executablePath)
+        proc.arguments = arguments
+        if !extraEnv.isEmpty {
+            var env = ProcessInfo.processInfo.environment
+            for (k, v) in extraEnv {
+                env[k] = v
+            }
+            proc.environment = env
+        }
+        let outPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = FileHandle.nullDevice
+
+        let exitGroup = DispatchGroup()
+        exitGroup.enter()
+        proc.terminationHandler = { _ in
+            exitGroup.leave()
+        }
+
+        do {
+            try proc.run()
+        } catch {
+            proc.terminationHandler = nil
+            exitGroup.leave()
+            return nil
+        }
+
+        let outputBox = OutputBox()
+        let readGroup = DispatchGroup()
+        readGroup.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            outputBox.data = outPipe.fileHandleForReading.readDataToEndOfFile()
+            readGroup.leave()
+        }
+
+        let safeTimeout = max(1.0, timeoutSec)
+        let waitResult = exitGroup.wait(timeout: .now() + safeTimeout)
+        var timedOut = false
+        if waitResult == .timedOut && proc.isRunning {
+            timedOut = true
+            proc.terminate()
+            let graceResult = exitGroup.wait(timeout: .now() + 0.5)
+            if graceResult == .timedOut && proc.isRunning {
+                let pid = proc.processIdentifier
+                if pid > 0 {
+                    _ = Darwin.kill(pid, SIGKILL)
+                }
+                _ = exitGroup.wait(timeout: .now() + 2.0)
+            }
+        }
+        proc.waitUntilExit()
+        if readGroup.wait(timeout: .now() + 2.0) == .timedOut {
+            try? outPipe.fileHandleForReading.close()
+            _ = readGroup.wait(timeout: .now() + 0.5)
+        }
+        if timedOut {
+            return nil
+        }
+        return String(data: outputBox.data, encoding: .utf8)
+    }
+
+    func runColabBridgeCapture(
+        _ bridgeArgs: [String],
+        timeoutSec: Int = 60,
+        extraEnv: [String: String] = [:]
+    ) async -> String? {
         guard let py = await ensureBridgePythonBin(installIfMissing: false) else { return nil }
         let script = bridgeScript
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                let proc = Process()
-                proc.executableURL = URL(fileURLWithPath: py)
-                proc.arguments = [script] + bridgeArgs
-                let outPipe = Pipe()
-                proc.standardOutput = outPipe
-                proc.standardError = Pipe()
-                do {
-                    try proc.run()
-                    let deadline = Date().addingTimeInterval(TimeInterval(timeoutSec))
-                    while proc.isRunning && Date() < deadline {
-                        Thread.sleep(forTimeInterval: 0.1)
-                    }
-                    if proc.isRunning { proc.terminate() }
-                    let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-                    continuation.resume(returning: String(data: data, encoding: .utf8))
-                } catch {
+                guard let raw = Self.runProcessCapturingStdout(
+                    executablePath: py,
+                    arguments: [script] + bridgeArgs,
+                    timeoutSec: TimeInterval(timeoutSec),
+                    extraEnv: extraEnv
+                ) else {
                     continuation.resume(returning: nil)
+                    return
                 }
+                let extracted = Self.extractJSONPayload(from: raw)
+                continuation.resume(returning: extracted.isEmpty ? nil : extracted)
             }
         }
     }
@@ -652,20 +851,26 @@ extension StudioViewModel {
         colabBareDownloading = true
         defer { colabBareDownloading = false }
 
+        let effSource = detectEffectiveHubSource(for: repoId, fallback: source)
+        let cleanRepo = effSource == .modelscope
+            ? normalizeModelScopeRepoId(repoId)
+            : normalizeHFRepoId(repoId)
+
         appendLocalLog(
             source: .modelHub,
             level: .info,
-            message: L("正在通过 Colab 运行时拉取 [\(source.shortTag)] \(repoId) 至 Google Drive...", "Pulling [\(source.shortTag)] \(repoId) to Colab / Google Drive...")
+            message: L("正在通过 Colab 运行时拉取 [\(effSource.shortTag)] \(cleanRepo) 至 Google Drive...", "Pulling [\(effSource.shortTag)] \(cleanRepo) to Colab / Google Drive...")
         )
-        var args = ["model_download", "--source", source.rawValue, "--repo-id", repoId]
+        var args = ["model_download", "--source", effSource.rawValue, "--repo-id", cleanRepo]
         let pat = includePattern.trimmingCharacters(in: .whitespacesAndNewlines)
         if !pat.isEmpty { args += ["--include-pattern", pat] }
-        let tok = (source == .modelscope ? modelScopeToken : hfToken).trimmingCharacters(in: .whitespacesAndNewlines)
-        if !tok.isEmpty { args += ["--token", tok] }
+        let tok = (effSource == .modelscope ? modelScopeToken : hfToken).trimmingCharacters(in: .whitespacesAndNewlines)
+        var extraEnv: [String: String] = [:]
+        if !tok.isEmpty { extraEnv["EPOCHDESK_HUB_TOKEN"] = tok }
         let ep = hfMirrorURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        if source == .huggingface && !ep.isEmpty { args += ["--hf-endpoint", ep] }
+        if effSource == .huggingface && !ep.isEmpty { args += ["--hf-endpoint", ep] }
 
-        guard let out = await runColabBridgeCapture(args, timeoutSec: 1800),
+        guard let out = await runColabBridgeCapture(args, timeoutSec: 1890, extraEnv: extraEnv),
               let data = out.data(using: .utf8),
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             appendLocalLog(source: .modelHub, level: .error, message: L("Colab 直拉模型失败：未检测到活跃 Colab 实例或超时", "Colab direct model pull failed: no active runtime or timeout"))
@@ -673,7 +878,7 @@ extension StudioViewModel {
         }
         if (obj["ok"] as? Bool) == true {
             let dest = (obj["dest_path"] as? String) ?? ""
-            let msg = L("模型 \(repoId) 已拉取完成 → \(dest)", "Downloaded \(repoId) -> \(dest)")
+            let msg = L("模型 \(cleanRepo) 已拉取完成 → \(dest)", "Downloaded \(cleanRepo) -> \(dest)")
             statusMessage = msg
             appendLocalLog(source: .modelHub, level: .success, message: msg)
         } else {
@@ -686,6 +891,7 @@ extension StudioViewModel {
     // MARK: - SSH 模型拉取、扫描与多引擎部署 (vLLM / llama.cpp / SGLang / Ollama / ComfyUI)
 
     func downloadModelToSSH(source: ModelHubSource, repoId: String, includePattern: String = "") async {
+        guard !sshModelDownloading else { return }
         let host = selectedSSHHostAlias.trimmingCharacters(in: .whitespacesAndNewlines)
         guard sshConnected, !host.isEmpty else {
             appendLocalLog(source: .modelHub, level: .warning, message: L("请先连接 SSH 主机后再拉取模型", "Connect an SSH host before pulling models"))
@@ -694,28 +900,34 @@ extension StudioViewModel {
         sshModelDownloading = true
         defer { sshModelDownloading = false }
 
+        let effSource = detectEffectiveHubSource(for: repoId, fallback: source)
+        let cleanRepo = effSource == .modelscope
+            ? normalizeModelScopeRepoId(repoId)
+            : normalizeHFRepoId(repoId)
+
         var args = [
             "model_download",
             "--host", host,
-            "--source", source.rawValue,
-            "--repo-id", repoId.trimmingCharacters(in: .whitespacesAndNewlines)
+            "--source", effSource.rawValue,
+            "--repo-id", cleanRepo
         ]
         let dest = sshModelDestDir.trimmingCharacters(in: .whitespacesAndNewlines)
         if !dest.isEmpty { args += ["--dest-dir", dest] }
         let pat = includePattern.trimmingCharacters(in: .whitespacesAndNewlines)
         if !pat.isEmpty { args += ["--include-pattern", pat] }
         if !sshSelectedCondaEnv.isEmpty { args += ["--conda-env", sshSelectedCondaEnv] }
-        let tok = (source == .modelscope ? modelScopeToken : hfToken).trimmingCharacters(in: .whitespacesAndNewlines)
-        if !tok.isEmpty { args += ["--token", tok] }
+        let tok = (effSource == .modelscope ? modelScopeToken : hfToken).trimmingCharacters(in: .whitespacesAndNewlines)
+        var extraEnv: [String: String] = [:]
+        if !tok.isEmpty { extraEnv["EPOCHDESK_HUB_TOKEN"] = tok }
         let ep = hfMirrorURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        if source == .huggingface && !ep.isEmpty { args += ["--hf-endpoint", ep] }
+        if effSource == .huggingface && !ep.isEmpty { args += ["--hf-endpoint", ep] }
 
         appendLocalLog(
             source: .modelHub,
             level: .info,
-            message: L("向 SSH (\(host)) 发起 [\(source.shortTag)] 断点拉取: \(repoId)", "Starting [\(source.shortTag)] pull on SSH (\(host)): \(repoId)")
+            message: L("向 SSH (\(host)) 发起 [\(effSource.shortTag)] 断点拉取: \(cleanRepo)", "Starting [\(effSource.shortTag)] pull on SSH (\(host)): \(cleanRepo)")
         )
-        let out = await runSSHBridgeCommand(args, timeoutSec: 45)
+        let out = await runSSHBridgeCommand(args, timeoutSec: 45, extraEnv: extraEnv)
         guard let data = out.data(using: .utf8),
               let decoded = try? JSONDecoder().decode(SSHModelDownloadResponse.self, from: data),
               decoded.ok == true else {
@@ -738,14 +950,25 @@ extension StudioViewModel {
     func refreshSSHLocalModels() async {
         let host = selectedSSHHostAlias.trimmingCharacters(in: .whitespacesAndNewlines)
         guard sshConnected, !host.isEmpty else { return }
+        sshLocalModelsSeq += 1
+        let seq = sshLocalModelsSeq
         isLoadingSSHModels = true
-        defer { isLoadingSSHModels = false }
+        defer {
+            if sshLocalModelsSeq == seq {
+                isLoadingSSHModels = false
+            }
+        }
 
         var args = ["model_list_local", "--host", host]
         let dest = sshModelDestDir.trimmingCharacters(in: .whitespacesAndNewlines)
         if !dest.isEmpty { args += ["--dest-dir", dest] }
 
         let out = await runSSHBridgeCommand(args, timeoutSec: 25)
+        guard sshLocalModelsSeq == seq,
+              sshConnected,
+              selectedSSHHostAlias.trimmingCharacters(in: .whitespacesAndNewlines) == host else {
+            return
+        }
         guard let data = out.data(using: .utf8),
               let decoded = try? JSONDecoder().decode(SSHLocalModelsResponse.self, from: data),
               decoded.ok == true else {
@@ -754,6 +977,7 @@ extension StudioViewModel {
         sshLocalModels = decoded.models ?? []
     }
 
+    @discardableResult
     func serveModelOnSSH(
         engine: SSHServeEngine,
         modelName: String,
@@ -764,9 +988,9 @@ extension StudioViewModel {
         comfyDir: String = "~/ComfyUI",
         extraArgs: String = "",
         autoForward: Bool = true
-    ) async {
+    ) async -> Bool {
         let host = selectedSSHHostAlias.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard sshConnected, !host.isEmpty else { return }
+        guard sshConnected, !host.isEmpty else { return false }
         sshServeLaunching = true
         defer { sshServeLaunching = false }
 
@@ -784,8 +1008,9 @@ extension StudioViewModel {
         if !sshCudaVisibleDevices.isEmpty { args += ["--cuda-devices", sshCudaVisibleDevices] }
         if !ggufFile.isEmpty { args += ["--gguf-file", ggufFile] }
         if !comfyDir.isEmpty { args += ["--comfy-dir", comfyDir] }
-        if !extraArgs.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            args += ["--extra-args", extraArgs.trimmingCharacters(in: .whitespacesAndNewlines)]
+        let trimmedExtra = extraArgs.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedExtra.isEmpty {
+            args.append("--extra-args=\(trimmedExtra)")
         }
         if !autoForward { args.append("--no-forward") }
 
@@ -801,8 +1026,12 @@ extension StudioViewModel {
             let err = (try? JSONDecoder().decode(SSHModelServeResponse.self, from: out.data(using: .utf8) ?? Data()))?.error ?? L("启动远端推理服务失败", "Failed to launch remote serve")
             appendLocalLog(source: .modelHub, level: .error, message: "[SSH \(host)] \(err)")
             statusMessage = err
-            return
+            return false
         }
+
+        let rawLocalURL = (decoded.local_url ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedLocalURL = autoForward ? rawLocalURL : ""
+        let forwardErr = (decoded.forward_error ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
         let item = SSHServeSessionItem(
             host: host,
@@ -813,20 +1042,46 @@ extension StudioViewModel {
             remote_port: decoded.remote_port ?? remotePort,
             local_port: decoded.local_port ?? localPort,
             forward_id: decoded.forward_id,
-            local_url: decoded.local_url ?? "http://127.0.0.1:\(localPort)"
+            local_url: resolvedLocalURL
         )
         sshServeSessions.removeAll { $0.id == item.id }
         sshServeSessions.append(item)
 
-        let apiHint = engine.isWebUI ? item.local_url : "\(item.local_url)/v1"
+        if !forwardErr.isEmpty {
+            appendLocalLog(
+                source: .tunnel,
+                level: .warning,
+                message: L(
+                    "SSH (\(host)) 端口转发失败（远端服务已在 :\(item.remote_port) 启动）：\(forwardErr)",
+                    "SSH (\(host)) port forward failed (remote service live on :\(item.remote_port)): \(forwardErr)"
+                )
+            )
+        } else if autoForward && resolvedLocalURL.isEmpty {
+            appendLocalLog(
+                source: .tunnel,
+                level: .warning,
+                message: L(
+                    "SSH (\(host)) 推理服务已在远端 :\(item.remote_port) 启动，但未建立本地转发地址",
+                    "SSH (\(host)) serving live on remote :\(item.remote_port), but no local forward URL is available"
+                )
+            )
+        }
+
+        let endpointHint: String
+        if !resolvedLocalURL.isEmpty {
+            endpointHint = engine.isWebUI ? resolvedLocalURL : "\(resolvedLocalURL)/v1"
+        } else {
+            endpointHint = "remote :\(item.remote_port) (\(L("未转发", "not forwarded")))"
+        }
         let msg = L(
-            "\(engine.title) 已在 SSH (\(host)) 启动 (tmux: \(item.tmux_session)) → \(apiHint)",
-            "\(engine.title) live on SSH (\(host)) (tmux: \(item.tmux_session)) -> \(apiHint)"
+            "\(engine.title) 已在 SSH (\(host)) 启动 (tmux: \(item.tmux_session)) → \(endpointHint)",
+            "\(engine.title) live on SSH (\(host)) (tmux: \(item.tmux_session)) -> \(endpointHint)"
         )
         statusMessage = msg
         appendLocalLog(source: .modelHub, level: .success, message: msg)
         await refreshSSHForwards()
         await pollSSHHostStatus()
+        return true
     }
 
     func stopSSHServeSession(_ session: SSHServeSessionItem) async {
@@ -834,13 +1089,26 @@ extension StudioViewModel {
         if let fid = session.forward_id, !fid.isEmpty {
             args += ["--forward-id", fid]
         }
-        _ = await runSSHBridgeCommand(args, timeoutSec: 15)
-        sshServeSessions.removeAll { $0.id == session.id }
-        appendLocalLog(
-            source: .modelHub,
-            level: .info,
-            message: L("已停止 SSH 推理会话 \(session.engine.uppercased()) (\(session.tmux_session))", "Stopped SSH serve session \(session.engine.uppercased()) (\(session.tmux_session))")
-        )
+        let out = await runSSHBridgeCommand(args, timeoutSec: 15)
+        let parsed = out.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+        let ok = (parsed?["ok"] as? Bool) == true
+        if ok {
+            sshServeSessions.removeAll { $0.id == session.id }
+            appendLocalLog(
+                source: .modelHub,
+                level: .info,
+                message: L("已停止 SSH 推理会话 \(session.engine.uppercased()) (\(session.tmux_session))", "Stopped SSH serve session \(session.engine.uppercased()) (\(session.tmux_session))")
+            )
+        } else {
+            let err = (parsed?["error"] as? String)
+                ?? L("停止 SSH 推理会话失败，会话可能仍在运行", "Failed to stop SSH serve session; it may still be running")
+            statusMessage = err
+            appendLocalLog(
+                source: .modelHub,
+                level: .error,
+                message: "[SSH \(session.host)] \(err)"
+            )
+        }
         await refreshSSHForwards()
         await pollSSHHostStatus()
     }

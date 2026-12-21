@@ -47,22 +47,30 @@ struct EpochDeskApp: App {
                 Divider()
 
                 Button("Colab") {
-                    sharedVM.selectRailTab(.colab)
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        sharedVM.selectRailTab(.colab)
+                    }
                 }
                 .keyboardShortcut("1", modifiers: [.command])
 
                 Button(L("SSH 机器", "SSH Host")) {
-                    sharedVM.selectRailTab(.ssh)
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        sharedVM.selectRailTab(.ssh)
+                    }
                 }
                 .keyboardShortcut("2", modifiers: [.command])
 
                 Button(L("模型中心", "Model Hub")) {
-                    sharedVM.selectRailTab(.modelHub)
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        sharedVM.selectRailTab(.modelHub)
+                    }
                 }
                 .keyboardShortcut("3", modifiers: [.command])
 
                 Button(L("隧道与服务", "Tunnels & Services")) {
-                    sharedVM.selectRailTab(.services)
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        sharedVM.selectRailTab(.services)
+                    }
                 }
                 .keyboardShortcut("4", modifiers: [.command])
 
@@ -111,6 +119,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        viewModel?.flushPendingHubTokenSaves()
         viewModel?.stopLocalGateway()
         viewModel?.stopPortForwarding()
         viewModel?.stopResearchServer()

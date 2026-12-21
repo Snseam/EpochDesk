@@ -349,7 +349,7 @@ struct GeneralSettingsTab: View {
                         Task { await vm.refreshActiveBackendEnv(force: true) }
                     }
                     .controlSize(.small)
-                    .disabled(!(vm.computeBackend == .ssh ? vm.sshConnected : vm.isConnected))
+                    .disabled(!(vm.computeBackend == .ssh ? vm.sshConnected : vm.isColabEnvAvailable))
                 }
             } header: {
                 Text(L("可选信息显示（CUDA 与库版本）", "Optional Environment & Library Display"))

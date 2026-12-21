@@ -8,7 +8,11 @@ struct TopBarEnvBadgesView: View {
     @State private var showPopover: Bool = false
 
     private var activeEnv: RemoteEnvironmentInfo? {
-        vm.activeBackendEnvInfo
+        if vm.computeBackend == .ssh {
+            guard let env = vm.sshEnvInfo, env.host == vm.selectedSSHHostAlias else { return nil }
+            return env
+        }
+        return vm.colabEnvInfo
     }
 
     private var isProbing: Bool {
@@ -16,7 +20,7 @@ struct TopBarEnvBadgesView: View {
     }
 
     private var isConnected: Bool {
-        vm.computeBackend == .ssh ? vm.sshConnected : vm.isConnected
+        vm.computeBackend == .ssh ? vm.sshConnected : vm.isColabEnvAvailable
     }
 
     var body: some View {
@@ -99,7 +103,9 @@ struct EnvInspectorPopoverView: View {
                         .font(.system(size: 13, weight: .bold))
                     Text(vm.computeBackend == .ssh
                          ? "SSH · \(vm.selectedSSHHostAlias)\(vm.sshSelectedCondaEnv.isEmpty ? "" : " (\(vm.sshSelectedCondaEnv))")"
-                         : "Colab · \(vm.displayGpuName)")
+                         : (vm.isConnected
+                            ? "Colab · \(vm.displayGpuName)"
+                            : "Colab · \(L("轻量实例 (\(vm.activeVMCount) 台)", "Bare VM (\(vm.activeVMCount))"))"))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -166,11 +172,15 @@ struct SidebarEnvInspectorCard: View {
     @State private var copied: Bool = false
 
     private var isConnected: Bool {
-        backend == .ssh ? vm.sshConnected : vm.isConnected
+        backend == .ssh ? vm.sshConnected : vm.isColabEnvAvailable
     }
 
     private var env: RemoteEnvironmentInfo? {
-        backend == .ssh ? vm.sshEnvInfo : vm.colabEnvInfo
+        if backend == .ssh {
+            guard let info = vm.sshEnvInfo, info.host == vm.selectedSSHHostAlias else { return nil }
+            return info
+        }
+        return vm.colabEnvInfo
     }
 
     private var isProbing: Bool {

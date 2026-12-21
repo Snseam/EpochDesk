@@ -106,8 +106,12 @@ enum EpochDeskKeychain {
             kSecAttrAccount as String: key
         ]
         let attrs: [String: Any] = [kSecValueData as String: data]
-        if SecItemUpdate(query as CFDictionary, attrs as CFDictionary) == errSecSuccess {
+        let updateStatus = SecItemUpdate(query as CFDictionary, attrs as CFDictionary)
+        if updateStatus == errSecSuccess {
             return true
+        }
+        guard updateStatus == errSecItemNotFound else {
+            return false
         }
         var addQuery = query
         addQuery[kSecValueData as String] = data
@@ -164,8 +168,12 @@ enum EpochDeskKeychain {
             kSecAttrAccount as String: account
         ]
         let attrs: [String: Any] = [kSecValueData as String: data]
-        if SecItemUpdate(query as CFDictionary, attrs as CFDictionary) == errSecSuccess {
+        let updateStatus = SecItemUpdate(query as CFDictionary, attrs as CFDictionary)
+        if updateStatus == errSecSuccess {
             return true
+        }
+        guard updateStatus == errSecItemNotFound else {
+            return false
         }
         var addQuery = query
         addQuery[kSecValueData as String] = data

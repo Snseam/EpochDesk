@@ -1229,6 +1229,7 @@ struct SSHModelServeResponse: Codable {
     var local_port: Int?
     var local_url: String?
     var forward_id: String?
+    var forward_error: String?
     var command: String?
     var message: String?
     var error: String?

@@ -199,11 +199,19 @@ extension StudioViewModel {
         if let rate = decoded.burn_rate_hourly { officialBurnRate = rate }
         if let count = decoded.active_assignments {
             activeVMCount = count
-            if count == 0 && !isConnected && (!loadedModelsDetail.isEmpty || vramTotalGB > 0) {
-                resetStaleRemoteRuntimeState(reason: L(
-                    "云端 Colab 实例当前未运行，已自动清理历史显存状态；点击左侧「唤醒实例并部署」即可启动。",
-                    "No active cloud Colab runtime detected; cleared stale VRAM state. Click 'Wake & Deploy' on the left to launch."
-                ))
+            if count == 0 && !isConnected {
+                colabEnvSeq += 1
+                isProbingColabEnv = false
+                colabEnvInfo = nil
+                didAttemptColabEnvProbe = false
+                if !loadedModelsDetail.isEmpty || vramTotalGB > 0 {
+                    resetStaleRemoteRuntimeState(reason: L(
+                        "云端 Colab 实例当前未运行，已自动清理历史显存状态；点击左侧「唤醒实例并部署」即可启动。",
+                        "No active cloud Colab runtime detected; cleared stale VRAM state. Click 'Wake & Deploy' on the left to launch."
+                    ))
+                }
+            } else if count > 0 && cliLoggedIn && !isConnected && !didAttemptColabEnvProbe && colabEnvInfo == nil && shouldAutoProbeEnv {
+                Task { await probeColabEnvironment(force: false) }
             }
         }
         if cliLoggedIn {
@@ -669,7 +677,10 @@ extension StudioViewModel {
     func applyStatusResponse(_ decoded: ColabStatusResponse) {
         let wasConnected = isConnected
         isConnected = true
-        if !wasConnected || colabEnvInfo == nil {
+        if !wasConnected {
+            didAttemptColabEnvProbe = false
+        }
+        if !didAttemptColabEnvProbe && colabEnvInfo == nil && shouldAutoProbeEnv {
             Task { await probeColabEnvironment(force: false) }
         }
         gpuName = decoded.gpu_name ?? "Colab GPU"
@@ -859,7 +870,8 @@ extension StudioViewModel {
                 pipeline_arch: nil,
                 category: spec.summaryZh,
                 approx_size_gb: spec.approxSizeGB,
-                is_custom: true
+                is_custom: true,
+                source: spec.resolvedSource.rawValue
             )
         }
         if let data = try? JSONEncoder().encode(dtos) {
@@ -883,12 +895,26 @@ extension StudioViewModel {
 
     func normalizeHFRepoId(_ raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        for prefix in ["https://huggingface.co/", "http://huggingface.co/", "https://hf.co/", "http://hf.co/", "huggingface.co/", "hf.co/"] {
+        if let qIdx = s.firstIndex(where: { $0 == "?" || $0 == "#" }) {
+            s = String(s[..<qIdx])
+        }
+        for prefix in [
+            "https://huggingface.co/",
+            "http://huggingface.co/",
+            "https://hf.co/",
+            "http://hf.co/",
+            "https://hf-mirror.com/",
+            "http://hf-mirror.com/",
+            "huggingface.co/",
+            "hf.co/",
+            "hf-mirror.com/"
+        ] {
             if s.lowercased().hasPrefix(prefix) {
                 s = String(s.dropFirst(prefix.count))
                 break
             }
         }
+        s = s.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         let parts = s.split(separator: "/").map(String.init)
         if parts.count >= 2 {
             return "\(parts[0])/\(parts[1])"
@@ -896,31 +922,60 @@ extension StudioViewModel {
         return s
     }
 
-    func fetchTrendingHFModels(category: String? = nil, searchQuery: String = "", forceRefresh: Bool = false) async {
+    func fetchTrendingHFModels(
+        category: String? = nil,
+        searchQuery: String = "",
+        forceRefresh: Bool = false,
+        requestSeq: Int? = nil
+    ) async {
+        let seq: Int
+        if let passed = requestSeq {
+            seq = passed
+        } else {
+            hubSearchSeq += 1
+            seq = hubSearchSeq
+        }
+
         let cat = (category ?? trendingHFCategory).trimmingCharacters(in: .whitespacesAndNewlines)
         let sq = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         if trendingHFCategory != cat {
             trendingHFCategory = cat
         }
         isLoadingTrendingHF = true
-        defer { isLoadingTrendingHF = false }
+        defer {
+            if hubSearchSeq == seq {
+                isLoadingTrendingHF = false
+            }
+        }
 
+        let targetVram = activeTargetVRAMGB
+        let tok = hfToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ep = hfMirrorURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let base = normalizedBaseURL
         if isConnected, !base.isEmpty {
-            var comps = URLComponents(string: "\(base)/minimax_api/hf_trending")
-            comps?.queryItems = [
+            var comps = URLComponents(string: "\(base)/minimax_api/model_hub/search")
+            var qItems = [
+                URLQueryItem(name: "source", value: "huggingface"),
                 URLQueryItem(name: "category", value: cat),
                 URLQueryItem(name: "limit", value: "12"),
-                URLQueryItem(name: "hf_token", value: hfToken),
                 URLQueryItem(name: "force_refresh", value: forceRefresh ? "true" : "false"),
-                URLQueryItem(name: "search_query", value: sq)
+                URLQueryItem(name: "search_query", value: sq),
+                URLQueryItem(name: "target_vram_gb", value: String(format: "%.1f", targetVram))
             ]
+            if !ep.isEmpty {
+                qItems.append(URLQueryItem(name: "hf_endpoint", value: ep))
+            }
+            comps?.queryItems = qItems
             if let url = comps?.url, var req = try? adminRequest(url) {
-                req.timeoutInterval = 12
+                req.timeoutInterval = 14
+                if !tok.isEmpty {
+                    req.setValue(tok, forHTTPHeaderField: "X-Hub-Token")
+                }
                 if let (data, resp) = try? await adminSession.data(for: req),
                    (resp as? HTTPURLResponse)?.statusCode == 200,
                    let dec = try? JSONDecoder().decode(HFTrendingAPIResponse.self, from: data),
                    let models = dec.models, !models.isEmpty {
+                    guard hubSearchSeq == seq else { return }
                     trendingHFModels = models
                     return
                 }
@@ -953,11 +1008,10 @@ extension StudioViewModel {
             queryPaths = ["/api/models?sort=trendingScore&direction=-1&limit=22\(searchQS)\(expandQS)"]
         }
 
-        let tok = hfToken.trimmingCharacters(in: .whitespacesAndNewlines)
         var parsed: [HFTrendingModelItem] = []
         var seen = Set<String>()
 
-        let customHost = hfMirrorURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let customHost = ep.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         var hfHosts: [String] = []
         if customHost.hasPrefix("http://") || customHost.hasPrefix("https://") {
             hfHosts.append(customHost)
@@ -983,6 +1037,7 @@ extension StudioViewModel {
                     break
                 }
             }
+            guard hubSearchSeq == seq else { return }
             guard let arr = rawArr else { continue }
             for obj in arr {
                 let rid = ((obj["id"] as? String) ?? (obj["modelId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1018,7 +1073,7 @@ extension StudioViewModel {
                 }
                 let shortName = rid.split(separator: "/").last.map(String.init) ?? rid
                 let sizing = analyzeHFModelSizing(obj, repoId: rid, isGGUF: isGGUF)
-                let fit = classifyVramFit(estVramGB: sizing.estVramGb, targetVramGB: activeTargetVRAMGB)
+                let fit = classifyVramFit(estVramGB: sizing.estVramGb, targetVramGB: targetVram)
                 parsed.append(HFTrendingModelItem(
                     repo_id: rid,
                     name: shortName,
@@ -1041,33 +1096,59 @@ extension StudioViewModel {
             }
             if parsed.count >= 12 { break }
         }
+        guard hubSearchSeq == seq else { return }
         if !parsed.isEmpty || !sq.isEmpty {
             trendingHFModels = parsed
         }
     }
 
-    func fetchHFModelDetail(repoId: String) async {
+    func fetchHFModelDetail(repoId: String, requestSeq: Int? = nil) async {
+        let seq: Int
+        if let passed = requestSeq {
+            seq = passed
+        } else {
+            hubDetailSeq += 1
+            seq = hubDetailSeq
+        }
         let cleanId = normalizeHFRepoId(repoId)
         guard cleanId.contains("/") else { return }
+        activeHubDetailSource = .huggingface
+        activeHubDetailRepoId = cleanId
+        activeHFModelDetail = nil
         showHFModelDetailOverlay = true
         isLoadingHFModelDetail = true
-        defer { isLoadingHFModelDetail = false }
+        defer {
+            if hubDetailSeq == seq {
+                isLoadingHFModelDetail = false
+            }
+        }
 
+        let targetVram = activeTargetVRAMGB
+        let ep = hfMirrorURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let base = normalizedBaseURL
         let tok = hfToken.trimmingCharacters(in: .whitespacesAndNewlines)
         if isConnected, !base.isEmpty {
-            var comps = URLComponents(string: "\(base)/minimax_api/hf_model_detail")
-            comps?.queryItems = [
+            var comps = URLComponents(string: "\(base)/minimax_api/model_hub/detail")
+            var qItems = [
+                URLQueryItem(name: "source", value: "huggingface"),
                 URLQueryItem(name: "repo_id", value: cleanId),
-                URLQueryItem(name: "hf_token", value: tok)
+                URLQueryItem(name: "target_vram_gb", value: String(format: "%.1f", targetVram))
             ]
+            if !ep.isEmpty {
+                qItems.append(URLQueryItem(name: "hf_endpoint", value: ep))
+            }
+            comps?.queryItems = qItems
             if let url = comps?.url, var req = try? adminRequest(url) {
                 req.timeoutInterval = 14
+                if !tok.isEmpty {
+                    req.setValue(tok, forHTTPHeaderField: "X-Hub-Token")
+                }
                 if let (data, resp) = try? await adminSession.data(for: req),
                    (resp as? HTTPURLResponse)?.statusCode == 200,
                    var dec = try? JSONDecoder().decode(HFModelDetailInfo.self, from: data),
                    dec.ok == true {
                     dec.readme_excerpt = cleanHFReadmeExcerpt(dec.readme_excerpt)
+                    guard hubDetailSeq == seq else { return }
                     activeHFModelDetail = dec
                     return
                 }
@@ -1075,7 +1156,7 @@ extension StudioViewModel {
         }
 
         // Offline / direct HuggingFace API fallback
-        let customDetailHost = hfMirrorURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let customDetailHost = ep.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         var detailHosts: [String] = []
         if customDetailHost.hasPrefix("http://") || customDetailHost.hasPrefix("https://") {
             detailHosts.append(customDetailHost)
@@ -1099,6 +1180,7 @@ extension StudioViewModel {
                 break
             }
         }
+        guard hubDetailSeq == seq else { return }
         guard let meta = metaObj else { return }
 
         let rid = ((meta["id"] as? String) ?? (meta["modelId"] as? String) ?? cleanId).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1167,7 +1249,7 @@ extension StudioViewModel {
                 let sizeGb = fBytes > 0 ? ((fBytes / 1_073_741_824.0) * 100).rounded() / 100 : 0.0
                 totalWeightFilesGb += sizeGb
                 let vramNeed = sizeGb > 0 ? ((sizeGb * 1.12 + 1.0) * 10).rounded() / 10 : 0.0
-                let fit = classifyVramFit(estVramGB: vramNeed, targetVramGB: activeTargetVRAMGB)
+                let fit = classifyVramFit(estVramGB: vramNeed, targetVramGB: targetVram)
                 weightFiles.append(HFModelWeightFileItem(
                     filename: fname,
                     size_gb: sizeGb,
@@ -1181,9 +1263,10 @@ extension StudioViewModel {
 
         let fallbackGb = (!isGGUF && totalWeightFilesGb > 0) ? totalWeightFilesGb : usedStorageGb
         let sizing = analyzeHFModelSizing(meta, repoId: rid, isGGUF: isGGUF, fallbackStorageGb: fallbackGb)
+        let detailFit = classifyVramFit(estVramGB: sizing.estVramGb, targetVramGB: targetVram)
 
         var readmeExcerpt = ""
-        for host in ["https://huggingface.co", "https://hf-mirror.com"] {
+        for host in detailHosts {
             guard let rURL = URL(string: "\(host)/\(rid)/raw/main/README.md") else { continue }
             var rReq = URLRequest(url: rURL)
             rReq.timeoutInterval = 6
@@ -1199,12 +1282,14 @@ extension StudioViewModel {
             }
         }
 
+        guard hubDetailSeq == seq else { return }
         let shortName = rid.split(separator: "/").last.map(String.init) ?? rid
         let ownerName = (meta["author"] as? String) ?? (rid.split(separator: "/").first.map(String.init) ?? "")
         let lastMod = String(((meta["lastModified"] as? String) ?? "").prefix(10))
 
         activeHFModelDetail = HFModelDetailInfo(
             ok: true,
+            source: "huggingface",
             repo_id: rid,
             name: shortName,
             author: ownerName,
@@ -1224,9 +1309,9 @@ extension StudioViewModel {
             param_count: sizing.paramCount,
             param_label: sizing.paramLabel,
             est_vram_gb: sizing.estVramGb,
-            deploy_status: sizing.deployStatus,
-            deploy_label_zh: sizing.deployZh,
-            deploy_label_en: sizing.deployEn,
+            deploy_status: detailFit.status,
+            deploy_label_zh: detailFit.zh,
+            deploy_label_en: detailFit.en,
             weight_files: weightFiles,
             readme_excerpt: readmeExcerpt
         )
@@ -1234,11 +1319,7 @@ extension StudioViewModel {
 
     func registerCustomHFModel(autoDownload: Bool = false, source: ModelHubSource? = nil) async {
         let rawInput = customRepoInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effSource: ModelHubSource = {
-            if rawInput.lowercased().contains("modelscope.cn/") { return .modelscope }
-            if rawInput.lowercased().contains("huggingface.co/") || rawInput.lowercased().contains("hf.co/") { return .huggingface }
-            return source ?? activeHubBrowseSource
-        }()
+        let effSource = detectEffectiveHubSource(for: rawInput, fallback: source ?? activeHubBrowseSource)
         let repo = effSource == .modelscope ? normalizeModelScopeRepoId(rawInput) : normalizeHFRepoId(rawInput)
         guard repo.contains("/"), repo.split(separator: "/").count == 2 else {
             customModelErrorMessage = L(

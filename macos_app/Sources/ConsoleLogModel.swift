@@ -55,7 +55,8 @@ enum LogSource: String, CaseIterable, Identifiable {
         if trimmed.hasPrefix("[LocalGW]") || trimmed.hasPrefix("[Tunnel]") {
             return (.tunnel, trimmed)
         }
-        if trimmed.hasPrefix("[ModelHub]") || trimmed.hasPrefix("[HF]") || trimmed.hasPrefix("[ModelScope]") {
+        if trimmed.hasPrefix("[ModelHub]") || trimmed.hasPrefix("[HF]") || trimmed.hasPrefix("[ModelScope]")
+            || trimmed.hasPrefix("[模型目录]") || trimmed.hasPrefix("[Model Catalog]") {
             return (.modelHub, trimmed)
         }
         if trimmed.hasPrefix("[Agent Skill]") || trimmed.hasPrefix("[System]") {
@@ -186,32 +187,24 @@ struct EnhancedRunLogPanel: View {
     @State private var autoFollowBottom: Bool = true
     @State private var copiedEntryId: UUID? = nil
 
-    private var allEntries: [ConsoleLogEntry] {
-        vm.combinedConsoleEntries
-    }
-
-    private var errorCount: Int {
-        allEntries.filter { $0.level == .error }.count
-    }
-
-    private var filteredEntries: [ConsoleLogEntry] {
-        allEntries.filter { entry in
+    var body: some View {
+        let all = vm.combinedConsoleEntries
+        let errCount = all.reduce(0) { $0 + ($1.level == .error ? 1 : 0) }
+        let filtered = all.filter { entry in
             guard selectedChannel.matches(entry.source) else { return false }
             if errorsOnly && entry.level != .error { return false }
             return true
         }
-    }
 
-    var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             // 1. 场景感知的状态与进度横条
             contextStatusBanner
 
             // 2. 来源过滤 + 仅看错误 + 自动滚底锁
-            filterToolbar
+            filterToolbar(errorCount: errCount)
 
             // 3. 深色结构化日志视口（空态干净无假日志）
-            logStreamViewport
+            logStreamViewport(hasAnyEntries: !all.isEmpty, filteredEntries: filtered)
         }
         .padding(12)
     }
@@ -238,7 +231,7 @@ struct EnhancedRunLogPanel: View {
                     ProgressView(value: vm.progressValue)
                         .progressViewStyle(.linear)
                         .controlSize(.small)
-                } else if vm.isWakingColab || vm.sshConnecting || vm.sshModelDownloading || vm.colabBareDownloading {
+                } else if vm.isWakingColab || vm.sshConnecting || vm.sshModelDownloading || vm.colabBareDownloading || vm.sshServeLaunching {
                     ProgressView()
                         .progressViewStyle(.linear)
                         .controlSize(.small)
@@ -293,7 +286,7 @@ struct EnhancedRunLogPanel: View {
         }
     }
 
-    private var filterToolbar: some View {
+    private func filterToolbar(errorCount: Int) -> some View {
         HStack(spacing: 4) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 4) {
@@ -357,12 +350,12 @@ struct EnhancedRunLogPanel: View {
         }
     }
 
-    private var logStreamViewport: some View {
+    private func logStreamViewport(hasAnyEntries: Bool, filteredEntries: [ConsoleLogEntry]) -> some View {
         ScrollViewReader { proxy in
             ZStack(alignment: .bottomTrailing) {
                 ScrollView {
                     if filteredEntries.isEmpty {
-                        emptyLogState
+                        emptyLogState(hasAnyEntries: hasAnyEntries)
                     } else {
                         LazyVStack(alignment: .leading, spacing: 4.5) {
                             ForEach(filteredEntries) { entry in
@@ -480,19 +473,19 @@ struct EnhancedRunLogPanel: View {
         .padding(.vertical, 0.5)
     }
 
-    private var emptyLogState: some View {
+    private func emptyLogState(hasAnyEntries: Bool) -> some View {
         VStack(spacing: 8) {
-            Image(systemName: allEntries.isEmpty ? "text.alignleft" : "line.3.horizontal.decrease.circle")
+            Image(systemName: !hasAnyEntries ? "text.alignleft" : "line.3.horizontal.decrease.circle")
                 .font(.system(size: 22))
                 .foregroundStyle(Color.white.opacity(0.28))
 
-            Text(allEntries.isEmpty
+            Text(!hasAnyEntries
                  ? L("暂无运行日志", "No Run Logs Yet")
                  : L("当前筛选条件下暂无日志", "No Matching Logs"))
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(Color.white.opacity(0.72))
 
-            Text(allEntries.isEmpty
+            Text(!hasAnyEntries
                  ? L("唤醒 Colab、连接 SSH 主机或在左侧模型中心拉取权重后，实时输出与任务事件将自动展示在这里。",
                      "Wake Colab, connect an SSH host, or pull models from Model Hub to stream live events here.")
                  : L("切换上方的来源筛选或关闭「仅报错」以查看全部记录。",
@@ -502,7 +495,7 @@ struct EnhancedRunLogPanel: View {
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 16)
 
-            if !allEntries.isEmpty {
+            if hasAnyEntries {
                 Button(L("显示全部日志", "Show All Logs")) {
                     selectedChannel = .all
                     errorsOnly = false
