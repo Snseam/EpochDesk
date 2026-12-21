@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-label="EpochDesk Logo">
+  <!-- Matte Obsidian squircle canvas -->
+  <rect x="92" y="92" width="840" height="840" rx="194" fill="#0f1216"/>
+  <rect x="93" y="93" width="838" height="838" rx="193" fill="none" stroke="#ffffff" stroke-opacity="0.11" stroke-width="2"/>
+
+  <!-- Smooth exponential convergence trajectory connecting diagonal Epoch nodes -->
+  <path d="M 308 308 Q 470 546, 716 716" fill="none" stroke="#10b981" stroke-width="28" stroke-linecap="round"/>
+
+  <!-- 3x3 Dot-Matrix E (8 precision nodes: 5 off-white structural + 3 signal-emerald trajectory nodes) -->
+  <!-- Row 0 -->
+  <circle cx="308" cy="308" r="64" fill="#10b981"/>
+  <circle cx="512" cy="308" r="58" fill="#f4f4f1"/>
+  <circle cx="716" cy="308" r="58" fill="#f4f4f1"/>
+  <!-- Row 1 (right cell open to form E) -->
+  <circle cx="308" cy="512" r="58" fill="#f4f4f1"/>
+  <circle cx="512" cy="512" r="64" fill="#10b981"/>
+  <!-- Row 2 -->
+  <circle cx="308" cy="716" r="58" fill="#f4f4f1"/>
+  <circle cx="512" cy="716" r="58" fill="#f4f4f1"/>
+  <circle cx="716" cy="716" r="64" fill="#10b981"/>
+</svg>

@@ -170,7 +170,7 @@ struct SingleMetricLineChartCard: View {
                         .fill(
                             colorScheme == .dark
                                 ? Color.black.opacity(0.26)
-                                : Color(red: 0.962, green: 0.970, blue: 0.984)
+                                : Color(red: 0.961, green: 0.961, blue: 0.945)
                         )
 
                     TelemetryGridBackground(colorScheme: colorScheme)
@@ -313,7 +313,7 @@ struct CombinedMultiMetricChartCard: View {
                         .fill(
                             colorScheme == .dark
                                 ? Color.black.opacity(0.28)
-                                : Color(red: 0.962, green: 0.970, blue: 0.984)
+                                : Color(red: 0.961, green: 0.961, blue: 0.945)
                         )
 
                     TelemetryGridBackground(colorScheme: colorScheme)

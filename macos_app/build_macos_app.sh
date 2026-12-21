@@ -104,6 +104,10 @@ mkdir -p "${ICONSET_DIR}"
 swift - << 'SWIFT_ICON'
 import AppKit
 
+func rgba(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat = 1.0) -> CGColor {
+    CGColor(colorSpace: CGColorSpaceCreateDeviceRGB(), components: [r / 255.0, g / 255.0, b / 255.0, a])!
+}
+
 func drawIcon(_ size: Int, _ path: String) {
     let s = CGFloat(size)
     let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size,
@@ -112,71 +116,57 @@ func drawIcon(_ size: Int, _ path: String) {
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)!
     let c = NSGraphicsContext.current!.cgContext
-    c.scaleBy(x: s / 1024, y: s / 1024)
+    let scale = s / 1024.0
+    c.scaleBy(x: scale, y: scale)
+    c.translateBy(x: 0, y: 1024)
+    c.scaleBy(x: 1, y: -1)
     c.setAllowsAntialiasing(true)
+    c.setShouldAntialias(true)
 
     let tile = CGRect(x: 92, y: 92, width: 840, height: 840)
-    let shape = CGPath(roundedRect: tile, cornerWidth: 205, cornerHeight: 205, transform: nil)
+    let outerPath = CGPath(roundedRect: tile, cornerWidth: 194, cornerHeight: 194, transform: nil)
+
+    // Matte obsidian squircle with subtle macOS HIG elevation shadow
     c.saveGState()
-    c.setShadow(offset: CGSize(width: 0, height: -18), blur: 36, color: NSColor.black.withAlphaComponent(0.35).cgColor)
-    c.addPath(shape); c.setFillColor(NSColor.black.cgColor); c.fillPath()
-    c.restoreGState()
-
-    // Deep indigo-slate glass tile background
-    c.saveGState(); c.addPath(shape); c.clip()
-    let bgColors = [
-        NSColor(calibratedRed: 0.08, green: 0.11, blue: 0.19, alpha: 1).cgColor,
-        NSColor(calibratedRed: 0.14, green: 0.20, blue: 0.34, alpha: 1).cgColor
-    ] as CFArray
-    let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: bgColors, locations: [0, 1])!
-    c.drawLinearGradient(gradient, start: CGPoint(x: 160, y: 920), end: CGPoint(x: 860, y: 100), options: [])
-
-    // Subtle scientific coordinate grid
-    c.setStrokeColor(NSColor(calibratedRed: 0.55, green: 0.72, blue: 0.95, alpha: 0.10).cgColor)
-    c.setLineWidth(4)
-    for step in [260.0, 420.0, 580.0, 740.0] {
-        c.move(to: CGPoint(x: step, y: 180)); c.addLine(to: CGPoint(x: step, y: 844)); c.strokePath()
-        c.move(to: CGPoint(x: 180, y: step)); c.addLine(to: CGPoint(x: 844, y: step)); c.strokePath()
-    }
-
-    // Confidence band under training convergence curve
-    let band = CGMutablePath()
-    band.move(to: CGPoint(x: 220, y: 740))
-    band.addCurve(to: CGPoint(x: 804, y: 340), control1: CGPoint(x: 380, y: 480), control2: CGPoint(x: 560, y: 375))
-    band.addLine(to: CGPoint(x: 804, y: 255))
-    band.addCurve(to: CGPoint(x: 220, y: 615), control1: CGPoint(x: 560, y: 285), control2: CGPoint(x: 380, y: 365))
-    band.closeSubpath()
-    c.addPath(band)
-    c.setFillColor(NSColor(calibratedRed: 0.16, green: 0.84, blue: 0.65, alpha: 0.22).cgColor)
+    c.setShadow(offset: CGSize(width: 0, height: -14 * scale), blur: 28 * scale, color: rgba(0, 0, 0, 0.32))
+    c.addPath(outerPath)
+    c.setFillColor(rgba(15, 18, 22))
     c.fillPath()
-
-    // Main glowing convergence curve
-    let curve = CGMutablePath()
-    curve.move(to: CGPoint(x: 220, y: 685))
-    curve.addCurve(to: CGPoint(x: 804, y: 298), control1: CGPoint(x: 380, y: 420), control2: CGPoint(x: 560, y: 330))
-    c.saveGState()
-    c.setShadow(offset: .zero, blur: 28, color: NSColor(calibratedRed: 0.18, green: 0.88, blue: 0.68, alpha: 0.7).cgColor)
-    c.addPath(curve)
-    c.setStrokeColor(NSColor(calibratedRed: 0.24, green: 0.91, blue: 0.71, alpha: 1).cgColor)
-    c.setLineWidth(38); c.setLineCap(.round)
-    c.strokePath()
     c.restoreGState()
 
-    // Epoch checkpoint nodes
-    for pt in [CGPoint(x: 220, y: 685), CGPoint(x: 472, y: 425), CGPoint(x: 804, y: 298)] {
-        c.setFillColor(NSColor.white.cgColor)
-        c.fillEllipse(in: CGRect(x: pt.x - 30, y: pt.y - 30, width: 60, height: 60))
-        c.setFillColor(NSColor(calibratedRed: 0.22, green: 0.52, blue: 0.96, alpha: 1).cgColor)
-        c.fillEllipse(in: CGRect(x: pt.x - 14, y: pt.y - 14, width: 28, height: 28))
+    // Crisp hairline edge for clean dark-mode dock separation
+    c.addPath(CGPath(roundedRect: tile.insetBy(dx: 1, dy: 1), cornerWidth: 193, cornerHeight: 193, transform: nil))
+    c.setStrokeColor(rgba(255, 255, 255, 0.11))
+    c.setLineWidth(2)
+    c.strokePath()
+
+    // Smooth exponential convergence trajectory connecting diagonal Epoch nodes
+    let emerald = rgba(16, 185, 129)
+    let ivory = rgba(244, 244, 241)
+    let curve = CGMutablePath()
+    curve.move(to: CGPoint(x: 308, y: 308))
+    curve.addQuadCurve(to: CGPoint(x: 716, y: 716), control: CGPoint(x: 470, y: 546))
+    c.addPath(curve)
+    c.setStrokeColor(emerald)
+    c.setLineWidth(28)
+    c.setLineCap(.round)
+    c.strokePath()
+
+    // 3x3 Dot-Matrix E (8 precision nodes: 5 off-white + 3 emerald trajectory nodes)
+    let coords: [CGFloat] = [308, 512, 716]
+    let dots: [(Int, Int, Bool)] = [
+        (0, 0, true),  (1, 0, false), (2, 0, false),
+        (0, 1, false), (1, 1, true),
+        (0, 2, false), (1, 2, false), (2, 2, true)
+    ]
+    for (col, row, isActive) in dots {
+        let r: CGFloat = isActive ? 64 : 58
+        let cx = coords[col]
+        let cy = coords[row]
+        c.setFillColor(isActive ? emerald : ivory)
+        c.fillEllipse(in: CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2))
     }
 
-    // Crisp terminal prompt chevron in upper-right corner
-    c.setStrokeColor(NSColor(calibratedRed: 0.60, green: 0.78, blue: 1.0, alpha: 0.85).cgColor)
-    c.setLineWidth(24); c.setLineCap(.round); c.setLineJoin(.round)
-    c.move(to: CGPoint(x: 642, y: 716)); c.addLine(to: CGPoint(x: 696, y: 672)); c.addLine(to: CGPoint(x: 642, y: 628)); c.strokePath()
-    c.move(to: CGPoint(x: 724, y: 628)); c.addLine(to: CGPoint(x: 792, y: 628)); c.strokePath()
-
-    c.restoreGState()
     NSGraphicsContext.restoreGraphicsState()
     try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path))
 }

@@ -1,14 +1,17 @@
 :root {
-  --bg: #0f1117;
-  --bg-elev: #161922;
-  --bg-card: #1b1f2b;
-  --bg-input: #11141c;
-  --border: rgba(255, 255, 255, 0.09);
-  --border-strong: rgba(255, 255, 255, 0.16);
-  --text: #e6ebf5;
-  --text-dim: #8f9bb3;
-  --accent: #3b82f6;
-  --accent-soft: rgba(59, 130, 246, 0.16);
+  --bg: #0d1014;
+  --bg-elev: #13171d;
+  --bg-card: #171c24;
+  --bg-input: #0f1217;
+  --border: rgba(244, 244, 241, 0.085);
+  --border-strong: rgba(244, 244, 241, 0.15);
+  --text: #f1f2ee;
+  --text-dim: #8b949e;
+  --accent: #10b981;
+  --accent-fg: #052218;
+  --accent-soft: rgba(16, 185, 129, 0.16);
+  --blue: #38bdf8;
+  --blue-soft: rgba(56, 189, 248, 0.15);
   --green: #10b981;
   --green-soft: rgba(16, 185, 129, 0.16);
   --amber: #f59e0b;
@@ -29,16 +32,19 @@
 }
 
 [data-theme="light"] {
-  --bg: #f4f6fa;
+  --bg: #f5f5f1;
   --bg-elev: #ffffff;
   --bg-card: #ffffff;
-  --bg-input: #f0f3f8;
-  --border: rgba(15, 23, 42, 0.09);
-  --border-strong: rgba(15, 23, 42, 0.18);
-  --text: #0f172a;
-  --text-dim: #5b677c;
-  --accent: #2563eb;
-  --accent-soft: rgba(37, 99, 235, 0.11);
+  --bg-input: #eeede7;
+  --border: rgba(18, 20, 23, 0.09);
+  --border-strong: rgba(18, 20, 23, 0.17);
+  --text: #111317;
+  --text-dim: #5c636e;
+  --accent: #059669;
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(5, 150, 105, 0.12);
+  --blue: #2563eb;
+  --blue-soft: rgba(37, 99, 235, 0.11);
   --green: #059669;
   --green-soft: rgba(5, 150, 105, 0.12);
   --amber: #b45309;
@@ -124,8 +130,15 @@ code,
 .ws-picker {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   min-width: 0;
+}
+.brand-mark {
+  display: block;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  border-radius: 5px;
 }
 .ws-picker select {
   font-weight: 600;
@@ -233,12 +246,13 @@ code,
 }
 .btn-primary {
   background: var(--accent);
-  color: #fff;
+  color: var(--accent-fg);
   border-color: var(--accent);
+  font-weight: 600;
 }
 .btn-primary:hover {
   opacity: 0.92;
-  color: #fff;
+  color: var(--accent-fg);
 }
 .btn-ghost {
   background: transparent;
@@ -345,8 +359,8 @@ label.field {
   color: var(--green);
 }
 .pill-blue {
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--blue-soft);
+  color: var(--blue);
 }
 .pill-amber {
   background: var(--amber-soft);

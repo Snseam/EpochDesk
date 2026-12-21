@@ -1,33 +1,46 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 620" width="1200" height="620" role="img" aria-label="EpochDesk three-pane macOS architecture overview (light theme)">
   <defs>
     <linearGradient id="win-l" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#f8fafc"/>
-      <stop offset="100%" stop-color="#f1f5f9"/>
+      <stop offset="0%" stop-color="#f7f7f4"/>
+      <stop offset="100%" stop-color="#f0efe9"/>
     </linearGradient>
   </defs>
 
   <!-- Outer macOS Window Frame -->
-  <rect x="8" y="8" width="1184" height="604" rx="16" fill="url(#win-l)" stroke="#cbd5e1" stroke-width="1.5"/>
+  <rect x="8" y="8" width="1184" height="604" rx="16" fill="url(#win-l)" stroke="#d6d4cb" stroke-width="1.5"/>
 
   <!-- Top Unified Titlebar -->
   <rect x="8" y="8" width="1184" height="44" rx="16" fill="#ffffff"/>
   <rect x="8" y="34" width="1184" height="18" fill="#ffffff"/>
-  <line x1="8" y1="52" x2="1192" y2="52" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="8" y1="52" x2="1192" y2="52" stroke="#e5e4dc" stroke-width="1"/>
 
   <!-- Traffic Lights -->
   <circle cx="32" cy="30" r="6" fill="#ff5f56"/>
   <circle cx="52" cy="30" r="6" fill="#ffbd2e"/>
   <circle cx="72" cy="30" r="6" fill="#27c93f"/>
-  <text x="96" y="34" fill="#0f172a" font-family="-apple-system,sans-serif" font-size="13.5" font-weight="700">EpochDesk</text>
+  <!-- Mini #40 Dot-Matrix Logo -->
+  <g transform="translate(92, 21) scale(0.18)">
+    <rect x="4" y="4" width="92" height="92" rx="22" fill="#0f1216"/>
+    <path d="M 29 29 Q 46 53, 71 71" fill="none" stroke="#10b981" stroke-width="5" stroke-linecap="round"/>
+    <circle cx="29" cy="29" r="7" fill="#10b981"/>
+    <circle cx="50" cy="29" r="6.4" fill="#f4f4f1"/>
+    <circle cx="71" cy="29" r="6.4" fill="#f4f4f1"/>
+    <circle cx="29" cy="50" r="6.4" fill="#f4f4f1"/>
+    <circle cx="50" cy="50" r="7" fill="#10b981"/>
+    <circle cx="29" cy="71" r="6.4" fill="#f4f4f1"/>
+    <circle cx="50" cy="71" r="6.4" fill="#f4f4f1"/>
+    <circle cx="71" cy="71" r="7" fill="#10b981"/>
+  </g>
+  <text x="116" y="34" fill="#111317" font-family="-apple-system,sans-serif" font-size="13.5" font-weight="700">EpochDesk</text>
 
   <!-- Pane Dividers -->
-  <line x1="286" y1="8" x2="286" y2="612" stroke="#e2e8f0" stroke-width="1"/>
-  <line x1="862" y1="8" x2="862" y2="612" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="286" y1="8" x2="286" y2="612" stroke="#e5e4dc" stroke-width="1"/>
+  <line x1="862" y1="8" x2="862" y2="612" stroke="#e5e4dc" stroke-width="1"/>
 
   <!-- Center Titlebar Tabs -->
   <g font-family="-apple-system,sans-serif" font-size="11.5" font-weight="600">
-    <rect x="302" y="19" width="118" height="24" rx="6" fill="#eff6ff" stroke="#93c5fd"/>
-    <text x="361" y="35" text-anchor="middle" fill="#1d4ed8">Research Cockpit</text>
+    <rect x="302" y="19" width="118" height="24" rx="6" fill="#ecfdf5" stroke="#6ee7b7"/>
+    <text x="361" y="35" text-anchor="middle" fill="#047857">Research Cockpit</text>
     <rect x="428" y="19" width="96" height="24" rx="6" fill="#f8fafc" stroke="#e2e8f0"/>
     <text x="476" y="35" text-anchor="middle" fill="#64748b">TensorBoard</text>
     <rect x="532" y="19" width="110" height="24" rx="6" fill="#f8fafc" stroke="#e2e8f0"/>
@@ -46,9 +59,9 @@
   <g transform="translate(24, 68)">
     <text x="0" y="14" fill="#64748b" font-family="-apple-system,sans-serif" font-size="11" font-weight="700" letter-spacing="0.8">COMPUTE BACKEND</text>
     <!-- Switcher -->
-    <rect x="0" y="24" width="246" height="30" rx="8" fill="#e2e8f0"/>
-    <rect x="3" y="27" width="118" height="24" rx="6" fill="#ffffff" stroke="#cbd5e1"/>
-    <text x="62" y="43" text-anchor="middle" fill="#1d4ed8" font-family="-apple-system,sans-serif" font-size="12" font-weight="600">SSH Cluster</text>
+    <rect x="0" y="24" width="246" height="30" rx="8" fill="#e5e4dc"/>
+    <rect x="3" y="27" width="118" height="24" rx="6" fill="#ffffff" stroke="#d6d4cb"/>
+    <text x="62" y="43" text-anchor="middle" fill="#047857" font-family="-apple-system,sans-serif" font-size="12" font-weight="600">SSH Cluster</text>
     <text x="184" y="43" text-anchor="middle" fill="#475569" font-family="-apple-system,sans-serif" font-size="12" font-weight="600">Google Colab</text>
 
     <!-- Host Card -->
@@ -99,8 +112,8 @@
     <!-- Sub Nav -->
     <g font-family="-apple-system,sans-serif" font-size="11.5" font-weight="600">
       <rect x="0" y="0" width="544" height="32" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
-      <rect x="6" y="4" width="52" height="24" rx="6" fill="#eff6ff"/>
-      <text x="32" y="20" text-anchor="middle" fill="#1d4ed8">Live</text>
+      <rect x="6" y="4" width="52" height="24" rx="6" fill="#ecfdf5"/>
+      <text x="32" y="20" text-anchor="middle" fill="#047857">Live</text>
       <text x="84" y="20" text-anchor="middle" fill="#64748b">Runs</text>
       <text x="134" y="20" text-anchor="middle" fill="#64748b">Ideas</text>
       <text x="190" y="20" text-anchor="middle" fill="#6d28d9">Reader</text>
@@ -152,8 +165,8 @@
     <text x="24" y="444" fill="#059669" font-family="ui-monospace,monospace" font-size="10">+ lr = 5e-6, kl_beta = 0.04</text>
     <text x="24" y="460" fill="#2563eb" font-family="ui-monospace,monospace" font-size="10">+ scheduler = "cosine_warmup"</text>
 
-    <rect x="14" y="482" width="126" height="28" rx="6" fill="#eff6ff" stroke="#93c5fd"/>
-    <text x="77" y="500" text-anchor="middle" fill="#1d4ed8" font-family="-apple-system,sans-serif" font-size="11" font-weight="600">Export LaTeX</text>
+    <rect x="14" y="482" width="126" height="28" rx="6" fill="#ecfdf5" stroke="#6ee7b7"/>
+    <text x="77" y="500" text-anchor="middle" fill="#047857" font-family="-apple-system,sans-serif" font-size="11" font-weight="600">Export LaTeX</text>
     <rect x="148" y="482" width="128" height="28" rx="6" fill="#f8fafc" stroke="#cbd5e1"/>
     <text x="212" y="500" text-anchor="middle" fill="#334155" font-family="-apple-system,sans-serif" font-size="11" font-weight="600">results.tsv</text>
 
@@ -201,7 +214,7 @@
     </g>
 
     <!-- Terminal Surface (High-contrast embedded Ghostty dark viewport) -->
-    <rect x="0" y="34" width="298" height="490" rx="10" fill="#0f172a" stroke="#334155"/>
+    <rect x="0" y="34" width="298" height="490" rx="10" fill="#0f1216" stroke="#272c35"/>
     <g font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11">
       <text x="14" y="60" fill="#94a3b8">~/research/qwen-grpo (main)</text>
       <text x="14" y="80" fill="#34d399">$ claude</text>
@@ -227,7 +240,7 @@
       <text x="14" y="424" fill="#34d399">+4.6% with zero OOMs. All runs</text>
       <text x="14" y="442" fill="#f1f5f9">logged to lab.sqlite &amp; results.tsv.</text>
 
-      <rect x="14" y="468" width="270" height="38" rx="6" fill="#1e293b" stroke="#334155"/>
+      <rect x="14" y="468" width="270" height="38" rx="6" fill="#161b23" stroke="#272c35"/>
       <text x="24" y="491" fill="#cbd5e1">&gt; Ready · Metal 120Hz · Kitty Proto</text>
       <rect x="260" y="479" width="7" height="15" rx="1.5" fill="#34d399"/>
     </g>

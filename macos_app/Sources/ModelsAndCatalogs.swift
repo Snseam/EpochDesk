@@ -1244,77 +1244,139 @@ struct ChatTurnItem: Identifiable, Hashable {
 }
 
 
-// MARK: - 界面色彩主题（左中右三栏高辨识度分界）
+// MARK: - 品牌图标（#40 点阵轨迹收敛 E：深黑底 + 3×3 点阵 E + 翠绿收敛曲线）
+
+struct EpochDeskLogoMark: View {
+    var size: CGFloat = 20
+    var cornerRadius: CGFloat = 5
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(Color(red: 0.059, green: 0.071, blue: 0.086))
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6)
+                )
+
+            Canvas { context, sz in
+                let w = sz.width
+                let h = sz.height
+                let emerald = Color(red: 0.063, green: 0.725, blue: 0.506)
+                let ivory = Color(red: 0.957, green: 0.957, blue: 0.945)
+
+                // Smooth exponential convergence trajectory connecting diagonal Epoch nodes
+                var curve = Path()
+                curve.move(to: CGPoint(x: w * 0.275, y: h * 0.275))
+                curve.addQuadCurve(
+                    to: CGPoint(x: w * 0.725, y: h * 0.725),
+                    control: CGPoint(x: w * 0.455, y: h * 0.535)
+                )
+                context.stroke(
+                    curve,
+                    with: .color(emerald),
+                    style: StrokeStyle(lineWidth: max(1.2, w * 0.048), lineCap: .round)
+                )
+
+                let coords: [CGFloat] = [0.275, 0.500, 0.725]
+                let dots: [(Int, Int, Bool)] = [
+                    (0, 0, true),  (1, 0, false), (2, 0, false),
+                    (0, 1, false), (1, 1, true),
+                    (0, 2, false), (1, 2, false), (2, 2, true)
+                ]
+                for (col, row, isActive) in dots {
+                    let r = w * (isActive ? 0.076 : 0.068)
+                    let cx = w * coords[col]
+                    let cy = h * coords[row]
+                    context.fill(
+                        Path(ellipseIn: CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2)),
+                        with: .color(isActive ? emerald : ivory)
+                    )
+                }
+            }
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+// MARK: - 界面色彩主题（Obsidian Carbon + Warm Paper + Signal Emerald 三栏高辨识度分界）
 
 struct StudioPalette {
     let colorScheme: ColorScheme
 
-    // 左侧控制栏：冷灰蓝底色
+    // 品牌信号翠绿主强调色（与 #40 点阵收敛轨迹一致）
+    var brandAccent: Color {
+        colorScheme == .dark
+            ? Color(red: 0.063, green: 0.725, blue: 0.506) // #10b981
+            : Color(red: 0.020, green: 0.588, blue: 0.412) // #059669
+    }
+
+    // 左侧控制栏：深曜石炭 / 暖石纸底色
     var sidebarBackground: Color {
         colorScheme == .dark
-            ? Color(red: 0.110, green: 0.120, blue: 0.145)
-            : Color(red: 0.912, green: 0.928, blue: 0.955)
+            ? Color(red: 0.075, green: 0.090, blue: 0.114) // #13171d
+            : Color(red: 0.937, green: 0.933, blue: 0.910) // #efeee8
     }
 
     // 左侧卡片底色
     var sidebarCardFill: Color {
         colorScheme == .dark
-            ? Color(red: 0.155, green: 0.168, blue: 0.200)
-            : Color(red: 0.985, green: 0.990, blue: 1.000)
+            ? Color(red: 0.102, green: 0.122, blue: 0.153) // #1a1f27
+            : Color(red: 0.992, green: 0.992, blue: 0.988)
     }
 
     // 中间主工作区画布底色
     var workspaceCanvas: Color {
         colorScheme == .dark
-            ? Color(red: 0.072, green: 0.078, blue: 0.094)
-            : Color(red: 0.974, green: 0.978, blue: 0.986)
+            ? Color(red: 0.051, green: 0.063, blue: 0.078) // #0d1014
+            : Color(red: 0.961, green: 0.961, blue: 0.945) // #f5f5f1
     }
 
     // 中间工作区卡片底色
     var workspaceCardFill: Color {
         colorScheme == .dark
-            ? Color(red: 0.125, green: 0.135, blue: 0.162)
+            ? Color(red: 0.090, green: 0.110, blue: 0.141) // #171c24
             : Color.white
     }
 
     // 右侧运行日志面板顶栏底色
     var logHeaderBackground: Color {
         colorScheme == .dark
-            ? Color(red: 0.102, green: 0.112, blue: 0.136)
-            : Color(red: 0.924, green: 0.934, blue: 0.954)
+            ? Color(red: 0.075, green: 0.090, blue: 0.114) // #13171d
+            : Color(red: 0.937, green: 0.933, blue: 0.910) // #efeee8
     }
 
     // 右侧运行日志面板背景色
     var logPanelBackground: Color {
         colorScheme == .dark
-            ? Color(red: 0.088, green: 0.096, blue: 0.118)
-            : Color(red: 0.938, green: 0.945, blue: 0.960)
+            ? Color(red: 0.063, green: 0.075, blue: 0.094) // #101318
+            : Color(red: 0.949, green: 0.945, blue: 0.925) // #f2f1ec
     }
 
     // 右侧深色终端视口底色
     var logTerminalFill: Color {
-        Color(red: 0.072, green: 0.082, blue: 0.104)
+        Color(red: 0.059, green: 0.071, blue: 0.086) // #0f1216
     }
 
     // 左中右面板分界线颜色
     var splitDivider: Color {
         colorScheme == .dark
-            ? Color.white.opacity(0.14)
-            : Color(red: 0.76, green: 0.80, blue: 0.86)
+            ? Color(red: 0.957, green: 0.957, blue: 0.945).opacity(0.12)
+            : Color(red: 0.835, green: 0.827, blue: 0.796) // #d5d3cb
     }
 
     // 卡片边框色
     var cardBorder: Color {
         colorScheme == .dark
-            ? Color.white.opacity(0.09)
-            : Color(red: 0.82, green: 0.85, blue: 0.90)
+            ? Color(red: 0.957, green: 0.957, blue: 0.945).opacity(0.085)
+            : Color(red: 0.867, green: 0.863, blue: 0.835) // #dddcd5
     }
 
     // 输入框底色
     var inputFill: Color {
         colorScheme == .dark
-            ? Color(red: 0.090, green: 0.098, blue: 0.118)
-            : Color(red: 0.985, green: 0.988, blue: 0.994)
+            ? Color(red: 0.059, green: 0.071, blue: 0.090) // #0f1217
+            : Color(red: 0.988, green: 0.988, blue: 0.980)
     }
 }
 
