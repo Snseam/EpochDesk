@@ -46,8 +46,9 @@ private let GUIDE_STEPS: [GuideStep] = [
     )
 ]
 
+private let COLAB_TUNNEL_COMMAND = "bash examples/colab.sh tunnel"
+
 private let COLAB_RUN_COMMANDS = """
-bash examples/colab.sh tunnel
 bash examples/colab.sh push
 bash examples/colab.sh run ppo
 bash examples/colab.sh logs ppo
@@ -63,9 +64,10 @@ run.finish(summary="top1 err 0.12")
 
 struct OnboardingGuideSheet: View {
     @ObservedObject var vm: StudioViewModel
+    let openSettings: (SettingsTab) -> Void
+    let onSelectAction: (@escaping () -> Void) -> Void
     @ObservedObject private var i18n = LanguageManager.shared
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.openWindow) private var openWindow
     @Environment(\.colorScheme) private var colorScheme
     @State private var currentStep: Int = 0
 
@@ -87,6 +89,7 @@ struct OnboardingGuideSheet: View {
                     }
                     .padding(22)
                 }
+                .id(currentStep)
                 Divider()
                 footer(palette: palette)
             }
@@ -109,14 +112,13 @@ struct OnboardingGuideSheet: View {
     }
 
     private func closeAndRun(_ action: @escaping () -> Void) {
+        onSelectAction(action)
         closeGuide()
-        action()
     }
 
     private func openSettingsTab(_ tab: SettingsTab) {
         closeAndRun {
-            vm.settingsTab = tab
-            openWindow(id: SettingsWindow.id)
+            openSettings(tab)
         }
     }
 
@@ -218,6 +220,8 @@ struct OnboardingGuideSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("guide.step.\(step.id)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func statusCard(palette: StudioPalette) -> some View {
@@ -227,18 +231,13 @@ struct OnboardingGuideSheet: View {
                 .foregroundStyle(.secondary)
 
             statusRow(
-                ok: vm.researchServerRunning,
+                color: vm.researchServerRunning ? .green : .secondary.opacity(0.5),
                 text: vm.researchServerRunning
                     ? L("科研驾驶舱：运行中 :\(vm.researchServerPort)", "Cockpit: running on :\(vm.researchServerPort)")
                     : L("科研驾驶舱：未启动", "Cockpit: not running")
             )
-            statusRow(ok: vm.cliLoggedIn && vm.isConnected, text: colabStatusText)
-            statusRow(
-                ok: !vm.selectedSSHHostAlias.isEmpty,
-                text: vm.selectedSSHHostAlias.isEmpty
-                    ? L("SSH：未选择主机", "SSH: no host selected")
-                    : L("SSH：\(vm.selectedSSHHostAlias)", "SSH: \(vm.selectedSSHHostAlias)")
-            )
+            statusRow(color: colabStatusColor, text: colabStatusText)
+            statusRow(color: sshStatusColor, text: sshStatusText)
         }
         .padding(11)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -252,6 +251,14 @@ struct OnboardingGuideSheet: View {
         )
     }
 
+    private var colabStatusColor: Color {
+        guard vm.cliLoggedIn else { return .secondary.opacity(0.5) }
+        if vm.isConnected { return .green }
+        if vm.isWakingColab { return .orange }
+        if vm.activeVMCount > 0 { return .green }
+        return .secondary.opacity(0.5)
+    }
+
     private var colabStatusText: String {
         if !vm.cliLoggedIn {
             return L("Colab：未绑定账号", "Colab: account not bound")
@@ -259,16 +266,43 @@ struct OnboardingGuideSheet: View {
         if vm.isConnected {
             return L("Colab：\(vm.displayGpuName)", "Colab: \(vm.displayGpuName)")
         }
+        if vm.isWakingColab {
+            return L("Colab：正在唤醒 \(vm.wakeGPUChoice)…", "Colab: waking \(vm.wakeGPUChoice)…")
+        }
+        if vm.activeVMCount > 0 {
+            let enLabel = vm.activeVMCount == 1 ? "1 active VM" : "\(vm.activeVMCount) active VMs"
+            return L("Colab：\(vm.activeVMCount) 台实例运行中", "Colab: \(enLabel)")
+        }
         return L("Colab：已绑定，未唤醒", "Colab: bound, no GPU yet")
     }
 
-    private func statusRow(ok: Bool, text: String) -> some View {
+    private var sshStatusColor: Color {
+        (vm.sshConnected && !vm.selectedSSHHostAlias.isEmpty) ? .green : .secondary.opacity(0.5)
+    }
+
+    private var sshStatusText: String {
+        let alias = vm.selectedSSHHostAlias
+        if alias.isEmpty {
+            return L("SSH：未选择主机", "SSH: no host selected")
+        }
+        if !vm.sshConnected {
+            return L("SSH：\(alias)（未连接）", "SSH: \(alias) (disconnected)")
+        }
+        if vm.sshGPUs.count > 0 {
+            let gpuLabel = vm.sshGPUs.count == 1 ? "1 GPU" : "\(vm.sshGPUs.count) GPUs"
+            return L("SSH：\(alias)（\(vm.sshGPUs.count) 卡）", "SSH: \(alias) (\(gpuLabel))")
+        }
+        return L("SSH：\(alias)（已连接）", "SSH: \(alias) (connected)")
+    }
+
+    private func statusRow(color: Color, text: String) -> some View {
         HStack(spacing: 6) {
-            StatusDot(color: ok ? .green : .secondary.opacity(0.5))
+            StatusDot(color: color)
             Text(text)
                 .font(.system(size: 11, weight: .medium))
                 .lineLimit(1)
         }
+        .help(text)
     }
 
     // MARK: - 顶部标题与底部操作栏
@@ -309,6 +343,7 @@ struct OnboardingGuideSheet: View {
                 .buttonStyle(.plain)
                 .fixedSize()
                 .help(i18n.isEN ? "切换界面为简体中文" : "Switch UI to English")
+                .accessibilityIdentifier("guide.languageToggle")
 
                 Button {
                     closeGuide()
@@ -318,7 +353,10 @@ struct OnboardingGuideSheet: View {
                         .foregroundStyle(.secondary.opacity(0.75))
                 }
                 .buttonStyle(.plain)
+                .keyboardShortcut(.cancelAction)
                 .help(L("关闭引导页", "Close Guide"))
+                .accessibilityLabel(L("关闭引导页", "Close Guide"))
+                .accessibilityIdentifier("guide.closeButton")
             }
         }
         .padding(.horizontal, 24)
@@ -332,8 +370,8 @@ struct OnboardingGuideSheet: View {
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
             Text(L(
-                "随时按 ⌘⇧/ 或点左侧竖栏的「使用指南」再次打开本页",
-                "Reopen anytime with ⌘⇧/ or the Guide icon on the left rail"
+                "随时按 ⌘⇧/ 或点左侧竖栏的「使用指南」再次打开",
+                "Reopen with ⌘⇧/ or the left-rail Guide icon"
             ))
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
@@ -345,6 +383,7 @@ struct OnboardingGuideSheet: View {
                 Button(L("上一步", "Previous")) {
                     goToStep(currentStep - 1)
                 }
+                .accessibilityIdentifier("guide.previousButton")
             }
 
             if currentStep < GUIDE_STEPS.count - 1 {
@@ -353,12 +392,14 @@ struct OnboardingGuideSheet: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
+                .accessibilityIdentifier("guide.nextButton")
             } else {
                 Button(L("开始使用", "Get Started")) {
                     closeGuide()
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
+                .accessibilityIdentifier("guide.getStartedButton")
             }
         }
         .controlSize(.regular)
@@ -401,8 +442,8 @@ struct OnboardingGuideSheet: View {
             number: "2",
             title: L("SSH 机器：直接读取 ~/.ssh/config", "SSH Host: Reads Your ~/.ssh/config"),
             detail: L(
-                "点左侧竖栏的「SSH 机器」，选一台主机，就能看到每张 GPU 的显存、利用率和占用者，点空闲的卡会自动设置 CUDA_VISIBLE_DEVICES。打开「自动开启科研回传隧道 (-R :8790)」后，服务器上的训练脚本就能把指标发回本机驾驶舱。远端不用安装任何东西。",
-                "Click SSH Host on the left rail and pick a host to see each GPU's memory, utilization and owner; clicking an idle GPU sets CUDA_VISIBLE_DEVICES for you. Turn on the Research Telemetry Reverse Tunnel (-R :8790) so training scripts on the server can report back to the local cockpit. Nothing needs to be installed on the server."
+                "点左侧竖栏的「SSH 机器」，选一台主机后点「连接主机」，就能看到每张 GPU 的显存、利用率和占用者，点空闲的卡会自动设置 CUDA_VISIBLE_DEVICES。打开「自动开启科研回传隧道 (-R :8790)」后，服务器上的训练脚本就能把指标发回本机驾驶舱。远端不用安装任何东西。",
+                "Click SSH Host on the left rail, pick a host and click Connect Host to see each GPU's memory, utilization and owner; clicking an idle GPU sets CUDA_VISIBLE_DEVICES for you. Turn on Research Telemetry Reverse Tunnel (-R :8790) so training scripts on the server can report back to the local cockpit. Nothing needs to be installed on the server."
             ),
             palette: palette
         ) {
@@ -411,6 +452,7 @@ struct OnboardingGuideSheet: View {
             } label: {
                 Label(L("打开 SSH 机器", "Open SSH Host"), systemImage: "server.rack")
             }
+            .accessibilityIdentifier("guide.action.openSSHButton")
         }
 
         GuideCard(
@@ -427,6 +469,7 @@ struct OnboardingGuideSheet: View {
             } label: {
                 Label(L("打开费用保护设置", "Open Cost Guard Settings"), systemImage: "shield.lefthalf.filled")
             }
+            .accessibilityIdentifier("guide.action.costGuardSettingsButton")
         }
     }
 
@@ -434,11 +477,15 @@ struct OnboardingGuideSheet: View {
     private var colabActions: some View {
         if !vm.cliLoggedIn {
             Button {
-                closeAndRun { Task { await vm.startGoogleOAuthLogin() } }
+                closeAndRun {
+                    vm.selectRailTab(.colab)
+                    Task { await vm.startGoogleOAuthLogin() }
+                }
             } label: {
                 Label(L("绑定 Google 账号", "Bind Google Account"), systemImage: "person.crop.circle.badge.checkmark")
             }
             .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier("guide.action.bindGoogleButton")
         } else if vm.isConnected {
             Label(L("已连接 \(vm.displayGpuName)", "Connected to \(vm.displayGpuName)"), systemImage: "checkmark.circle.fill")
                 .font(.caption.weight(.semibold))
@@ -450,6 +497,7 @@ struct OnboardingGuideSheet: View {
                 Label(L("打开 Colab 面板选 GPU", "Open the Colab Panel"), systemImage: "cloud")
             }
             .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier("guide.action.openColabButton")
         }
     }
 
@@ -459,8 +507,8 @@ struct OnboardingGuideSheet: View {
             number: "1",
             title: L("先跑一个论文复现示例", "Start With a Paper Reproduction Example"),
             detail: L(
-                "App 自带四个在 Colab T4 上实测跑通的案例：PPO、FlashAttention、ResNet 和 LoRA。第一次建议跑 ppo 或 attention，几分钟就能走完整个流程。点下面的按钮，App 会把示例、research_sdk.py 和上手指南复制到 ~/Library/Application Support/EpochDesk/quickstart/ 并在访达里打开；从源码运行时直接打开仓库里的 examples/。",
-                "The app ships four cases verified on a Colab T4: PPO, FlashAttention, ResNet and LoRA. Start with ppo or attention, which finish in a few minutes. The button below copies the examples, research_sdk.py and the getting-started guide to ~/Library/Application Support/EpochDesk/quickstart/ and shows them in Finder; from a source checkout it opens the repo's examples/."
+                "App 自带四个在 Colab T4 上实测跑通的案例：PPO、FlashAttention、ResNet 和 LoRA。第一次建议跑 ppo 或 attention，几分钟就能走完整个流程。点下面的按钮，App 会把 examples/、research_sdk.py 和上手指南复制到 ~/Library/Application Support/EpochDesk/quickstart/ 并在访达里选中它们；从源码运行时会定位到仓库根目录。接下来的命令都在这个包含 examples/ 的上级目录里执行。",
+                "The app ships four cases verified on a Colab T4: PPO, FlashAttention, ResNet and LoRA. Start with ppo or attention, which finish in a few minutes. The button below copies examples/, research_sdk.py and the getting-started guide to ~/Library/Application Support/EpochDesk/quickstart/ and reveals them in Finder (or in the repo root from a source checkout). Run the next commands from that parent folder of examples/."
             ),
             palette: palette
         ) {
@@ -469,18 +517,28 @@ struct OnboardingGuideSheet: View {
             } label: {
                 Label(L("打开科研示例", "Open Research Examples"), systemImage: "folder")
             }
+            .accessibilityIdentifier("guide.action.openExamplesButton")
         }
 
         GuideCard(
             number: "2",
             title: L("在 Colab 上开跑", "Run It on Colab"),
             detail: L(
-                "在示例目录里打开终端，按顺序执行下面的命令。隧道要在单独的窗口里一直开着，看到 FORWARD_READY 再继续；实验在 Colab 后台运行，关掉终端也不会中断。用 SSH 机器的话，把 examples/ 和 research_sdk.py 拷到服务器上，执行 bash examples/run_case.sh ppo。",
-                "Open a terminal in the examples folder and run the commands below in order. Keep the tunnel running in its own window and wait for FORWARD_READY; the run itself continues on Colab even if you close the terminal. On an SSH host, copy examples/ and research_sdk.py to the server and run bash examples/run_case.sh ppo."
+                "在包含 examples/ 的目录（quickstart/ 或仓库根目录，不要进入 examples/ 子目录）打开终端。先在窗口 1 启动回传隧道并保持运行，看到 FORWARD_READY 后，再在窗口 2 上传并启动实验；实验在 Colab 后台运行，关掉窗口 2 也不会中断。用 SSH 机器的话，把 examples/ 和 research_sdk.py 拷到服务器上，执行 bash examples/run_case.sh ppo。",
+                "Open a terminal in the parent directory of examples/ (quickstart/ or the repo root, not inside examples/). Start the reverse tunnel in Window 1 and keep it running; once FORWARD_READY appears, push and start the run in Window 2; the run continues on Colab even if you close Window 2. On an SSH host, copy examples/ and research_sdk.py to the server and run bash examples/run_case.sh ppo."
             ),
             palette: palette
         ) {
-            GuideCodeBlock(code: COLAB_RUN_COMMANDS)
+            VStack(alignment: .leading, spacing: 10) {
+                GuideCodeBlock(
+                    label: L("窗口 1 · 保持运行（看到 FORWARD_READY 后继续）", "Window 1 · Keep running (wait for FORWARD_READY)"),
+                    code: COLAB_TUNNEL_COMMAND
+                )
+                GuideCodeBlock(
+                    label: L("窗口 2 · 推送并运行", "Window 2 · Push & run"),
+                    code: COLAB_RUN_COMMANDS
+                )
+            }
         }
 
         GuideCard(
@@ -502,8 +560,8 @@ struct OnboardingGuideSheet: View {
             number: "1",
             title: L("实况与实验", "Live and Runs"),
             detail: L(
-                "每个案例写进同名的工作区，在驾驶舱左上角切换。顶部的「实况」里训练曲线实时刷新，OOM 等崩溃会标成 crash 并告警；「实验」列出每个 run 的配置、指标、耗时和花费，勾选两个以上可以对比配置与代码。",
-                "Each case writes to a workspace of the same name; switch workspaces at the cockpit's top left. The Live tab refreshes curves in real time and flags crashes such as OOM; the Runs tab lists every run's config, metrics, duration and cost, and comparing two or more runs shows their config and code differences."
+                "每个案例写进对应的工作区（例如 ppo 对应 ppo-clip、attention 对应 attention-io），在驾驶舱左上角切换。顶部的「实况」里训练曲线实时刷新，OOM 等崩溃会标成 crash 并告警；「实验」列出每个 run 的配置、指标、耗时和花费，勾选两个以上可以对比配置与代码。",
+                "Each case writes to its own workspace (for example ppo → ppo-clip, attention → attention-io); switch workspaces at the cockpit's top left. The Live tab refreshes curves in real time and flags crashes such as OOM; the Runs tab lists every run's config, metrics, duration and cost, and comparing two or more runs shows their config and code differences."
             ),
             palette: palette
         ) {
@@ -513,6 +571,7 @@ struct OnboardingGuideSheet: View {
                 Label(L("打开科研驾驶舱", "Open Research Cockpit"), systemImage: "chart.xyaxis.line")
             }
             .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier("guide.action.openCockpitButton")
         }
 
         GuideCard(
@@ -553,11 +612,13 @@ struct OnboardingGuideSheet: View {
                 } label: {
                     Label(L("打开 Claude Code", "Open Claude Code"), systemImage: "terminal")
                 }
+                .accessibilityIdentifier("guide.action.openClaudeButton")
                 Button {
                     closeAndRun { Task { await vm.openTerminal(.codex) } }
                 } label: {
                     Label(L("打开 Codex", "Open Codex"), systemImage: "terminal")
                 }
+                .accessibilityIdentifier("guide.action.openCodexButton")
             }
         }
 
@@ -575,14 +636,15 @@ struct OnboardingGuideSheet: View {
             } label: {
                 Label(L("打开 Agent 设置", "Open Agent Settings"), systemImage: "gearshape")
             }
+            .accessibilityIdentifier("guide.action.openAgentSettingsButton")
         }
 
         GuideCard(
             number: "3",
-            title: L("模型中心与创作模式（可选）", "Model Hub and Creative Mode (Optional)"),
+            title: L("模型中心与创作模式（可选）", "Model Hub and Creative Studio (Optional)"),
             detail: L(
-                "左侧竖栏的「模型中心」可以同时搜索 HuggingFace 和魔搭社区，把权重拉到 Google Drive 或 SSH 主机，再在 SSH 主机上用 vLLM、llama.cpp、SGLang、Ollama 或 ComfyUI 一键部署。视频、生图、ComfyUI 和对话等创作功能在「创作模式」里，在「设置 → 通用 → 工作区模式」切换。",
-                "Model Hub on the left rail searches HuggingFace and ModelScope together, pulls weights to Google Drive or an SSH host, and serves them on the SSH host with vLLM, llama.cpp, SGLang, Ollama or ComfyUI. Video, image, ComfyUI and chat tools live in Creative mode; switch under Settings → General → Workspace mode."
+                "左侧竖栏的「模型中心」支持在 HuggingFace 和魔搭社区之间切换搜索，把权重拉到 Google Drive 或 SSH 主机，再在 SSH 主机上用 vLLM、llama.cpp、SGLang、Ollama 或 ComfyUI 一键部署。视频、生图、ComfyUI 和对话等创作功能在「创作模式（多模态画布）」里，在「设置 → 通用 → 工作区模式」切换。",
+                "Model Hub on the left rail lets you switch between HuggingFace and ModelScope to search models, pull weights to Google Drive or an SSH host, and serve them on the SSH host with vLLM, llama.cpp, SGLang, Ollama or ComfyUI. Video, image, ComfyUI and chat tools live in Creative Studio (Multimodal); switch under Settings → General → Workspace mode."
             ),
             palette: palette
         ) {
@@ -591,6 +653,7 @@ struct OnboardingGuideSheet: View {
             } label: {
                 Label(L("打开模型中心", "Open Model Hub"), systemImage: "shippingbox")
             }
+            .accessibilityIdentifier("guide.action.openModelHubButton")
         }
     }
 }
@@ -664,10 +727,21 @@ extension GuideCard where Actions == EmptyView {
 }
 
 private struct GuideCodeBlock: View {
+    let label: String?
     let code: String
 
+    init(label: String? = nil, code: String) {
+        self.label = label
+        self.code = code
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 5) {
+            if let label {
+                Text(label)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
             Text(code)
                 .font(.system(size: 11, design: .monospaced))
                 .textSelection(.enabled)

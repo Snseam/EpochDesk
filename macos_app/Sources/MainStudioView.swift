@@ -15,6 +15,7 @@ struct MainStudioView: View {
     @State var openaiSnippetTab: Int = 0
     @State var anthropicSnippetTab: Int = 0
     @ObservedObject var terminals = TerminalCenter.shared
+    @State private var pendingGuideAction: (() -> Void)?
 
     var isTaskStreaming: Bool {
         vm.isWakingColab
@@ -92,8 +93,18 @@ struct MainStudioView: View {
         .id(i18n.lang)
         .ignoresSafeArea(.container, edges: .top)
         .background(TitlebarConfigurator(headerHeight: 40))
-        .sheet(isPresented: $vm.showOnboardingGuide) {
-            OnboardingGuideSheet(vm: vm)
+        .sheet(isPresented: $vm.showOnboardingGuide, onDismiss: {
+            let action = pendingGuideAction
+            pendingGuideAction = nil
+            action?()
+        }) {
+            OnboardingGuideSheet(
+                vm: vm,
+                openSettings: openSettings,
+                onSelectAction: { action in
+                    pendingGuideAction = action
+                }
+            )
         }
         .sheet(isPresented: $vm.showAddCustomModelSheet) {
             AddCustomHFModelMacSheet(vm: vm)
