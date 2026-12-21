@@ -1114,8 +1114,6 @@ REMOTE_INITIAL_BALANCE_CU = _parse_env_float("EPOCHDESK_INITIAL_BALANCE_CU", -1.
 REMOTE_MAX_UPTIME_MINUTES = max(0, _parse_env_int("EPOCHDESK_MAX_UPTIME_MINUTES", 0))
 REMOTE_COST_GUARD_TRIGGERED_REASON = ""
 
-import gc
-
 PIPELINE = None
 LLM_BUNDLE = None  # {"backend": "transformers"|"gguf", ...}
 LOADED_RUNTIMES: Dict[str, Dict[str, Any]] = {}  # 多模型显存共驻表: model_id -> runtime dict
@@ -10951,7 +10949,7 @@ def create_ui() -> gr.Blocks:
             with gr.Column(scale=6):
                 task_mode_state = gr.State(value="t2va")
 
-                with gr.Tabs() as mode_tabs:
+                with gr.Tabs():
                     with gr.TabItem("✨ 文生音视频 / T2VA", id="t2va") as tab_t2va:
                         t2va_desc_md = gr.Markdown("输入画面描述与声音细节，同步生成高清视频与 **32kHz 立体声音轨**。")
 

@@ -196,8 +196,8 @@ class StudioViewModel: ObservableObject {
     @Published var officialBurnRate: Double? = nil
     @Published var activeVMCount: Int = 0
     @Published var wakeGPUChoice: String = {
-        let saved = UserDefaults.standard.string(forKey: "wakeGPUChoiceV2") ?? "G4"
-        return ["G4", "H100", "A100", "L4", "T4"].contains(saved) ? saved : "G4"
+        let saved = UserDefaults.standard.string(forKey: "wakeGPUChoiceV2") ?? "T4"
+        return ["G4", "H100", "A100", "L4", "T4"].contains(saved) ? saved : "T4"
     }() {
         didSet {
             UserDefaults.standard.set(wakeGPUChoice, forKey: "wakeGPUChoiceV2")
@@ -207,7 +207,7 @@ class StudioViewModel: ObservableObject {
         }
     }
     @Published var gpuFallbackEnabled: Bool = {
-        if UserDefaults.standard.object(forKey: "gpuFallbackEnabled") == nil { return true }
+        if UserDefaults.standard.object(forKey: "gpuFallbackEnabled") == nil { return false }
         return UserDefaults.standard.bool(forKey: "gpuFallbackEnabled")
     }() {
         didSet {
@@ -216,8 +216,8 @@ class StudioViewModel: ObservableObject {
         }
     }
     @Published var gpuFallbackChain: String = {
-        let saved = UserDefaults.standard.string(forKey: "gpuFallbackChain") ?? "G4,A100,L4"
-        return saved.isEmpty ? "G4,A100,L4" : saved
+        let saved = UserDefaults.standard.string(forKey: "gpuFallbackChain")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return saved.isEmpty ? "T4,L4" : saved
     }() {
         didSet {
             UserDefaults.standard.set(gpuFallbackChain, forKey: "gpuFallbackChain")
