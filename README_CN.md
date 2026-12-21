@@ -14,10 +14,10 @@
 </p>
 
 <p>
-  <a href="https://github.com/Snseam/EpochDesk/releases/tag/v0.1.0"><img src="https://img.shields.io/badge/release-v0.1.0-10b981" alt="Release v0.1.0" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-2563eb" alt="Apache-2.0 License" /></a>
-  <img src="https://img.shields.io/badge/macOS-13%2B%20SwiftUI%20%2B%20Metal-111827" alt="macOS 13+ SwiftUI + Metal" />
-  <img src="https://img.shields.io/badge/python-3.11%2B-3776ab" alt="Python 3.11+" />
+  <a href="https://github.com/Snseam/EpochDesk/releases/tag/v0.1.0"><img src="https://img.shields.io/badge/release-v0.1.0-10b981?style=flat-square&labelColor=0f1216" alt="Release v0.1.0" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-334155?style=flat-square&labelColor=0f1216" alt="Apache-2.0 License" /></a>
+  <img src="https://img.shields.io/badge/macOS-13%2B%20SwiftUI%20%2B%20Metal-1f2937?style=flat-square&labelColor=0f1216" alt="macOS 13+ SwiftUI + Metal" />
+  <img src="https://img.shields.io/badge/python-3.11%2B-059669?style=flat-square&labelColor=0f1216" alt="Python 3.11+" />
 </p>
 
 <p>

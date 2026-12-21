@@ -2,8 +2,8 @@
 
 const Charts = (() => {
   const PALETTE = [
-    "#3b82f6",
     "#10b981",
+    "#38bdf8",
     "#f59e0b",
     "#ef4444",
     "#8b5cf6",

@@ -22,6 +22,7 @@ struct EpochDeskApp: App {
         WindowGroup("EpochDesk") {
             MainStudioView(vm: sharedVM)
                 .frame(minWidth: 1300, minHeight: 860)
+                .tint(Color(red: 0.063, green: 0.725, blue: 0.506))
                 .onAppear {
                     appDelegate.viewModel = sharedVM
                     EpochDeskMenuBarController.shared.attach(to: sharedVM)
@@ -94,6 +95,7 @@ struct EpochDeskApp: App {
 
         Window(L("设置", "Settings"), id: SettingsWindow.id) {
             SettingsView(vm: sharedVM)
+                .tint(Color(red: 0.063, green: 0.725, blue: 0.506))
         }
         .windowResizability(.contentSize)
         .defaultPosition(.center)

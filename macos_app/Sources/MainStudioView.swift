@@ -141,37 +141,7 @@ struct MainStudioView: View {
         HStack(spacing: 10) {
             // 品牌标识
             HStack(spacing: 6) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 5)
-                        .fill(
-                            LinearGradient(
-                                colors: [Color(red: 0.11, green: 0.15, blue: 0.25), Color(red: 0.17, green: 0.24, blue: 0.39)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                    Canvas { context, _ in
-                        var curve = Path()
-                        curve.move(to: CGPoint(x: 3.5, y: 5.5))
-                        curve.addCurve(
-                            to: CGPoint(x: 16.5, y: 14.8),
-                            control1: CGPoint(x: 7.2, y: 12.2),
-                            control2: CGPoint(x: 11.5, y: 14.3)
-                        )
-                        context.stroke(
-                            curve,
-                            with: .color(Color(red: 0.22, green: 0.85, blue: 0.66)),
-                            style: StrokeStyle(lineWidth: 1.8, lineCap: .round)
-                        )
-                        for pt in [CGPoint(x: 3.5, y: 5.5), CGPoint(x: 9.2, y: 12.6), CGPoint(x: 16.5, y: 14.8)] {
-                            context.fill(
-                                Path(ellipseIn: CGRect(x: pt.x - 1.4, y: pt.y - 1.4, width: 2.8, height: 2.8)),
-                                with: .color(.white)
-                            )
-                        }
-                    }
-                }
-                .frame(width: 20, height: 20)
+                EpochDeskLogoMark(size: 20, cornerRadius: 5)
 
                 Text("EpochDesk")
                     .font(.system(size: 13.5, weight: .bold, design: .rounded))

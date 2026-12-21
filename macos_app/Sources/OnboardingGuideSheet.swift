@@ -140,23 +140,7 @@ struct OnboardingGuideSheet: View {
     private func sidebar(palette: StudioPalette) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 9) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    Color(red: 0.10, green: 0.28, blue: 0.68),
-                                    Color(red: 0.16, green: 0.48, blue: 0.92)
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(.white)
-                }
-                .frame(width: 30, height: 30)
+                EpochDeskLogoMark(size: 30, cornerRadius: 8)
 
                 VStack(alignment: .leading, spacing: 1.5) {
                     Text(L("EpochDesk 指南", "EpochDesk Guide"))
