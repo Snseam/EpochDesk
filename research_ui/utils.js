@@ -34,6 +34,7 @@ const Utils = (() => {
       .json()
       .catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
     if (!res.ok && data.ok !== false) data.ok = false;
+    if (!res.ok && data.httpStatus === undefined) data.httpStatus = res.status;
     return data;
   }
 
