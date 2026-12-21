@@ -218,6 +218,9 @@ API_INDEX: dict[str, Any] = {
         "POST   /api/export/latex {run_ids, metrics, higher_is_better:{key:bool}, group_by:'group_id' (mean ± std per group)}",
         "GET    /api/results_tsv",
         "POST   /api/import {format: csv|tsv|jsonl|tfevents, content | content_base64, run_name, domain}",
+        "GET    /api/sync/list  (bindings from <workspace>/sync_bindings.json)",
+        "POST   /api/sync/preview {binding_id}  (read-only diff for Overleaf / Feishu Bitable / Notion)",
+        "POST   /api/sync/push {binding_id, expected_hash, force?}",
     ],
 }
 
@@ -519,21 +522,24 @@ def parse_stdout_metrics(line: str) -> tuple[dict[str, float], int | None, float
 # LaTeX Table Exporter
 # ---------------------------------------------------------------------------
 
+_LATEX_SPECIALS: dict[str, str] = {
+    "\\": r"\textbackslash{}",
+    "&": r"\&",
+    "%": r"\%",
+    "$": r"\$",
+    "#": r"\#",
+    "_": r"\_",
+    "{": r"\{",
+    "}": r"\}",
+    "~": r"\textasciitilde{}",
+    "^": r"\textasciicircum{}",
+}
+_LATEX_SPECIAL_RE = re.compile("|".join(re.escape(k) for k in _LATEX_SPECIALS))
+
+
 def _latex_escape(text: str) -> str:
-    rep = {
-        "\\": r"\textbackslash{}",
-        "&": r"\&",
-        "%": r"\%",
-        "$": r"\$",
-        "#": r"\#",
-        "_": r"\_",
-        "{": r"\{",
-        "}": r"\}",
-    }
-    out = str(text or "")
-    for k, v in rep.items():
-        out = out.replace(k, v)
-    return out
+    cleaned = re.sub(r"[\r\n]+", " ", str(text or ""))
+    return _LATEX_SPECIAL_RE.sub(lambda m: _LATEX_SPECIALS[m.group(0)], cleaned)
 
 
 def generate_latex_table(
@@ -580,11 +586,12 @@ def generate_latex_table(
         for k in metric_keys
     ]
 
+    safe_label = re.sub(r"[^A-Za-z0-9:._-]+", "_", str(label or "tab:experiments")).strip("_") or "tab:experiments"
     lines = [
         r"\begin{table}[t]",
         r"\centering",
         f"\\caption{{{_latex_escape(caption)}}}",
-        f"\\label{{{label}}}",
+        f"\\label{{{safe_label}}}",
         f"\\begin{{tabular}}{{{col_spec}}}",
         r"\toprule",
         " & ".join(headers) + r" \\",
@@ -2058,6 +2065,17 @@ class ResearchStore:
         return {"ok": True, "run": self.get_run(run["id"], ws_name=ws), "ingested_points": ingested}
 
 
+def _truncate_at_word(text: str, limit: int) -> str:
+    text = re.sub(r"\s+", " ", text or "").strip()
+    if limit <= 0:
+        return ""
+    if len(text) <= limit:
+        return text
+    cut = text.rfind(" ", 0, limit + 1)
+    head = text[:cut] if cut >= limit // 2 and text[:cut].strip() else text[:limit]
+    return head.rstrip() + "…"
+
+
 def fetch_arxiv_metadata(url_or_id: str) -> dict[str, Any]:
     m = re.search(r"(\d{4}\.\d{4,5}(?:v\d+)?)", url_or_id or "")
     if not m:
@@ -2084,7 +2102,7 @@ def fetch_arxiv_metadata(url_or_id: str) -> dict[str, Any]:
             "title": title,
             "authors": [a for a in authors if a][:8],
             "published": published,
-            "summary": summary[:600],
+            "summary": _truncate_at_word(summary, 600),
         }
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
@@ -2453,6 +2471,19 @@ def download_arxiv_paper(workspace_dir: Path, body: dict[str, Any]) -> dict[str,
 # HTTP Request Handler
 # ---------------------------------------------------------------------------
 
+def _is_loopback_origin(origin: str) -> bool:
+    if not origin or "\r" in origin or "\n" in origin:
+        return False
+    parsed = urllib.parse.urlparse(origin)
+    if parsed.scheme not in ("http", "https"):
+        return False
+    if parsed.path not in ("", "/") or parsed.params or parsed.query or parsed.fragment:
+        return False
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    return (parsed.hostname or "").lower() in ("127.0.0.1", "localhost", "::1")
+
+
 def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "") -> type[BaseHTTPRequestHandler]:
     class ResearchHTTPHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -2497,12 +2528,32 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
             except Exception:
                 return {}
 
+        def _is_sync_path(self, path: str | None = None) -> bool:
+            raw = path if path is not None else urllib.parse.unquote(urllib.parse.urlparse(self.path).path)
+            return raw == "/api/sync" or raw.startswith("/api/sync/")
+
+        def _check_sync_origin(self) -> bool:
+            origin = self.headers.get("Origin", "").strip()
+            if origin and not _is_loopback_origin(origin):
+                self._send_json(
+                    {"ok": False, "error": "Cross-origin requests to /api/sync/* are only allowed from loopback origins."},
+                    403,
+                )
+                return False
+            return True
+
         def _send_json(self, obj: Any, status: int = 200) -> None:
             body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Access-Control-Allow-Origin", "*")
+            if self._is_sync_path():
+                origin = self.headers.get("Origin", "").strip()
+                if _is_loopback_origin(origin):
+                    self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Vary", "Origin")
+            else:
+                self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-EpochDesk-Workspace")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
             self.send_header("Cache-Control", "no-store")
@@ -2527,6 +2578,19 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
             self.wfile.write(data)
 
         def do_OPTIONS(self) -> None:
+            if self._is_sync_path():
+                if not self._check_sync_origin():
+                    return
+                origin = self.headers.get("Origin", "").strip()
+                self.send_response(204)
+                if _is_loopback_origin(origin):
+                    self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Vary", "Origin")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-EpochDesk-Workspace")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             self.send_response(204)
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-EpochDesk-Workspace, Range")
@@ -2845,10 +2909,22 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
                 self._send_json({"ok": True, "path": str(tsv_path), "content": tsv_path.read_text(encoding="utf-8")})
                 return
 
+            if self._is_sync_path(path):
+                self._handle_sync("GET", path, {})
+                return
+
             if self._handle_reader_get(path, qs):
                 return
 
             self._send_json({"ok": False, "error": f"Unknown GET endpoint: {path}"}, 404)
+
+        def _handle_sync(self, method: str, path: str, body: dict[str, Any]) -> None:
+            if not self._check_sync_origin():
+                return
+            import research_sync
+
+            payload, status = research_sync.handle_api(store, self._ws, method, path, body)
+            self._send_json(payload, status)
 
         def do_POST(self) -> None:
             if not self._check_auth():
@@ -2993,6 +3069,10 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
                     self._send_json({"ok": False, "error": str(exc)}, 500)
                 return
 
+            if self._is_sync_path(path):
+                self._handle_sync("POST", path, body)
+                return
+
             if self._handle_reader_post(path, body):
                 return
 
@@ -3003,6 +3083,8 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
                 return
             parsed = urllib.parse.urlparse(self.path)
             path = urllib.parse.unquote(parsed.path)
+            if self._is_sync_path(path) and not self._check_sync_origin():
+                return
             body = self._read_json()
             self._ws = self._request_workspace(urllib.parse.parse_qs(parsed.query))
 
@@ -3034,6 +3116,8 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
                 return
             parsed = urllib.parse.urlparse(self.path)
             path = urllib.parse.unquote(parsed.path)
+            if self._is_sync_path(path) and not self._check_sync_origin():
+                return
             body = self._read_json()
             qs = urllib.parse.parse_qs(parsed.query)
             self._ws = self._request_workspace(qs)
@@ -3055,6 +3139,8 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
                 return
             parsed = urllib.parse.urlparse(self.path)
             path = urllib.parse.unquote(parsed.path)
+            if self._is_sync_path(path) and not self._check_sync_origin():
+                return
             self._ws = self._request_workspace(urllib.parse.parse_qs(parsed.query))
 
             if path.startswith("/api/runs/"):

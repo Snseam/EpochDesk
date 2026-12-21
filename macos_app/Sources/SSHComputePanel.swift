@@ -75,6 +75,9 @@ struct SSHComputePanelView: View {
                 multiGPUSection
             }
 
+            // 2.5 可选运行环境与库版本信息卡（受设置开关控制）
+            SidebarEnvInspectorCard(vm: vm, backend: .ssh)
+
             // 3. 运行环境、费率估算与快捷命令
             SidebarCard(
                 title: L("环境与快捷执行", "Environment & Quick Exec"),
@@ -431,6 +434,11 @@ struct SSHComputePanelView: View {
             .labelsHidden()
             .controlSize(.small)
             .frame(maxWidth: .infinity)
+            .compatOnChange(of: vm.sshSelectedCondaEnv) { _ in
+                if vm.sshConnected {
+                    Task { await vm.probeSSHEnvironment(force: true) }
+                }
+            }
         }
 
         HStack(spacing: 6) {
@@ -679,6 +687,7 @@ struct SSHHostEditorSheet: View {
     @State private var proxyJump: String = ""
     @State private var defaultCwd: String = ""
     @State private var defaultConda: String = ""
+    @State private var defaultModelDir: String = ""
     @State private var hourlyCost: String = "0"
     @State private var currency: String = "CNY"
 
@@ -723,6 +732,10 @@ struct SSHHostEditorSheet: View {
                     TextField("base（可选）", text: $defaultConda).textFieldStyle(.roundedBorder)
                 }
                 GridRow {
+                    Text(L("模型缓存目录", "Model Dir")).font(.caption).foregroundStyle(.secondary)
+                    TextField("/root/autodl-tmp/models（可选）", text: $defaultModelDir).textFieldStyle(.roundedBorder)
+                }
+                GridRow {
                     Text(L("租卡单价", "Hourly Rate")).font(.caption).foregroundStyle(.secondary)
                     HStack {
                         TextField("0.0", text: $hourlyCost).textFieldStyle(.roundedBorder).frame(width: 90)
@@ -761,7 +774,8 @@ struct SSHHostEditorSheet: View {
                         hourly_cost: Double(hourlyCost.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0.0,
                         currency: currency,
                         default_cwd: defaultCwd.trimmingCharacters(in: .whitespacesAndNewlines),
-                        default_conda: defaultConda.trimmingCharacters(in: .whitespacesAndNewlines)
+                        default_conda: defaultConda.trimmingCharacters(in: .whitespacesAndNewlines),
+                        default_model_dir: defaultModelDir.trimmingCharacters(in: .whitespacesAndNewlines)
                     )
                     onSave(cfg)
                 }
@@ -770,7 +784,7 @@ struct SSHHostEditorSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 460, height: 390)
+        .frame(width: 460, height: 425)
         .onAppear {
             if let ex = existing {
                 alias = ex.alias
@@ -781,6 +795,7 @@ struct SSHHostEditorSheet: View {
                 proxyJump = ex.proxy_jump ?? ""
                 defaultCwd = ex.default_cwd ?? ""
                 defaultConda = ex.default_conda ?? ""
+                defaultModelDir = ex.default_model_dir ?? ""
                 hourlyCost = String(format: "%.2f", ex.hourly_cost ?? 0.0)
                 currency = ex.currency ?? "CNY"
             }

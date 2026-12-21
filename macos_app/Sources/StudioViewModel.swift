@@ -93,8 +93,52 @@ class StudioViewModel: ObservableObject {
             EpochDeskKeychain.savePassword(adminPassword, for: key)
         }
     }
-    @Published var hfToken: String = UserDefaults.standard.string(forKey: "hfToken") ?? "" {
-        didSet { UserDefaults.standard.set(hfToken, forKey: "hfToken") }
+    var hfTokenSaveWorkItem: DispatchWorkItem? = nil
+    var modelScopeTokenSaveWorkItem: DispatchWorkItem? = nil
+
+    func scheduleHubTokenKeychainSave(token: String, provider: String) {
+        let work = DispatchWorkItem {
+            EpochDeskKeychain.saveHubToken(token, provider: provider)
+        }
+        if provider == "huggingface" {
+            hfTokenSaveWorkItem?.cancel()
+            hfTokenSaveWorkItem = work
+        } else {
+            modelScopeTokenSaveWorkItem?.cancel()
+            modelScopeTokenSaveWorkItem = work
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+    }
+
+    func flushPendingHubTokenSaves() {
+        if let work = hfTokenSaveWorkItem {
+            work.cancel()
+            hfTokenSaveWorkItem = nil
+            EpochDeskKeychain.saveHubToken(hfToken, provider: "huggingface")
+        }
+        if let work = modelScopeTokenSaveWorkItem {
+            work.cancel()
+            modelScopeTokenSaveWorkItem = nil
+            EpochDeskKeychain.saveHubToken(modelScopeToken, provider: "modelscope")
+        }
+    }
+
+    @Published var hfToken: String = EpochDeskKeychain.loadHubToken(provider: "huggingface", legacyDefaultsKey: "hfToken") {
+        didSet {
+            if hfToken != oldValue {
+                scheduleHubTokenKeychainSave(token: hfToken, provider: "huggingface")
+            }
+        }
+    }
+    @Published var modelScopeToken: String = EpochDeskKeychain.loadHubToken(provider: "modelscope") {
+        didSet {
+            if modelScopeToken != oldValue {
+                scheduleHubTokenKeychainSave(token: modelScopeToken, provider: "modelscope")
+            }
+        }
+    }
+    @Published var hfMirrorURL: String = UserDefaults.standard.string(forKey: "hfMirrorURL") ?? "" {
+        didSet { UserDefaults.standard.set(hfMirrorURL, forKey: "hfMirrorURL") }
     }
 
     // 默认初始文案（支持中英文双向无损切换）
@@ -116,33 +160,18 @@ class StudioViewModel: ObservableObject {
     static func defaultReadyStatus(gpu: String, isEN: Bool) -> String {
         let spec = wakeGPUSpecs[gpu] ?? gpu
         return isEN
-            ? "Ready: \(gpu) (\(spec)) selected. Wake & deploy from the left sidebar."
-            : "就绪：已选 \(gpu) (\(spec))，可在左侧一键唤醒实例并部署模型。"
+            ? "Colab ready: \(gpu) (\(spec)) selected."
+            : "Colab 就绪：已选 \(gpu) (\(spec))。"
     }
     static func isDefaultReadyStatus(_ text: String) -> Bool {
         wakeGPUSpecs.keys.contains { gpu in
             text == defaultReadyStatus(gpu: gpu, isEN: false) || text == defaultReadyStatus(gpu: gpu, isEN: true)
         }
     }
-    static func defaultWelcomeLines(gpu: String, isEN: Bool) -> [String] {
-        let spec = wakeGPUSpecs[gpu] ?? gpu
-        return isEN
-            ? [
-                "Welcome to EpochDesk Multimodal Cloud GPU Studio",
-                "Selected \(gpu) (\(spec)) — 1-click deploy ComfyUI Node Studio (Drive symlink persistence), MiniMax-H3, Qwen3.8-27B (UD-Q4_K_M GGUF 100 tok/s / BF16), Qwen-Image-2.1 & Z-Image-Turbo."
-            ]
-            : [
-                "欢迎使用 EpochDesk 多模态云端算力工作台",
-                "已选 \(gpu) (\(spec))，支持一键部署 ComfyUI 节点工作台 (云盘软链持久化)、MiniMax-H3、Qwen3.8-27B (UD-Q4_K_M GGUF 100 tok/s / BF16)、Qwen-Image-2.1 与 Z-Image-Turbo。"
-            ]
-    }
-    static func isDefaultWelcomeLines(_ lines: [String]) -> Bool {
-        wakeGPUSpecs.keys.contains { gpu in
-            lines == defaultWelcomeLines(gpu: gpu, isEN: false) || lines == defaultWelcomeLines(gpu: gpu, isEN: true)
-        }
-    }
-    static let clearedConsoleLineZh = "已清空历史输出，正在监听云端实时日志..."
-    static let clearedConsoleLineEn = "Cleared log history. Listening for live cloud logs..."
+    static func defaultWelcomeLines(gpu: String, isEN: Bool) -> [String] { [] }
+    static func isDefaultWelcomeLines(_ lines: [String]) -> Bool { lines.isEmpty }
+    static let clearedConsoleLineZh = ""
+    static let clearedConsoleLineEn = ""
 
     // Colab CLI 唤醒与真实账本状态
     @Published var cliLoggedIn: Bool = false
@@ -167,8 +196,8 @@ class StudioViewModel: ObservableObject {
     @Published var officialBurnRate: Double? = nil
     @Published var activeVMCount: Int = 0
     @Published var wakeGPUChoice: String = {
-        let saved = UserDefaults.standard.string(forKey: "wakeGPUChoiceV2") ?? "G4"
-        return ["G4", "H100", "A100", "L4", "T4"].contains(saved) ? saved : "G4"
+        let saved = UserDefaults.standard.string(forKey: "wakeGPUChoiceV2") ?? "T4"
+        return ["G4", "H100", "A100", "L4", "T4"].contains(saved) ? saved : "T4"
     }() {
         didSet {
             UserDefaults.standard.set(wakeGPUChoice, forKey: "wakeGPUChoiceV2")
@@ -178,7 +207,7 @@ class StudioViewModel: ObservableObject {
         }
     }
     @Published var gpuFallbackEnabled: Bool = {
-        if UserDefaults.standard.object(forKey: "gpuFallbackEnabled") == nil { return true }
+        if UserDefaults.standard.object(forKey: "gpuFallbackEnabled") == nil { return false }
         return UserDefaults.standard.bool(forKey: "gpuFallbackEnabled")
     }() {
         didSet {
@@ -187,8 +216,8 @@ class StudioViewModel: ObservableObject {
         }
     }
     @Published var gpuFallbackChain: String = {
-        let saved = UserDefaults.standard.string(forKey: "gpuFallbackChain") ?? "G4,A100,L4"
-        return saved.isEmpty ? "G4,A100,L4" : saved
+        let saved = UserDefaults.standard.string(forKey: "gpuFallbackChain")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return saved.isEmpty ? "T4,L4" : saved
     }() {
         didSet {
             UserDefaults.standard.set(gpuFallbackChain, forKey: "gpuFallbackChain")
@@ -372,10 +401,148 @@ class StudioViewModel: ObservableObject {
     @Published var totalMultiAccountActiveVMs: Int = 0
     @Published var isRefreshingMultiAccounts: Bool = false
 
-    // MARK: - 科研驾驶舱（Research Cockpit）& 左侧 Colab/SSH 双算力后端状态
+    // MARK: - Activity Rail、工作区模式、结构化日志、可配置环境显示与双源模型中心状态
 
     @Published var computeBackend: ComputeBackendMode = .colab
-    @Published var centerWorkspaceMode: CenterWorkspaceMode = .research
+    @Published var activeRailTab: LeftRailTab = {
+        let raw = UserDefaults.standard.string(forKey: "epochdesk.activeRailTab") ?? LeftRailTab.colab.rawValue
+        return LeftRailTab(rawValue: raw) ?? .colab
+    }() {
+        didSet { UserDefaults.standard.set(activeRailTab.rawValue, forKey: "epochdesk.activeRailTab") }
+    }
+    @Published var isLeftDrawerVisible: Bool = {
+        if UserDefaults.standard.object(forKey: "epochdesk.isLeftDrawerVisible") == nil { return true }
+        return UserDefaults.standard.bool(forKey: "epochdesk.isLeftDrawerVisible")
+    }() {
+        didSet { UserDefaults.standard.set(isLeftDrawerVisible, forKey: "epochdesk.isLeftDrawerVisible") }
+    }
+    @Published var centerWorkspaceMode: CenterWorkspaceMode = {
+        let raw = UserDefaults.standard.string(forKey: "epochdesk.centerWorkspaceMode") ?? CenterWorkspaceMode.research.rawValue
+        return CenterWorkspaceMode(rawValue: raw) ?? .research
+    }() {
+        didSet { UserDefaults.standard.set(centerWorkspaceMode.rawValue, forKey: "epochdesk.centerWorkspaceMode") }
+    }
+
+    // 可选环境与库版本显示偏好（设置中自由开关）
+    @Published var showTopBarEnvBadges: Bool = {
+        if UserDefaults.standard.object(forKey: "env.showTopBarBadges") == nil { return true }
+        return UserDefaults.standard.bool(forKey: "env.showTopBarBadges")
+    }() {
+        didSet { UserDefaults.standard.set(showTopBarEnvBadges, forKey: "env.showTopBarBadges") }
+    }
+    @Published var showSidebarEnvCard: Bool = {
+        if UserDefaults.standard.object(forKey: "env.showSidebarCard") == nil { return true }
+        return UserDefaults.standard.bool(forKey: "env.showSidebarCard")
+    }() {
+        didSet { UserDefaults.standard.set(showSidebarEnvCard, forKey: "env.showSidebarCard") }
+    }
+    @Published var showEnvHardwareExtended: Bool = UserDefaults.standard.bool(forKey: "env.showHardwareExtended") {
+        didSet { UserDefaults.standard.set(showEnvHardwareExtended, forKey: "env.showHardwareExtended") }
+    }
+    @Published var showEnvCoreFrameworks: Bool = {
+        if UserDefaults.standard.object(forKey: "env.showCoreFrameworks") == nil { return true }
+        return UserDefaults.standard.bool(forKey: "env.showCoreFrameworks")
+    }() {
+        didSet { UserDefaults.standard.set(showEnvCoreFrameworks, forKey: "env.showCoreFrameworks") }
+    }
+    @Published var showEnvEcosystemLibs: Bool = {
+        if UserDefaults.standard.object(forKey: "env.showEcosystemLibs") == nil { return true }
+        return UserDefaults.standard.bool(forKey: "env.showEcosystemLibs")
+    }() {
+        didSet { UserDefaults.standard.set(showEnvEcosystemLibs, forKey: "env.showEcosystemLibs") }
+    }
+    @Published var customEnvPackages: String = UserDefaults.standard.string(forKey: "env.customPackages") ?? "" {
+        didSet { UserDefaults.standard.set(customEnvPackages, forKey: "env.customPackages") }
+    }
+    @Published var logEnvSummaryOnConnect: Bool = UserDefaults.standard.bool(forKey: "env.logSummaryOnConnect") {
+        didSet { UserDefaults.standard.set(logEnvSummaryOnConnect, forKey: "env.logSummaryOnConnect") }
+    }
+
+    @Published var colabEnvInfo: RemoteEnvironmentInfo? = nil
+    @Published var sshEnvInfo: RemoteEnvironmentInfo? = nil
+    @Published var isProbingColabEnv: Bool = false
+    @Published var isProbingSSHEnv: Bool = false
+    var didAttemptColabEnvProbe: Bool = false
+
+    // 单调递增异步请求序列号（防止并发/切换导致旧响应覆盖新状态）
+    var hubSearchSeq: Int = 0
+    var hubDetailSeq: Int = 0
+    var colabEnvSeq: Int = 0
+    var sshEnvSeq: Int = 0
+    var sshLocalModelsSeq: Int = 0
+    @Published var activeHubDetailSource: ModelHubSource = .huggingface
+    var activeHubDetailRepoId: String = ""
+
+    // 结构化运行日志双缓冲（本地事件流 + Colab 远端流）
+    @Published var localLogEntries: [ConsoleLogEntry] = []
+    @Published var remoteColabLogEntries: [ConsoleLogEntry] = []
+    var lastSyncedRemoteColabLines: [String] = []
+    var lastRawRemoteColabLines: [String] = []
+    var clearedRemoteColabLines: [String] = []
+    var syncedLegacyConsoleCount: Int = 0
+    var didRecordInitialBootLogs: Bool = false
+    var isSynchronizingLegacyConsole: Bool = false
+
+    // 双源模型中心 & SSH 模型管理/多引擎部署状态
+    private static let sshModelDestDirByHostKey = "sshModelDestDirByHost"
+    static let defaultSSHModelDestDir = "~/EpochDesk_Models"
+
+    var sshModelDestDirByHost: [String: String] = (
+        UserDefaults.standard.dictionary(forKey: StudioViewModel.sshModelDestDirByHostKey) as? [String: String]
+    ) ?? [:]
+    var isLoadingSSHModelDestDirForHost: Bool = false
+
+    private static func initialSSHModelDestDir() -> String {
+        let host = (UserDefaults.standard.string(forKey: "selectedSSHHostAlias") ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !host.isEmpty,
+           let map = UserDefaults.standard.dictionary(forKey: sshModelDestDirByHostKey) as? [String: String],
+           let saved = map[host], !saved.isEmpty {
+            return saved
+        }
+        return defaultSSHModelDestDir
+    }
+
+    func loadSSHModelDestDirForCurrentHost() {
+        let host = selectedSSHHostAlias.trimmingCharacters(in: .whitespacesAndNewlines)
+        isLoadingSSHModelDestDirForHost = true
+        defer { isLoadingSSHModelDestDirForHost = false }
+        if !host.isEmpty, let saved = sshModelDestDirByHost[host], !saved.isEmpty {
+            sshModelDestDir = saved
+            return
+        }
+        if !host.isEmpty,
+           let cfg = sshHosts.first(where: { $0.alias == host }),
+           let mdir = cfg.default_model_dir, !mdir.isEmpty {
+            sshModelDestDir = mdir
+            return
+        }
+        sshModelDestDir = Self.defaultSSHModelDestDir
+    }
+
+    @Published var modelDeployTarget: ModelDeployTarget = .colab
+    @Published var activeHubBrowseSource: ModelHubSource = .huggingface
+    @Published var colabBareDownloading: Bool = false
+    @Published var sshModelDestDir: String = StudioViewModel.initialSSHModelDestDir() {
+        didSet {
+            guard !isLoadingSSHModelDestDirForHost else { return }
+            let host = selectedSSHHostAlias.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !host.isEmpty else { return }
+            let trimmed = sshModelDestDir.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                sshModelDestDirByHost.removeValue(forKey: host)
+            } else {
+                sshModelDestDirByHost[host] = sshModelDestDir
+            }
+            UserDefaults.standard.set(sshModelDestDirByHost, forKey: Self.sshModelDestDirByHostKey)
+        }
+    }
+    @Published var sshLocalModels: [SSHLocalModelItem] = []
+    @Published var isLoadingSSHModels: Bool = false
+    @Published var sshModelDownloading: Bool = false
+    @Published var lastSSHDownloadTmux: String = ""
+    @Published var sshServeLaunching: Bool = false
+    @Published var sshServeSessions: [SSHServeSessionItem] = []
     @Published var researchServerPort: Int = 8790
     @Published var researchServerRunning: Bool = false
     @Published var researchServerStatusText: String = L("未启动", "Stopped")
@@ -391,6 +558,16 @@ class StudioViewModel: ObservableObject {
     @Published var selectedSSHHostAlias: String = UserDefaults.standard.string(forKey: "selectedSSHHostAlias") ?? "" {
         didSet {
             UserDefaults.standard.set(selectedSSHHostAlias, forKey: "selectedSSHHostAlias")
+            if selectedSSHHostAlias != oldValue {
+                sshEnvSeq += 1
+                sshLocalModelsSeq += 1
+                isProbingSSHEnv = false
+                isLoadingSSHModels = false
+                sshEnvInfo = nil
+                sshLocalModels = []
+                lastSSHDownloadTmux = ""
+                loadSSHModelDestDirForCurrentHost()
+            }
             if let host = sshHosts.first(where: { $0.alias == selectedSSHHostAlias }) {
                 if let cwd = host.default_cwd, !cwd.isEmpty { sshWorkingDir = cwd }
                 if let conda = host.default_conda, !conda.isEmpty { sshSelectedCondaEnv = conda }
@@ -432,8 +609,36 @@ class StudioViewModel: ObservableObject {
     var remoteIdleSynced: Bool = false
     @Published var drivePersisted: Bool = false
     @Published var bf16ShardsCount: Int = 0
-    @Published var liveConsoleLines: [String] = StudioViewModel.defaultWelcomeLines(gpu: "G4", isEN: LanguageManager.shared.isEN) {
-        didSet { let c = liveConsoleLines.map(stripEmoji); if c != liveConsoleLines { liveConsoleLines = c } }
+    @Published var liveConsoleLines: [String] = [] {
+        didSet {
+            guard !isSynchronizingLegacyConsole else { return }
+            let maxCap = 600
+            let startIndex = min(syncedLegacyConsoleCount, oldValue.count)
+            var newlyNormalized: [String] = []
+            if liveConsoleLines.count > startIndex {
+                isSynchronizingLegacyConsole = true
+                for idx in startIndex..<liveConsoleLines.count {
+                    let cleaned = stripEmoji(liveConsoleLines[idx])
+                    if cleaned != liveConsoleLines[idx] {
+                        liveConsoleLines[idx] = cleaned
+                    }
+                    newlyNormalized.append(cleaned)
+                }
+                if liveConsoleLines.count > maxCap {
+                    liveConsoleLines.removeFirst(liveConsoleLines.count - maxCap)
+                }
+                isSynchronizingLegacyConsole = false
+            } else if liveConsoleLines.count > maxCap {
+                isSynchronizingLegacyConsole = true
+                liveConsoleLines.removeFirst(liveConsoleLines.count - maxCap)
+                isSynchronizingLegacyConsole = false
+            }
+            syncedLegacyConsoleCount = liveConsoleLines.count
+            for line in newlyNormalized {
+                let parsed = LogSource.infer(from: line)
+                appendLocalLog(source: parsed.source, message: parsed.cleaned)
+            }
+        }
     }
 
     // 当前选中模型的权重明细
@@ -574,7 +779,10 @@ class StudioViewModel: ObservableObject {
             UserDefaults.standard.set(mediaElapsedMap, forKey: "mediaElapsedSecondsMap")
         }
     }
-    @Published var statusMessage: String = StudioViewModel.defaultReadyStatus(gpu: "G4", isEN: LanguageManager.shared.isEN) {
+    @Published var statusMessage: String = StudioViewModel.defaultReadyStatus(
+        gpu: UserDefaults.standard.string(forKey: "wakeGPUChoiceV2") ?? "G4",
+        isEN: LanguageManager.shared.isEN
+    ) {
         didSet { let c = stripEmoji(statusMessage); if c != statusMessage { statusMessage = c } }
     }
 
@@ -589,7 +797,7 @@ class StudioViewModel: ObservableObject {
     @Published var currentPreviewImage: NSImage? = nil
     @Published var player: AVPlayer? = nil
     @Published var localMediaItems: [LocalMediaItem] = []
-    @Published var showColabGuideSheet: Bool = false
+    @Published var showOnboardingGuide: Bool = false
     @Published var guideInitialStep: Int = 0
     @Published var showDisconnectConfirm: Bool = false
     @Published var settingsTab: SettingsTab = .general
@@ -615,10 +823,6 @@ class StudioViewModel: ObservableObject {
             comfyPersistenceLabel = isEN ? Self.defaultComfyPersistEn : Self.defaultComfyPersistZh
         }
         refreshDefaultReadyStatus()
-        refreshDefaultWelcomeLines()
-        if liveConsoleLines == [Self.clearedConsoleLineZh] || liveConsoleLines == [Self.clearedConsoleLineEn] {
-            liveConsoleLines = [isEN ? Self.clearedConsoleLineEn : Self.clearedConsoleLineZh]
-        }
         for tpl in PRESET_TEMPLATES where tpl.visualZh != tpl.visualEn {
             if visualPrompt == tpl.visualZh || visualPrompt == tpl.visualEn {
                 visualPrompt = tpl.visual
@@ -639,7 +843,7 @@ class StudioViewModel: ObservableObject {
 
     func openOnboardingGuide(step: Int = 0) {
         guideInitialStep = max(0, min(3, step))
-        showColabGuideSheet = true
+        showOnboardingGuide = true
     }
 
     var heartbeatTask: Task<Void, Never>? = nil
@@ -793,6 +997,12 @@ class StudioViewModel: ObservableObject {
         stopKeepaliveDaemon()
         stopLiveGenerationTimer()
         isConnected = false
+        colabEnvSeq += 1
+        isProbingColabEnv = false
+        colabEnvInfo = nil
+        didAttemptColabEnvProbe = false
+        clearedRemoteColabLines.removeAll()
+        lastRawRemoteColabLines.removeAll()
         modelLoaded = false
         loadedModelId = nil
         loadedModelIds = []
@@ -873,7 +1083,8 @@ class StudioViewModel: ObservableObject {
     }()
 
     var allAvailableModels: [OpenModelSpec] {
-        externalModelsCatalog + customModels
+        let catalogIds = Set(externalModelsCatalog.map(\.id))
+        return externalModelsCatalog + customModels.filter { !catalogIds.contains($0.id) }
     }
 
     var activeModelSpec: OpenModelSpec {
@@ -906,8 +1117,9 @@ class StudioViewModel: ObservableObject {
     let customModelsDefaultsKey = "epochdesk.macos.custom_models.v1"
 
     init() {
+        if activeRailTab == .ssh { computeBackend = .ssh }
         refreshDefaultReadyStatus()
-        refreshDefaultWelcomeLines()
+        recordBootChecklistLogs()
         loadPersistedCustomModels()
         refreshLocalMedia()
         startBackgroundTelemetryLoop()
@@ -923,6 +1135,7 @@ class StudioViewModel: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
+                self?.flushPendingHubTokenSaves()
                 self?.stopActiveWakeProcess()
                 self?.stopKeepaliveDaemon()
             }
@@ -1015,7 +1228,27 @@ class StudioViewModel: ObservableObject {
             var req = try adminRequest(url)
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.httpBody = try JSONSerialization.data(withJSONObject: ["model_id": modelId])
+            let spec = allAvailableModels.first(where: { $0.id == modelId }) ?? activeModelSpec
+            let isNonBuiltin = spec.isCustom || !OPEN_MODEL_CATALOG.contains(where: { $0.id == spec.id })
+            let modalityStr: String = {
+                switch spec.modality {
+                case .videoAudio, .video: return "video_audio"
+                case .image: return "image"
+                case .comfyUI: return "comfyui"
+                case .llmVLM: return "llm_vlm"
+                }
+            }()
+            req.httpBody = try JSONSerialization.data(withJSONObject: [
+                "model_id": modelId,
+                "hf_token": hfToken,
+                "ms_token": modelScopeToken,
+                "hf_endpoint": hfMirrorURL.trimmingCharacters(in: .whitespacesAndNewlines),
+                "source": spec.resolvedSource.rawValue,
+                "repo_id": isNonBuiltin ? spec.repoId : "",
+                "include_pattern": isNonBuiltin ? spec.includePattern : "",
+                "custom_name": isNonBuiltin ? spec.nameZh : "",
+                "modality": isNonBuiltin ? modalityStr : ""
+            ])
             let (data, _) = try await adminSession.data(for: req)
             let decoded = try JSONDecoder().decode(ColabStatusResponse.self, from: data)
             applyStatusResponse(decoded)
@@ -1227,12 +1460,25 @@ class StudioViewModel: ObservableObject {
             var req = try adminRequest(url)
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            let isNonBuiltin = activeModelSpec.isCustom || !OPEN_MODEL_CATALOG.contains(where: { $0.id == activeModelSpec.id })
+            let modalityStr: String = {
+                switch activeModelSpec.modality {
+                case .videoAudio, .video: return "video_audio"
+                case .image: return "image"
+                case .comfyUI: return "comfyui"
+                case .llmVLM: return "llm_vlm"
+                }
+            }()
             req.httpBody = try JSONSerialization.data(withJSONObject: [
                 "model_id": targetModel,
                 "hf_token": hfToken,
-                "repo_id": activeModelSpec.isCustom ? activeModelSpec.repoId : "",
-                "include_pattern": activeModelSpec.isCustom ? activeModelSpec.includePattern : "",
-                "custom_name": activeModelSpec.isCustom ? activeModelSpec.nameZh : ""
+                "ms_token": modelScopeToken,
+                "hf_endpoint": hfMirrorURL.trimmingCharacters(in: .whitespacesAndNewlines),
+                "source": activeModelSpec.resolvedSource.rawValue,
+                "repo_id": isNonBuiltin ? activeModelSpec.repoId : "",
+                "include_pattern": isNonBuiltin ? activeModelSpec.includePattern : "",
+                "custom_name": isNonBuiltin ? activeModelSpec.nameZh : "",
+                "modality": isNonBuiltin ? modalityStr : ""
             ])
             let (data, _) = try await adminSession.data(for: req)
             let decoded = try JSONDecoder().decode(ColabStatusResponse.self, from: data)
@@ -1294,15 +1540,28 @@ class StudioViewModel: ObservableObject {
             var req = try adminRequest(url)
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            let isNonBuiltin = activeModelSpec.isCustom || !OPEN_MODEL_CATALOG.contains(where: { $0.id == activeModelSpec.id })
+            let modalityStr: String = {
+                switch activeModelSpec.modality {
+                case .videoAudio, .video: return "video_audio"
+                case .image: return "image"
+                case .comfyUI: return "comfyui"
+                case .llmVLM: return "llm_vlm"
+                }
+            }()
             let body: [String: Any] = [
                 "model_id": targetModel,
                 "precision_mode": "bf16",
                 "offload_mode": selectedOffload,
                 "context_length": contextLengthTokens,
                 "hf_token": hfToken,
-                "repo_id": activeModelSpec.isCustom ? activeModelSpec.repoId : "",
-                "include_pattern": activeModelSpec.isCustom ? activeModelSpec.includePattern : "",
-                "custom_name": activeModelSpec.isCustom ? activeModelSpec.nameZh : ""
+                "ms_token": modelScopeToken,
+                "hf_endpoint": hfMirrorURL.trimmingCharacters(in: .whitespacesAndNewlines),
+                "source": activeModelSpec.resolvedSource.rawValue,
+                "repo_id": isNonBuiltin ? activeModelSpec.repoId : "",
+                "include_pattern": isNonBuiltin ? activeModelSpec.includePattern : "",
+                "custom_name": isNonBuiltin ? activeModelSpec.nameZh : "",
+                "modality": isNonBuiltin ? modalityStr : ""
             ]
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
@@ -1668,7 +1927,7 @@ class StudioViewModel: ObservableObject {
                 }
                 if let s = job.seed { self.seed = s }
                 if let lines = job.console_lines, !lines.isEmpty {
-                    self.liveConsoleLines = lines
+                    syncRemoteColabConsoleLines(lines)
                 }
 
                 // Qwen3.8-27B 实时流式更新思考链与回复正文
@@ -1852,6 +2111,12 @@ class StudioViewModel: ObservableObject {
         stopKeepaliveDaemon()
         stopLiveGenerationTimer()
         isConnected = false
+        colabEnvSeq += 1
+        isProbingColabEnv = false
+        colabEnvInfo = nil
+        didAttemptColabEnvProbe = false
+        clearedRemoteColabLines.removeAll()
+        lastRawRemoteColabLines.removeAll()
         modelLoaded = false
         loadedModelId = nil
         loadedModelIds = []

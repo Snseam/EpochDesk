@@ -7,6 +7,7 @@ import AppKit
 enum EpochDeskKeychain {
     private static let service = "dev.snseam.epochdesk.admin"
     private static let oauthService = "dev.snseam.epochdesk.google_oauth"
+    private static let hubTokenService = "dev.snseam.epochdesk.hub_tokens"
     private static let legacyDefaultsKey = "adminPasswordsByURL"
     private static let migratedFlagKey = "migratedAdminPasswordsToKeychain_v1"
 
@@ -105,8 +106,12 @@ enum EpochDeskKeychain {
             kSecAttrAccount as String: key
         ]
         let attrs: [String: Any] = [kSecValueData as String: data]
-        if SecItemUpdate(query as CFDictionary, attrs as CFDictionary) == errSecSuccess {
+        let updateStatus = SecItemUpdate(query as CFDictionary, attrs as CFDictionary)
+        if updateStatus == errSecSuccess {
             return true
+        }
+        guard updateStatus == errSecItemNotFound else {
+            return false
         }
         var addQuery = query
         addQuery[kSecValueData as String] = data
@@ -141,6 +146,77 @@ enum EpochDeskKeychain {
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: oauthService,
             kSecAttrAccount as String: key
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
+
+    // MARK: - 模型社区 Token (HuggingFace / ModelScope) Keychain 安全存储
+
+    @discardableResult
+    static func saveHubToken(_ token: String, provider: String) -> Bool {
+        let account = provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !account.isEmpty else { return false }
+        let clean = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clean.isEmpty {
+            deleteHubToken(provider: account)
+            return true
+        }
+        let data = Data(clean.utf8)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: hubTokenService,
+            kSecAttrAccount as String: account
+        ]
+        let attrs: [String: Any] = [kSecValueData as String: data]
+        let updateStatus = SecItemUpdate(query as CFDictionary, attrs as CFDictionary)
+        if updateStatus == errSecSuccess {
+            return true
+        }
+        guard updateStatus == errSecItemNotFound else {
+            return false
+        }
+        var addQuery = query
+        addQuery[kSecValueData as String] = data
+        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
+    }
+
+    static func loadHubToken(provider: String, legacyDefaultsKey: String? = nil) -> String {
+        let account = provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !account.isEmpty else { return "" }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: hubTokenService,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var result: AnyObject?
+        if SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+           let data = result as? Data,
+           let token = String(data: data, encoding: .utf8),
+           !token.isEmpty {
+            return token
+        }
+        if let legacyKey = legacyDefaultsKey,
+           let legacy = UserDefaults.standard.string(forKey: legacyKey),
+           !legacy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let trimmed = legacy.trimmingCharacters(in: .whitespacesAndNewlines)
+            if saveHubToken(trimmed, provider: account) {
+                UserDefaults.standard.removeObject(forKey: legacyKey)
+            }
+            return trimmed
+        }
+        return ""
+    }
+
+    static func deleteHubToken(provider: String) {
+        let account = provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !account.isEmpty else { return }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: hubTokenService,
+            kSecAttrAccount as String: account
         ]
         SecItemDelete(query as CFDictionary)
     }

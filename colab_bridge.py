@@ -1133,6 +1133,9 @@ def cmd_wake(
                 time.sleep(2.5)
 
         contents.upload(os.path.join(os.path.dirname(app_py_path), "runtime_auth.py"), "content/runtime_auth.py")
+        model_hub_path = os.path.join(os.path.dirname(app_py_path), "model_hub.py")
+        if os.path.isfile(model_hub_path):
+            contents.upload(model_hub_path, "content/model_hub.py")
         rclone_conf_text = _build_rclone_drive_conf()
         if rclone_conf_text:
             tmp_rc_fd, tmp_rc_path = tempfile.mkstemp(prefix="epochdesk_rc_", suffix=".conf")
@@ -1645,8 +1648,10 @@ def _drain_proxy_ws_frames(ws: websocket.WebSocket, wait_s: float = 1.0, stop_on
 def _send_proxy_ws_heartbeat(ws: websocket.WebSocket, session_id: str, touch_client_hb: bool = False) -> bool:
     """在已打开的外部 Runtime Proxy WebSocket 上发送 Ping 与 Jupyter execute_request，刷新代理与内核活跃度"""
     msg_id = uuid.uuid4().hex
-    hb_file = "/tmp/.epochdesk_client_hb" if touch_client_hb else "/tmp/.epochdesk_proxy_hb"
-    code = f"import pathlib; pathlib.Path('{hb_file}').touch(); _epochdesk_hb = 1"
+    code = "_epochdesk_hb = 1"
+    if touch_client_hb:
+        # app.py reads this file's mtime to tell that a client is still attached.
+        code = "import pathlib; pathlib.Path('/tmp/.epochdesk_client_hb').touch(); " + code
     msg = {
         "channel": "shell",
         "header": {
@@ -2033,6 +2038,280 @@ def cmd_exec(command: str, mode: str = "shell", timeout: int = 120):
             "duration_ms": int((time.time() - t0) * 1000),
             "error": str(e),
         }, ensure_ascii=False))
+
+
+def _load_model_hub_module():
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+    import model_hub
+
+    return model_hub
+
+
+def _execute_colab_code(rt, code: str, *, store_history: bool = True, timeout: float = 60.0) -> list[dict]:
+    """Execute Python code in a Colab runtime, honoring `store_history=False` when supported."""
+    if not store_history:
+        kc = getattr(rt, "kernel_client", None)
+        if kc is not None and hasattr(kc, "execute"):
+            reply = kc.execute(code, store_history=False, allow_stdin=False, timeout=timeout)
+            if not isinstance(reply, dict):
+                return []
+            outputs = list(reply.get("outputs") or [])
+            if reply.get("status") == "error" and not any(o.get("output_type") == "error" for o in outputs):
+                outputs.append(
+                    {
+                        "output_type": "error",
+                        "ename": reply.get("ename", "Error"),
+                        "evalue": reply.get("evalue", "Unknown error"),
+                        "traceback": reply.get("traceback", []),
+                    }
+                )
+            return outputs
+    return rt.execute_code(code, allow_stdin=False, timeout=timeout)
+
+
+def _extract_colab_error(outputs: list[dict], default_msg: str) -> str:
+    for out in reversed(outputs or []):
+        if out.get("output_type") == "error":
+            ename = str(out.get("ename") or "Error").strip()
+            evalue = str(out.get("evalue") or "").strip()
+            tb = out.get("traceback") or []
+            if isinstance(tb, list) and tb:
+                clean_tb = re.sub(r"\x1b\[[0-9;]*m", "", "\n".join(str(x) for x in tb[-6:]))
+                return f"{ename}: {evalue}\n{clean_tb}".strip()
+            return f"{ename}: {evalue}".strip(": ") or default_msg
+    return default_msg
+
+
+def _build_colab_model_download_code(
+    mh,
+    detected_src: str,
+    clean_repo: str,
+    *,
+    include_pattern: str = "",
+    dest_dir: str = "",
+    token: str = "",
+    hf_endpoint: str = "",
+    timeout: int = 1800,
+) -> tuple[str, str, str]:
+    """Build remote Python wrapper for bare Colab model download without leaking tokens in shell argv."""
+    eff_dest = (dest_dir or "").strip() or "/content/drive/MyDrive/EpochDesk_Models"
+    eff_timeout = max(60, int(timeout))
+    tok_clean = (token or "").strip()
+    remote_tok_file = f"~/.cache/epochdesk/tok_{uuid.uuid4().hex}" if tok_clean else ""
+
+    dl_shell_primary, target_path = mh.build_download_shell_script(
+        detected_src,
+        clean_repo,
+        eff_dest,
+        include_pattern=include_pattern,
+        token="",
+        token_file=remote_tok_file,
+        hf_endpoint=hf_endpoint,
+        use_repo_subpath=True,
+    )
+    if eff_dest.startswith("/content/drive/MyDrive"):
+        dl_shell_fallback, fallback_path = mh.build_download_shell_script(
+            detected_src,
+            clean_repo,
+            "/content/EpochDesk_Models",
+            include_pattern=include_pattern,
+            token="",
+            token_file=remote_tok_file,
+            hf_endpoint=hf_endpoint,
+            use_repo_subpath=True,
+        )
+    else:
+        dl_shell_fallback, fallback_path = dl_shell_primary, target_path
+
+    tok_setup = ""
+    if tok_clean:
+        tok_setup = (
+            f"    _tok_file = os.path.expanduser({remote_tok_file!r})\n"
+            "    os.makedirs(os.path.dirname(_tok_file), mode=0o700, exist_ok=True)\n"
+            "    try:\n"
+            "        os.chmod(os.path.dirname(_tok_file), 0o700)\n"
+            "    except OSError:\n"
+            "        pass\n"
+            "    _fd = os.open(_tok_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)\n"
+            "    with os.fdopen(_fd, 'w', encoding='utf-8') as _tf:\n"
+            f"        _tok = {tok_clean!r}\n"
+            "        _tf.write(_tok)\n"
+            "    del _tok\n"
+        )
+
+    wrapped_code = (
+        "import json, os, subprocess\n"
+        "_tok_file = ''\n"
+        "try:\n"
+        f"{tok_setup}"
+        "    _d = '/content/drive/MyDrive'\n"
+        "    _drive = False\n"
+        "    if os.path.isdir(_d):\n"
+        "        try:\n"
+        "            _drive = (not os.path.exists('/content')) or (os.stat(_d).st_dev != os.stat('/content').st_dev)\n"
+        "        except OSError:\n"
+        "            _drive = False\n"
+        f"    _shell = {dl_shell_primary!r} if _drive else {dl_shell_fallback!r}\n"
+        f"    _path = {target_path!r} if _drive else {fallback_path!r}\n"
+        "    _cwd = '/content' if os.path.isdir('/content') else os.getcwd()\n"
+        "    try:\n"
+        f"        _p = subprocess.run(_shell, shell=True, cwd=_cwd, capture_output=True, text=True, timeout={eff_timeout})\n"
+        "        _res = {\n"
+        "            'ok': _p.returncode == 0,\n"
+        "            'exit_code': _p.returncode,\n"
+        "            'dest_path': _path,\n"
+        "            'drive_persisted': bool(_drive and _path.startswith('/content/drive/MyDrive')),\n"
+        "            'stdout': (_p.stdout or '')[-4000:],\n"
+        "            'stderr': (_p.stderr or '')[-2000:],\n"
+        "        }\n"
+        "        if _p.returncode != 0:\n"
+        "            _res['error'] = ((_p.stderr or '').strip() or (_p.stdout or '').strip() or f'Download exited with code {_p.returncode}')[-2000:]\n"
+        "    except subprocess.TimeoutExpired as _te:\n"
+        "        _out = _te.stdout.decode('utf-8', 'replace') if isinstance(_te.stdout, bytes) else (_te.stdout or '')\n"
+        "        _err = _te.stderr.decode('utf-8', 'replace') if isinstance(_te.stderr, bytes) else (_te.stderr or '')\n"
+        "        _res = {\n"
+        "            'ok': False,\n"
+        "            'exit_code': 124,\n"
+        "            'dest_path': _path,\n"
+        "            'drive_persisted': bool(_drive and _path.startswith('/content/drive/MyDrive')),\n"
+        f"            'error': 'Download timed out after {eff_timeout}s',\n"
+        "            'stdout': _out[-4000:],\n"
+        "            'stderr': _err[-2000:],\n"
+        "        }\n"
+        "    print('__EPOCHDESK_DL_JSON__' + json.dumps(_res, ensure_ascii=False))\n"
+        "finally:\n"
+        "    if _tok_file:\n"
+        "        try:\n"
+        "            os.unlink(_tok_file)\n"
+        "        except OSError:\n"
+        "            pass\n"
+    )
+    return wrapped_code, target_path, fallback_path
+
+
+def cmd_env(extra_packages: str = "", timeout: int = 30):
+    """快速探测当前在线 Colab 实例的 CUDA、驱动、Python 与 AI 库版本（兼容 bare 模式）。"""
+    try:
+        mh = _load_model_hub_module()
+        extras = [p.strip() for p in (extra_packages or "").split(",") if p.strip()]
+        s = _get_active_session_or_raise()
+        probe_py = mh.build_remote_env_probe_python(
+            extra_packages=extras,
+            backend="colab",
+            host=s.accelerator or "colab",
+        )
+        with _quiet_colab_cli():
+            rt = ColabRuntime(
+                s.url,
+                s.token,
+                session_name=s.name,
+                history=state.history,
+                kernel_id=s.kernel_id,
+                session_id=s.session_id,
+            )
+            try:
+                outputs = rt.execute_code(probe_py, allow_stdin=False, timeout=max(15, int(timeout)))
+            finally:
+                try:
+                    rt.stop()
+                except Exception:
+                    pass
+        for out in reversed(outputs):
+            txt = (out.get("text") or "").strip()
+            for ln in reversed(txt.splitlines()):
+                ln = ln.strip()
+                if ln.startswith("{") and ln.endswith("}"):
+                    try:
+                        parsed = json.loads(ln)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(parsed, dict):
+                        parsed["ok"] = True
+                        parsed["backend"] = "colab"
+                        print(json.dumps(parsed, ensure_ascii=False))
+                        return
+        err_msg = _extract_colab_error(outputs, "Failed to parse Colab env probe")
+        print(json.dumps({"ok": False, "backend": "colab", "error": err_msg}, ensure_ascii=False))
+    except Exception as e:
+        print(json.dumps({"ok": False, "backend": "colab", "error": str(e)}, ensure_ascii=False))
+
+
+def cmd_model_download(
+    source: str,
+    repo_id: str,
+    include_pattern: str = "",
+    dest_dir: str = "",
+    token: str = "",
+    hf_endpoint: str = "",
+    timeout: int = 1800,
+):
+    """在轻量 bare Colab 运行时中直接将 HuggingFace / ModelScope 模型拉取至 Google Drive 或本地盘。"""
+    try:
+        mh = _load_model_hub_module()
+        clean_repo, detected_src = mh.normalize_repo_id(repo_id, source=source or "huggingface")
+        if not mh.is_valid_repo_id(clean_repo):
+            raise ValueError(f"Invalid repository ID: {repo_id}")
+        s = _get_active_session_or_raise()
+        eff_token = (token or os.environ.get("EPOCHDESK_HUB_TOKEN", "")).strip()
+        wrapped_code, _, _ = _build_colab_model_download_code(
+            mh,
+            detected_src,
+            clean_repo,
+            include_pattern=include_pattern,
+            dest_dir=dest_dir,
+            token=eff_token,
+            hf_endpoint=hf_endpoint,
+            timeout=timeout,
+        )
+        with _quiet_colab_cli():
+            rt = ColabRuntime(
+                s.url,
+                s.token,
+                session_name=s.name,
+                history=None,
+                kernel_id=s.kernel_id,
+                session_id=s.session_id,
+            )
+            try:
+                outputs = _execute_colab_code(
+                    rt,
+                    wrapped_code,
+                    store_history=False,
+                    timeout=max(90, int(timeout) + 30),
+                )
+            finally:
+                try:
+                    rt.stop()
+                except Exception:
+                    pass
+        def _scrub(val: str) -> str:
+            if eff_token and val:
+                return val.replace(eff_token, "[REDACTED]")
+            return val
+
+        for out in reversed(outputs):
+            for ln in (out.get("text") or "").splitlines():
+                if ln.startswith("__EPOCHDESK_DL_JSON__"):
+                    try:
+                        payload = json.loads(ln[len("__EPOCHDESK_DL_JSON__"):])
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(payload, dict):
+                        payload["source"] = detected_src
+                        payload["repo_id"] = clean_repo
+                        for k in ("stdout", "stderr", "error"):
+                            if isinstance(payload.get(k), str):
+                                payload[k] = _scrub(payload[k])
+                        print(json.dumps(payload, ensure_ascii=False))
+                        return
+        err_msg = _scrub(_extract_colab_error(outputs, "No download response returned"))
+        print(json.dumps({"ok": False, "source": detected_src, "repo_id": clean_repo, "error": err_msg}, ensure_ascii=False))
+    except Exception as e:
+        eff_tok_err = (token or os.environ.get("EPOCHDESK_HUB_TOKEN", "")).strip()
+        msg = str(e).replace(eff_tok_err, "[REDACTED]") if eff_tok_err else str(e)
+        print(json.dumps({"ok": False, "source": source, "repo_id": repo_id, "error": msg}, ensure_ascii=False))
 
 
 def cmd_upload(local_path: str, remote_path: str):
@@ -2606,6 +2885,19 @@ def main(argv=None):
     p_exec.add_argument("--mode", type=str, choices=["shell", "python"], default="shell")
     p_exec.add_argument("--timeout", type=int, default=120)
 
+    p_env = sub.add_parser("env")
+    p_env.add_argument("--extra-packages", type=str, default="")
+    p_env.add_argument("--timeout", type=int, default=30)
+
+    p_mdl = sub.add_parser("model_download")
+    p_mdl.add_argument("--source", type=str, default="huggingface", choices=["huggingface", "modelscope"])
+    p_mdl.add_argument("--repo-id", type=str, required=True)
+    p_mdl.add_argument("--include-pattern", type=str, default="")
+    p_mdl.add_argument("--dest-dir", type=str, default="")
+    p_mdl.add_argument("--token", type=str, default="")
+    p_mdl.add_argument("--hf-endpoint", type=str, default="")
+    p_mdl.add_argument("--timeout", type=int, default=1800)
+
     p_up = sub.add_parser("upload")
     p_up.add_argument("local_path", type=str)
     p_up.add_argument("remote_path", type=str)
@@ -2685,6 +2977,18 @@ def main(argv=None):
         cmd_stop_all()
     elif args.cmd == "exec":
         cmd_exec(args.command, mode=args.mode, timeout=args.timeout)
+    elif args.cmd == "env":
+        cmd_env(extra_packages=args.extra_packages, timeout=args.timeout)
+    elif args.cmd == "model_download":
+        cmd_model_download(
+            source=args.source,
+            repo_id=args.repo_id,
+            include_pattern=args.include_pattern,
+            dest_dir=args.dest_dir,
+            token=args.token,
+            hf_endpoint=args.hf_endpoint,
+            timeout=args.timeout,
+        )
     elif args.cmd == "upload":
         cmd_upload(args.local_path, args.remote_path)
     elif args.cmd == "download":
