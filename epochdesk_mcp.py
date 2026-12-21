@@ -494,7 +494,7 @@ TOOLS: list[dict[str, Any]] = [
                 "force": {"type": "boolean", "description": "Push even if the content hash equals the last pushed hash.", "default": False},
                 "workspace": RESEARCH_WORKSPACE_PROP,
             },
-            "required": ["binding_id"],
+            "required": ["binding_id", "expected_hash"],
             "additionalProperties": False,
         },
     },
@@ -848,10 +848,13 @@ def _research_sync_preview(arguments: dict[str, Any], workspace: str) -> dict[st
 
 def _research_sync_push(arguments: dict[str, Any], workspace: str) -> dict[str, Any]:
     payload = _sync_binding_payload(arguments)
+    expected_hash = str(arguments.get("expected_hash") or "").strip()
+    if not expected_hash:
+        raise ValueError("`expected_hash` is required. Call research_sync_preview first and pass its hash.")
     error = _unknown_workspace_error(workspace)
     if error:
         return error
-    payload["expected_hash"] = str(arguments.get("expected_hash") or "")
+    payload["expected_hash"] = expected_hash
     payload["force"] = arguments.get("force") is True
     return _research_request("POST", "/api/sync/push", payload=payload, timeout=300.0, workspace=workspace)
 

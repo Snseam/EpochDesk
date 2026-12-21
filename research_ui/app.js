@@ -711,6 +711,7 @@ function resetWorkspaceState() {
 
 async function switchWorkspace(name, { fromRoute = false } = {}) {
   if (!name || name === State.activeWorkspace) return;
+  if (typeof closeSyncModal === "function") closeSyncModal();
   runViewCleanup();
   State.activeWorkspace = name;
   State.wsActivity.delete(name);
@@ -825,6 +826,14 @@ async function ackAlerts(ids) {
 // ---------------------------------------------------------------------------
 
 function openModal(title, html, kind = "", arg = "") {
+  if (
+    Modal.kind === "sync" &&
+    kind !== "sync" &&
+    kind !== "confirm" &&
+    typeof resetSyncState === "function"
+  ) {
+    resetSyncState();
+  }
   const dlg = $("modal");
   $("modalTitle").textContent = title;
   $("modalBody").innerHTML = html;
@@ -845,9 +854,11 @@ function closeModal() {
 
 function onModalClosed() {
   const wasRun = Modal.kind === "run";
+  const wasSync = Modal.kind === "sync";
   Modal.kind = "";
   Modal.arg = "";
   $("modalBody").innerHTML = "";
+  if (wasSync && typeof resetSyncState === "function") resetSyncState();
   if (wasRun && parseRoute().run)
     history.replaceState(null, "", routeHash(State.view));
   if (Modal.opener && document.contains(Modal.opener)) Modal.opener.focus();

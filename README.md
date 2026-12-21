@@ -171,7 +171,7 @@ Override the default root directory with `EPOCHDESK_RESEARCH_ROOT`.
 
 ## MCP & AI Coding Agents
 
-EpochDesk ships a zero-SDK stdio JSON-RPC 2.0 MCP server (`epochdesk_mcp.py`, 18 tools) so **Claude Code**, **Codex**, **Cursor**, and **T3 Code** can check GPUs, run remote jobs, query past ablations, read your paper highlights, publish HTML plots, and export LaTeX tables directly.
+EpochDesk ships a zero-SDK stdio JSON-RPC 2.0 MCP server (`epochdesk_mcp.py`, 21 tools) so **Claude Code**, **Codex**, **Cursor**, and **T3 Code** can check GPUs, run remote jobs, query past ablations, read your paper highlights, publish HTML plots, export LaTeX tables, and sync results directly.
 
 ```json
 {
@@ -188,13 +188,14 @@ EpochDesk ships a zero-SDK stdio JSON-RPC 2.0 MCP server (`epochdesk_mcp.py`, 18
 ```
 
 <details>
-<summary><strong>Full Reference: All 18 Built-in MCP Tools</strong></summary>
+<summary><strong>Full Reference: All 21 Built-in MCP Tools</strong></summary>
 
 | Group | Tools | What Agents Can Do |
 | :--- | :--- | :--- |
 | **Compute & SSH** (10) | `colab_status`, `ssh_hosts`, `colab_accounts`, `colab_wake`, `colab_exec`, `colab_upload`, `colab_download`, `colab_stop_all`, `colab_gateway_info`, `colab_list_models` | Inspect Colab or `ssh:<alias>` GPUs, wake VMs with Cost Guard, run remote Shell/Python with `cuda_devices` / `conda_env` / `tmux`, sync files, and stop billing cleanly. |
 | **Research Cockpit** (6) | `research_overview`, `research_log_run`, `research_query_runs`, `research_idea`, `research_publish_html`, `research_export_latex` | Query workspaces & runs, log metrics/status, update hypothesis Kanban cards, push custom HTML visualizations into center tabs, and generate `booktabs` LaTeX tables. |
 | **Paper Reader** (2) | `research_list_papers`, `research_read_paper_notes` | Discover local PDFs and read your Markdown notes + sidecar highlights for context-grounded implementation. |
+| **Result Sync** (3) | `research_sync_list`, `research_sync_preview`, `research_sync_push` | List workspace sync bindings, preview read-only diffs, and push results one-way to Overleaf, Feishu Bitable, or Notion. |
 
 </details>
 
