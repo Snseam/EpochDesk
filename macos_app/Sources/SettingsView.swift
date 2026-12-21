@@ -199,7 +199,7 @@ struct SettingsView: View {
             .formStyle(.grouped)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(width: 640, height: 620)
+        .frame(width: 660, height: 680)
         .navigationTitle("\(L("设置", "Settings")) – \(vm.settingsTab.title)")
         .id(i18n.lang)
     }
@@ -301,6 +301,22 @@ struct GeneralSettingsTab: View {
     var body: some View {
         Form {
             Section {
+                Picker(L("工作区模式", "Workspace mode"), selection: $vm.centerWorkspaceMode) {
+                    Text(L("科研驾驶舱（默认）", "Research Cockpit (Default)")).tag(CenterWorkspaceMode.research)
+                    Text(L("创作模式（多模态画布）", "Creative Studio (Multimodal)")).tag(CenterWorkspaceMode.creative)
+                }
+                .pickerStyle(.radioGroup)
+                .accessibilityIdentifier("workspace.modePicker")
+            } header: {
+                Text(L("工作区", "Workspace"))
+            } footer: {
+                SettingsFootnote(L(
+                    "科研驾驶舱提供实验追踪、实时曲线、假设笔记与 PDF/Markdown 文献阅读器；创作模式提供提示词与图/视频/ComfyUI 交互画布。模型中心（HuggingFace & 魔搭社区）在两种模式下均可从左侧边栏直接打开。快捷键 ⌘⇧M。",
+                    "Research Cockpit offers experiment tracking, live charts, notes and PDF/Markdown reader; Creative Studio provides multimodal prompt & ComfyUI canvas. Model Hub (HF & ModelScope) is always available from the left rail. Shortcut: ⌘⇧M."
+                ))
+            }
+
+            Section {
                 Picker(L("界面语言", "Language"), selection: $i18n.lang) {
                     Text("简体中文").tag(AppLanguage.zh)
                     Text("English").tag(AppLanguage.en)
@@ -311,14 +327,48 @@ struct GeneralSettingsTab: View {
             }
 
             Section {
+                Toggle(L("顶栏显示环境速览徽章（CUDA / Torch / Python）", "Top-bar compact environment badges (CUDA / Torch / Python)"), isOn: $vm.showTopBarEnvBadges)
+                    .accessibilityIdentifier("settings.env.topBarBadgesToggle")
+                Toggle(L("左侧栏显示「运行环境与库版本」折叠卡", "Show collapsible Runtime & Libraries card in sidebar"), isOn: $vm.showSidebarEnvCard)
+                    .accessibilityIdentifier("settings.env.sidebarCardToggle")
+                Toggle(L("显示硬件与驱动扩展信息（Driver / Compute Cap / BF16·FP8 / OS）", "Show extended hardware info (Driver / Compute Cap / BF16·FP8 / OS)"), isOn: $vm.showEnvHardwareExtended)
+                Toggle(L("显示深度学习核心框架（Python / CUDA / PyTorch / Triton / FlashAttn）", "Show core ML stack (Python / CUDA / PyTorch / Triton / FlashAttn)"), isOn: $vm.showEnvCoreFrameworks)
+                Toggle(L("显示 AI 生态常用库（transformers / diffusers / vLLM / peft / modelscope 等）", "Show AI ecosystem libraries (transformers / diffusers / vLLM / peft / modelscope)"), isOn: $vm.showEnvEcosystemLibs)
+                Toggle(L("连接实例时自动在运行日志记录环境快照", "Log environment summary on connect"), isOn: $vm.logEnvSummaryOnConnect)
+
+                TextField(
+                    L("自定义监测库", "Custom packages"),
+                    text: $vm.customEnvPackages,
+                    prompt: Text(L("逗号分隔，如 trl, verl, ray, wandb", "Comma-separated, e.g. trl, verl, ray, wandb"))
+                )
+                .font(.system(size: 12, design: .monospaced))
+
+                HStack {
+                    Spacer()
+                    Button(L("立即刷新远端环境探测", "Re-probe Remote Environment")) {
+                        Task { await vm.refreshActiveBackendEnv(force: true) }
+                    }
+                    .controlSize(.small)
+                    .disabled(!(vm.computeBackend == .ssh ? vm.sshConnected : vm.isColabEnvAvailable))
+                }
+            } header: {
+                Text(L("可选信息显示（CUDA 与库版本）", "Optional Environment & Library Display"))
+            } footer: {
+                SettingsFootnote(L(
+                    "仅在连接实例、切换 Conda 环境或手动刷新时探测一次（基于 importlib.metadata，不加载 PyTorch，不拖慢轮询速度）。关闭全部开关后界面保持零干扰。",
+                    "Probed once on connect, Conda switch, or manual refresh (via importlib.metadata without importing PyTorch, zero impact on polling)."
+                ))
+            }
+
+            Section {
                 Toggle(L("录屏 / 截图打码", "Redact for recordings & screenshots"), isOn: $vm.maskServerURL)
                     .accessibilityIdentifier("colab.serverURLMaskToggle")
             } header: {
                 Text(L("隐私", "Privacy"))
             } footer: {
                 SettingsFootnote(L(
-                    "开启后，服务地址和 Google 账号邮箱在界面上会打码。录屏、直播或分享截图前建议打开，别人拿不到你的隧道地址，就蹭不了你的 GPU。",
-                    "Masks the server URL and Google account emails in the UI. Turn it on before recording or sharing screenshots so nobody can reuse your tunnel."
+                    "开启后，服务地址和 Google 账号邮箱在界面上会打码（也可直接点击最左侧竖栏底部的眼睛图标一键切换）。",
+                    "Masks server URLs and Google account emails in the UI (also toggleable from the eye button at the bottom of the left rail)."
                 ))
             }
 
@@ -355,12 +405,50 @@ struct AccountSettingsTab: View {
             Section {
                 SecureField("HF Token", text: $vm.hfToken, prompt: Text("hf_xxxxxxxxxxxxxxxx"))
                     .accessibilityIdentifier("settings.account.hfTokenField")
+                HStack(spacing: 6) {
+                    TextField(
+                        L("镜像地址 (HF_ENDPOINT)", "Mirror (HF_ENDPOINT)"),
+                        text: $vm.hfMirrorURL,
+                        prompt: Text("https://hf-mirror.com（留空默认官方 + 自动回退）")
+                    )
+                    .font(.system(size: 11.5, design: .monospaced))
+                    Button("hf-mirror") {
+                        vm.hfMirrorURL = "https://hf-mirror.com"
+                    }
+                    .controlSize(.small)
+                    if !vm.hfMirrorURL.isEmpty {
+                        Button(L("清除", "Clear")) {
+                            vm.hfMirrorURL = ""
+                        }
+                        .controlSize(.small)
+                    }
+                }
             } header: {
                 Text("Hugging Face")
             } footer: {
                 SettingsFootnote(L(
-                    "可选。填了下载更快，也能访问需要同意协议的受限仓库。和「添加自定义模型」弹窗里的是同一个值。",
-                    "Optional. Speeds up downloads and unlocks gated repos. Same value as in the Add Custom Model sheet."
+                    "Token 加密存于 macOS 钥匙串，用于高速下载与访问受限仓库；国内 SSH 机器可填 hf-mirror 镜像加速。",
+                    "Token is stored in macOS Keychain for faster downloads & gated repos. Set a custom HF_ENDPOINT mirror for domestic SSH hosts."
+                ))
+            }
+
+            Section {
+                HStack(spacing: 8) {
+                    SecureField("ModelScope Token", text: $vm.modelScopeToken, prompt: Text(L("可选，用于拉取私有/受限魔搭模型", "Optional, for gated/private ModelScope repos")))
+                        .accessibilityIdentifier("settings.account.msTokenField")
+                    Button(L("获取 Token", "Get Token")) {
+                        if let u = URL(string: "https://modelscope.cn/my/myaccesstoken") {
+                            NSWorkspace.shared.open(u)
+                        }
+                    }
+                    .controlSize(.small)
+                }
+            } header: {
+                Text(L("魔搭社区 (ModelScope)", "ModelScope"))
+            } footer: {
+                SettingsFootnote(L(
+                    "公开魔搭模型无需 Token 即可直接检索与高速拉取；填入 Token（加密存于钥匙串）后可访问需要授权的仓库。",
+                    "Public ModelScope models work without a token; add a Keychain-stored token to download gated or private repos."
                 ))
             }
         }

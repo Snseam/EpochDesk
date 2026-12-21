@@ -172,17 +172,25 @@ def test_build_remote_exec_script_quotes_hostile_values_but_runs_user_command(tm
 
 def test_build_remote_exec_script_quotes_tmux_session_and_conda_env():
     command = 'python train.py --name "a b" && echo "$(hostname)"'
-    session = "run'; touch pwned; echo '"
+    hostile_session = "run'; touch pwned; echo '"
     conda_env = "my env $(id)"
-    script = ssh_bridge.build_remote_exec_script(command, conda_env=conda_env, tmux_session=session)
+    # Strict tmux session validation rejects injection characters up front
+    try:
+        ssh_bridge.build_remote_exec_script(command, conda_env=conda_env, tmux_session=hostile_session)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Expected ValueError for hostile tmux_session")
 
+    session = "run_01"
+    script = ssh_bridge.build_remote_exec_script(command, conda_env=conda_env, tmux_session=session)
     tokens = shlex.split(script)
     assert tokens[:5] == ["tmux", "new-session", "-d", "-s", session]
     assert tokens[6:] == ["&&", "echo", f"Started tmux session: {session}"]
     assert shlex.split(tokens[5])[:2] == ["bash", "-lc"]
     inner = shlex.split(tokens[5])[2]
     assert f"conda activate {shlex.quote(conda_env)}" in inner
-    assert inner.endswith(" && " + command)
+    assert inner.endswith(f" && {{ {command}\n}}")
 
 
 def test_exec_remote_sends_script_as_one_remote_argument(tmp_path, monkeypatch):
@@ -207,7 +215,7 @@ def test_exec_remote_sends_script_as_one_remote_argument(tmp_path, monkeypatch):
     remote_line = " ".join(cmd[cmd.index("gpu") + 1:])
     expected = ssh_bridge.build_remote_exec_script(command, cwd="/data/exp 1", cuda_devices="1,3")
     assert shlex.split(remote_line) == ["bash", "-lc", expected]
-    assert expected.endswith(" && " + command)
+    assert expected.endswith(f" && {{ {command}\n}}")
 
 
 def test_main_exec_maps_flags_and_exit_code(monkeypatch, capsys):

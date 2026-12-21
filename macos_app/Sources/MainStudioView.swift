@@ -11,17 +11,10 @@ struct MainStudioView: View {
     @ObservedObject var i18n = LanguageManager.shared
     @Environment(\.colorScheme) var colorScheme
     @Environment(\.openWindow) var openWindow
-    @State var showFileList: Bool = false
     @State var showNegativePrompt: Bool = false
     @State var openaiSnippetTab: Int = 0
     @State var anthropicSnippetTab: Int = 0
     @ObservedObject var terminals = TerminalCenter.shared
-    @State var showInlineAddModel: Bool = false
-    @State var newModelNameInput: String = ""
-    @State var newModelRepoInput: String = ""
-    @State var newModelBadgeInput: String = ""
-    @State var newModelSizeInput: String = ""
-    @State var newModelModality: ModelModality = .llmVLM
 
     var isTaskStreaming: Bool {
         vm.isWakingColab
@@ -33,6 +26,10 @@ struct MainStudioView: View {
             || vm.comfyDownloadingWeight
             || vm.comfySyncingDrive
             || vm.comfyQueueRunning > 0
+            || vm.sshModelDownloading
+            || vm.colabBareDownloading
+            || vm.sshServeLaunching
+            || vm.sshExecRunning
     }
 
     var body: some View {
@@ -40,43 +37,53 @@ struct MainStudioView: View {
 
         GeometryReader { geo in
             HStack(spacing: 0) {
-                // 1. 左侧独立底色控制面板（从窗口最顶部 y=0 贯通到底部）
+                // 左侧 + 中间区：顶部统一 40pt 标题栏（红绿灯 + 品牌 + 抽屉开关 + 算力状态 + 可选环境徽章）
                 VStack(spacing: 0) {
-                    sidebarTopHeader(palette: palette)
+                    unifiedTopHeader(palette: palette)
                     Rectangle()
                         .fill(palette.splitDivider)
                         .frame(height: 1)
-                    sidebarPanel(palette: palette)
-                }
-                .frame(width: 356)
-                .background(palette.sidebarBackground)
 
-                // 左-中贯通全高 1pt 锐利分界线
-                Rectangle()
-                    .fill(palette.splitDivider)
-                    .frame(width: 1)
+                    HStack(spacing: 0) {
+                        // 1. 最左侧 48pt 竖直 Activity Rail（Colab / SSH / 模型中心 / 隧道服务 + 底部隐私/指南/设置）
+                        ActivityRailView(vm: vm, palette: palette, openSettings: openSettings)
 
-                // 2. 中间主工作区画布（支持 🔬 科研驾驶舱 / 🎨 创作模式 一键切换）
-                VStack(spacing: 0) {
-                    workspaceTopHeader(palette: palette)
-                    Rectangle()
-                        .fill(palette.splitDivider)
-                        .frame(height: 1)
-                    if vm.centerWorkspaceMode == .research {
-                        ResearchWebWorkspaceView(vm: vm, palette: palette)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else {
-                        workspacePanel(palette: palette)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .accessibilityElement(children: .contain)
-                            .accessibilityIdentifier("creative.workspace")
-                            .accessibilityLabel(L("创作模式工作区", "Creative workspace"))
+                        Rectangle()
+                            .fill(palette.splitDivider)
+                            .frame(width: 1)
+
+                        // 2. 可折叠左侧上下文抽屉 (316pt，⌘B 或再次点击当前 Rail 图标即可收起)
+                        if vm.isLeftDrawerVisible {
+                            leftContextDrawer(palette: palette)
+                                .frame(width: 316)
+                                .background(palette.sidebarBackground)
+                                .transition(.move(edge: .leading).combined(with: .opacity))
+
+                            Rectangle()
+                                .fill(palette.splitDivider)
+                                .frame(width: 1)
+                        }
+
+                        // 3. 中间主工作区画布（模式切换已迁入「设置 → 通用」，快捷键 ⌘⇧M）
+                        Group {
+                            if vm.centerWorkspaceMode == .research {
+                                ResearchWebWorkspaceView(vm: vm, palette: palette)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            } else {
+                                workspacePanel(palette: palette)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .accessibilityElement(children: .contain)
+                                    .accessibilityIdentifier("creative.workspace")
+                                    .accessibilityLabel(L("创作模式工作区", "Creative workspace"))
+                            }
+                        }
+                        .frame(minWidth: 540, maxWidth: .infinity, maxHeight: .infinity)
+                        .background(palette.workspaceCanvas)
                     }
                 }
-                .frame(minWidth: 540, maxWidth: .infinity, maxHeight: .infinity)
-                .background(palette.workspaceCanvas)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                // 3. 右侧独立全高面板：运行日志 / 内嵌终端（从窗口最顶部 y=0 贯通到底部，左缘可拖动改宽度）
+                // 4. 右侧独立全高面板：结构化运行日志 / 内嵌终端（左缘可拖动改宽度）
                 if terminals.isPanelVisible {
                     rightPanelColumn(palette: palette, containerWidth: geo.size.width)
                 }
@@ -117,140 +124,97 @@ struct MainStudioView: View {
         }
     }
 
-    // MARK: - 一体化无缝顶栏（左中右独立底色 + 1pt 贯通分界线 + 原生拖拽）
+    // MARK: - 一体化统一 40pt 顶栏（红绿灯完美避让 + 抽屉折叠 + 算力胶囊 + 可选环境版本徽章）
 
-    func sidebarTopHeader(palette: StudioPalette) -> some View {
-        HStack(spacing: 6) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(
-                        LinearGradient(
-                            colors: [Color(red: 0.11, green: 0.15, blue: 0.25), Color(red: 0.17, green: 0.24, blue: 0.39)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                Canvas { context, size in
-                    // Minimal exponential convergence curve + epoch markers
-                    var curve = Path()
-                    curve.move(to: CGPoint(x: 3.5, y: 5.5))
-                    curve.addCurve(
-                        to: CGPoint(x: 16.5, y: 14.8),
-                        control1: CGPoint(x: 7.2, y: 12.2),
-                        control2: CGPoint(x: 11.5, y: 14.3)
-                    )
-                    context.stroke(
-                        curve,
-                        with: .color(Color(red: 0.22, green: 0.85, blue: 0.66)),
-                        style: StrokeStyle(lineWidth: 1.8, lineCap: .round)
-                    )
-                    for pt in [CGPoint(x: 3.5, y: 5.5), CGPoint(x: 9.2, y: 12.6), CGPoint(x: 16.5, y: 14.8)] {
-                        context.fill(
-                            Path(ellipseIn: CGRect(x: pt.x - 1.4, y: pt.y - 1.4, width: 2.8, height: 2.8)),
-                            with: .color(.white)
-                        )
-                    }
-                }
-            }
-            .frame(width: 20, height: 20)
-
-            Text("EpochDesk")
-                .font(.system(size: 13.5, weight: .bold, design: .rounded))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .fixedSize()
-
-            Spacer(minLength: 4)
-
-            HStack(spacing: 5) {
-                Button {
-                    openSettings(vm.settingsTab)
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "gearshape")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text(L("设置", "Settings"))
-                            .font(.system(size: 10.5, weight: .semibold))
-                    }
-                    .foregroundStyle(.primary.opacity(0.85))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3.5)
-                    .background(
-                        Capsule()
-                            .fill(Color.primary.opacity(0.06))
-                    )
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(palette.cardBorder, lineWidth: 0.8)
-                    )
-                }
-                .buttonStyle(.plain)
-                .fixedSize()
-                .help(L("打开设置（⌘,）：语言、账号、费用保护、端口转发、MCP 配置等", "Open Settings (⌘,): language, accounts, cost guard, port forwarding, MCP config"))
-                .accessibilityIdentifier("app.settingsButton")
-                .accessibilityLabel(L("打开设置", "Open Settings"))
-
-                Button {
-                    vm.openOnboardingGuide(step: 0)
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "book.pages")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text(L("使用指南", "Guide"))
-                            .font(.system(size: 10.5, weight: .semibold))
-                    }
-                    .foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 7.5)
-                    .padding(.vertical, 3.5)
-                    .background(
-                        Capsule()
-                            .fill(Color.accentColor.opacity(0.12))
-                    )
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(Color.accentColor.opacity(0.32), lineWidth: 0.8)
-                    )
-                }
-                .buttonStyle(.plain)
-                .fixedSize()
-                .help(L("查看 EpochDesk 新手入门引导与分步使用教程", "Open EpochDesk quick start guide & walkthrough"))
-                .accessibilityIdentifier("app.guideButton")
-                .accessibilityLabel(L("使用指南", "User Guide"))
-            }
-        }
-        .padding(.leading, 76)
-        .padding(.trailing, 12)
-        .frame(height: 40)
-        .background(WindowDragHandle())
-    }
-
-    func workspaceTopHeader(palette: StudioPalette) -> some View {
+    func unifiedTopHeader(palette: StudioPalette) -> some View {
         HStack(spacing: 10) {
-            Picker("", selection: $vm.centerWorkspaceMode) {
-                Text(L("科研驾驶舱", "Research")).tag(CenterWorkspaceMode.research)
-                Text(L("创作模式", "Creative")).tag(CenterWorkspaceMode.creative)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .controlSize(.small)
-            .frame(width: 210)
-            .accessibilityIdentifier("workspace.modePicker")
-            .accessibilityLabel(L("工作区模式（科研驾驶舱 / 创作模式）", "Workspace mode (Research / Creative)"))
+            // 品牌标识
+            HStack(spacing: 6) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 5)
+                        .fill(
+                            LinearGradient(
+                                colors: [Color(red: 0.11, green: 0.15, blue: 0.25), Color(red: 0.17, green: 0.24, blue: 0.39)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                    Canvas { context, _ in
+                        var curve = Path()
+                        curve.move(to: CGPoint(x: 3.5, y: 5.5))
+                        curve.addCurve(
+                            to: CGPoint(x: 16.5, y: 14.8),
+                            control1: CGPoint(x: 7.2, y: 12.2),
+                            control2: CGPoint(x: 11.5, y: 14.3)
+                        )
+                        context.stroke(
+                            curve,
+                            with: .color(Color(red: 0.22, green: 0.85, blue: 0.66)),
+                            style: StrokeStyle(lineWidth: 1.8, lineCap: .round)
+                        )
+                        for pt in [CGPoint(x: 3.5, y: 5.5), CGPoint(x: 9.2, y: 12.6), CGPoint(x: 16.5, y: 14.8)] {
+                            context.fill(
+                                Path(ellipseIn: CGRect(x: pt.x - 1.4, y: pt.y - 1.4, width: 2.8, height: 2.8)),
+                                with: .color(.white)
+                            )
+                        }
+                    }
+                }
+                .frame(width: 20, height: 20)
 
+                Text("EpochDesk")
+                    .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+
+            // 左侧抽屉展开/收起按钮 (⌘B)
+            Button {
+                vm.toggleLeftDrawer()
+            } label: {
+                Image(systemName: "sidebar.left")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(vm.isLeftDrawerVisible ? Color.accentColor : Color.secondary)
+            }
+            .buttonStyle(.borderless)
+            .help(vm.isLeftDrawerVisible
+                  ? L("收起左侧控制面板 (⌘B)", "Hide left drawer (⌘B)")
+                  : L("展开左侧控制面板 (⌘B)", "Show left drawer (⌘B)"))
+            .accessibilityIdentifier("workspace.leftDrawerToggle")
+
+            Rectangle()
+                .fill(palette.splitDivider)
+                .frame(width: 1, height: 15)
+
+            // 当前活跃算力状态胶囊（点击直接展开对应算力抽屉）
             let anyConnected = (vm.computeBackend == .ssh) ? vm.sshConnected : vm.isConnected
             let statusText = workspaceStatusText()
-            HStack(spacing: 6) {
-                StatusDot(color: anyConnected ? .green : .secondary.opacity(0.45))
-                Text(statusText)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    vm.selectRailTab(vm.computeBackend == .ssh ? .ssh : .colab, allowCollapse: false)
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    StatusDot(color: anyConnected ? .green : .secondary.opacity(0.45))
+                    Text(statusText)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(Color.primary.opacity(0.045)))
             }
+            .buttonStyle(.plain)
             .layoutPriority(1)
             .help(statusText)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("workspace.computeStatus")
+
+            // 可选环境速览徽章（CUDA / Torch / Python，由设置开关控制，点击弹出完整详情）
+            TopBarEnvBadgesView(vm: vm)
 
             Spacer(minLength: 8)
 
@@ -276,7 +240,8 @@ struct MainStudioView: View {
                   ? L("收起右侧面板", "Hide right panel")
                   : L("展开右侧面板", "Show right panel"))
         }
-        .padding(.horizontal, 18)
+        .padding(.leading, 76)
+        .padding(.trailing, 14)
         .frame(height: 40)
         .background(
             palette.workspaceCardFill
@@ -355,9 +320,9 @@ struct MainStudioView: View {
     }
 
     func rightPanelColumn(palette: StudioPalette, containerWidth: CGFloat) -> some View {
-        // Keep the center workspace at its 540pt minimum next to the 356pt sidebar and two dividers.
+        let leftTotalWidth: CGFloat = 49 + (vm.isLeftDrawerVisible ? 317 : 0)
         let range = TerminalCenter.panelWidthRange
-        let maxWidth = max(range.lowerBound, min(range.upperBound, containerWidth - 356 - 540 - 2))
+        let maxWidth = max(range.lowerBound, min(range.upperBound, containerWidth - leftTotalWidth - 540 - 2))
         return HStack(spacing: 0) {
             Rectangle()
                 .fill(palette.splitDivider)
@@ -372,7 +337,7 @@ struct MainStudioView: View {
                     TerminalPanelView(vm: vm, palette: palette)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    rightLogPanel(palette: palette)
+                    EnhancedRunLogPanel(vm: vm, palette: palette, isTaskStreaming: isTaskStreaming)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
@@ -420,7 +385,7 @@ struct MainStudioView: View {
                 .frame(width: 5.5, height: 5.5)
             Text(isTaskStreaming
                  ? L("实时传输", "Live")
-                 : L("\(vm.liveConsoleLines.count) 行", "\(vm.liveConsoleLines.count) lines"))
+                 : L("\(vm.combinedConsoleEntries.count) 条", "\(vm.combinedConsoleEntries.count)"))
                 .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                 .foregroundStyle(isTaskStreaming ? Color.green : .secondary)
         }
@@ -432,7 +397,7 @@ struct MainStudioView: View {
 
         Button {
             copyToPasteboard(
-                vm.liveConsoleLines.map(localizeConsoleLine).joined(separator: "\n"),
+                vm.exportAllLogsPlainText,
                 tip: L("已复制全部运行日志到剪贴板", "Copied all run logs to clipboard")
             )
         } label: {
@@ -443,7 +408,7 @@ struct MainStudioView: View {
         .help(L("复制全部日志", "Copy all logs"))
 
         Button {
-            vm.liveConsoleLines = [L(StudioViewModel.clearedConsoleLineZh, StudioViewModel.clearedConsoleLineEn)]
+            vm.clearAllConsoleLogs()
         } label: {
             Image(systemName: "trash")
                 .font(.system(size: 11.5, weight: .medium))
@@ -452,53 +417,61 @@ struct MainStudioView: View {
         .help(L("清空当前日志", "Clear console logs"))
     }
 
-    // MARK: - 左侧控制栏（独立冷灰蓝底色 + 悬浮白卡片）
+    // MARK: - 左侧上下文抽屉（按 Activity Rail 选中项动态切换）
 
-    func sidebarPanel(palette: StudioPalette) -> some View {
+    func leftContextDrawer(palette: StudioPalette) -> some View {
         VStack(spacing: 0) {
-            // 左侧顶部分段切换：☁️ Colab | 🖥️ SSH 机器（双后端独立保活、互不踢下线）
+            // 抽屉紧凑标题条
             HStack(spacing: 6) {
-                Picker("", selection: $vm.computeBackend) {
-                    Text("Colab").tag(ComputeBackendMode.colab)
-                    Text(L("SSH 机器", "SSH Host")).tag(ComputeBackendMode.ssh)
+                Image(systemName: vm.activeRailTab.activeIcon)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                Text(vm.activeRailTab.title)
+                    .font(.system(size: 12, weight: .bold))
+                Spacer()
+                if vm.activeRailTab == .colab || vm.activeRailTab == .ssh {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            vm.selectRailTab(.modelHub)
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "shippingbox")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text(L("模型中心", "Models"))
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2.5)
+                        .background(Capsule().fill(Color.accentColor.opacity(0.11)))
+                    }
+                    .buttonStyle(.plain)
+                    .help(L("打开 HuggingFace / 魔搭社区一键拉取与部署面板 (⌘3)", "Open HF & ModelScope Model Hub (⌘3)"))
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .controlSize(.small)
-                .accessibilityIdentifier("sidebar.computeBackendPicker")
-                .accessibilityLabel(L("算力后端（Colab / SSH 机器）", "Compute backend (Colab / SSH host)"))
             }
-            .padding(.horizontal, 14)
-            .padding(.top, 10)
-            .padding(.bottom, 6)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+
+            Rectangle()
+                .fill(palette.splitDivider.opacity(0.65))
+                .frame(height: 1)
 
             ScrollView {
                 VStack(spacing: 12) {
-                    if vm.computeBackend == .ssh {
+                    switch vm.activeRailTab {
+                    case .colab:
+                        colabDrawerCards(palette: palette)
+                    case .ssh:
                         SSHComputePanelView(vm: vm, palette: palette)
-                    } else {
-                        SidebarCard(
-                            title: L("Colab 算力实例", "Colab Compute Instance"),
-                            icon: "cpu",
-                            badge: vm.isConnected ? L("在线", "Online") : L("离线", "Offline")
-                        ) {
-                            colabConnectionRows
-                        }
-
-                        SidebarCard(
-                            title: L("算力额度与自动休眠", "Compute Quota & Auto-Sleep"),
-                            icon: "gauge.with.dots.needle.33percent"
-                        ) {
-                            usageRows
-                        }
-
-                        if vm.centerWorkspaceMode == .creative {
-                            creativeSidebarCards(palette: palette)
-                        }
+                    case .modelHub:
+                        ModelHubDrawerView(vm: vm, palette: palette, openSettings: openSettings)
+                    case .services:
+                        ServicesDrawerView(vm: vm, palette: palette, openSettings: openSettings)
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.top, 6)
+                .padding(.horizontal, 12)
+                .padding(.top, 10)
                 .padding(.bottom, 14)
             }
             .compatScrollIndicatorMargins(.vertical, 6)
@@ -506,26 +479,37 @@ struct MainStudioView: View {
     }
 
     @ViewBuilder
-    func creativeSidebarCards(palette: StudioPalette) -> some View {
+    func colabDrawerCards(palette: StudioPalette) -> some View {
         SidebarCard(
-            title: L("开源模型中心", "Open Model Center"),
-            icon: "square.stack.3d.up",
-            badge: vm.loadedModelIds.isEmpty
-                ? "HF \(vm.allAvailableModels.count)"
-                : L("共驻 \(vm.loadedModelIds.count) 模型", "\(vm.loadedModelIds.count) in VRAM")
+            title: L("Colab 算力实例", "Colab Compute Instance"),
+            icon: "cpu",
+            badge: vm.isConnected ? L("在线", "Online") : L("离线", "Offline")
         ) {
-            openModelHubRows(palette: palette)
+            colabConnectionRows
         }
 
         SidebarCard(
-            title: vm.activeModelSpec.modality == .comfyUI
-                ? L("ComfyUI 云盘持久化与控制", "ComfyUI Persistence & Controls")
-                : (vm.activeModelSpec.modality == .llmVLM
-                   ? L("推理与对话参数", "Reasoning & Chat Params")
-                   : L("规格与采样参数", "Specs & Sampling Params")),
-            icon: vm.activeModelSpec.modality == .comfyUI ? "externaldrive.badge.icloud" : "slider.horizontal.3"
+            title: L("算力额度与自动休眠", "Compute Quota & Auto-Sleep"),
+            icon: "gauge.with.dots.needle.33percent"
         ) {
-            adaptiveParamRows
+            usageRows
+        }
+
+        // 可选：远端 CUDA / PyTorch / 库版本折叠卡（由设置开关控制）
+        SidebarEnvInspectorCard(vm: vm, backend: .colab)
+
+        // 创作模式下保留当前模型的参数调整卡（模型清单本身已常驻在 Rail「模型中心」）
+        if vm.centerWorkspaceMode == .creative {
+            SidebarCard(
+                title: vm.activeModelSpec.modality == .comfyUI
+                    ? L("ComfyUI 云盘持久化与控制", "ComfyUI Persistence & Controls")
+                    : (vm.activeModelSpec.modality == .llmVLM
+                       ? L("推理与对话参数", "Reasoning & Chat Params")
+                       : L("规格与采样参数", "Specs & Sampling Params")),
+                icon: vm.activeModelSpec.modality == .comfyUI ? "externaldrive.badge.icloud" : "slider.horizontal.3"
+            ) {
+                adaptiveParamRows
+            }
         }
     }
 
@@ -940,573 +924,6 @@ struct MainStudioView: View {
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity)
-    }
-
-    @ViewBuilder
-    func openModelHubRows(palette: StudioPalette) -> some View {
-        VStack(spacing: 5) {
-            HStack(spacing: 5) {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        showInlineAddModel.toggle()
-                    }
-                } label: {
-                    Label(
-                        showInlineAddModel ? L("收起", "Close") : L("添加模型", "Add"),
-                        systemImage: showInlineAddModel ? "minus.circle" : "plus.circle.fill"
-                    )
-                    .font(.caption2.weight(.semibold))
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.mini)
-                .help(L("直接在列表中新增一个模型并写入 models.json", "Add a new model directly into this list and save to models.json"))
-
-                Spacer(minLength: 0)
-            }
-            .padding(.bottom, 2)
-
-            if showInlineAddModel {
-                VStack(alignment: .leading, spacing: 6) {
-                    TextField(L("模型名称（如 Qwen3-32B-GGUF / Flux.2）", "Model Name (e.g. Qwen3-32B-GGUF)"), text: $newModelNameInput)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 11.5))
-
-                    TextField(L("HF 仓库（如 unsloth/Qwen3-32B-GGUF）", "HF Repo (e.g. unsloth/Qwen3-32B-GGUF)"), text: $newModelRepoInput)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 11.5, design: .monospaced))
-
-                    HStack(spacing: 6) {
-                        Picker(L("类型", "Type"), selection: $newModelModality) {
-                            Text(L("LLM / 视觉", "LLM / VLM")).tag(ModelModality.llmVLM)
-                            Text(L("图像生图", "Image")).tag(ModelModality.image)
-                            Text(L("音视频", "Video+Audio")).tag(ModelModality.videoAudio)
-                            Text("ComfyUI").tag(ModelModality.comfyUI)
-                        }
-                        .labelsHidden()
-                        .controlSize(.small)
-                        .frame(maxWidth: .infinity)
-
-                        TextField(L("体积GB", "GB"), text: $newModelSizeInput)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 11, design: .monospaced))
-                            .frame(width: 68)
-                    }
-
-                    TextField(L("副标题标签（可选，如 Q4_K_M · 18 GB）", "Badge subtitle (optional)"), text: $newModelBadgeInput)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 11))
-
-                    HStack(spacing: 6) {
-                        Button(L("取消", "Cancel")) {
-                            withAnimation(.easeInOut(duration: 0.15)) {
-                                showInlineAddModel = false
-                            }
-                        }
-                        .controlSize(.small)
-
-                        Spacer()
-
-                        Button(L("添加到列表", "Add to List")) {
-                            let sz = Double(newModelSizeInput.trimmingCharacters(in: .whitespaces)) ?? 0.0
-                            if vm.addCatalogModelDirectly(
-                                name: newModelNameInput,
-                                repoId: newModelRepoInput,
-                                modality: newModelModality,
-                                badge: newModelBadgeInput,
-                                approxSizeGB: sz
-                            ) {
-                                newModelNameInput = ""
-                                newModelRepoInput = ""
-                                newModelBadgeInput = ""
-                                newModelSizeInput = ""
-                                withAnimation(.easeInOut(duration: 0.15)) {
-                                    showInlineAddModel = false
-                                }
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .disabled(
-                            newModelNameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            && newModelRepoInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        )
-                    }
-                }
-                .padding(8)
-                .background(
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(Color.accentColor.opacity(0.06))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(Color.accentColor.opacity(0.28), lineWidth: 1)
-                )
-                .padding(.bottom, 2)
-            }
-
-            ForEach(vm.allAvailableModels) { spec in
-                let isSelected = vm.selectedModelId == spec.id
-                let isLoaded = vm.loadedModelIds.contains(spec.id) || (vm.loadedModelId == spec.id && vm.modelLoaded)
-                Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        vm.switchSelectedModel(spec)
-                    }
-                } label: {
-                    HStack(spacing: 9) {
-                        Image(systemName: spec.icon)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(isSelected ? .white : Color.accentColor)
-                            .frame(width: 26, height: 26)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6)
-                                    .fill(isSelected ? Color.accentColor : Color.accentColor.opacity(0.12))
-                            )
-
-                        VStack(alignment: .leading, spacing: 1.5) {
-                            HStack(spacing: 5) {
-                                Text(spec.name)
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                if spec.modality == .comfyUI && vm.comfyRunning {
-                                    Text(vm.comfyQueueRunning > 0 ? L("渲染中", "Rendering") : L("画布在线", "Canvas Live"))
-                                        .font(.system(size: 9.5, weight: .bold))
-                                        .foregroundStyle(Color.green)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(Capsule().fill(Color.green.opacity(0.15)))
-                                } else if isLoaded {
-                                    Text(L("显存常驻", "In VRAM"))
-                                        .font(.system(size: 9.5, weight: .bold))
-                                        .foregroundStyle(Color.green)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(Capsule().fill(Color.green.opacity(0.15)))
-                                }
-                            }
-                            Text(spec.badge)
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 4)
-                        if vm.allAvailableModels.count > 1 {
-                            Button {
-                                Task { await vm.removeModelFromList(spec) }
-                            } label: {
-                                Image(systemName: "trash")
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(.secondary.opacity(0.75))
-                            }
-                            .buttonStyle(.plain)
-                            .help(L("从列表移除 \(spec.name)", "Remove \(spec.name) from list"))
-                        }
-                        if isSelected {
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 13))
-                                .foregroundStyle(Color.accentColor)
-                        }
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(isSelected ? Color.accentColor.opacity(0.11) : palette.inputFill.opacity(0.6))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8)
-                            .strokeBorder(isSelected ? Color.accentColor.opacity(0.55) : Color.clear, lineWidth: 1)
-                    )
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .contextMenu {
-                    if !spec.isCustom {
-                        Button {
-                            vm.moveCatalogModel(spec, offset: -1)
-                        } label: {
-                            Label(L("上移一项", "Move Up"), systemImage: "arrow.up")
-                        }
-                        Button {
-                            vm.moveCatalogModel(spec, offset: 1)
-                        } label: {
-                            Label(L("下移一项", "Move Down"), systemImage: "arrow.down")
-                        }
-                        Divider()
-                    }
-                    if vm.allAvailableModels.count > 1 {
-                        Button(role: .destructive) {
-                            Task { await vm.removeModelFromList(spec) }
-                        } label: {
-                            Label(L("从列表移除", "Remove from List"), systemImage: "trash")
-                        }
-                    }
-                }
-            }
-
-            Button {
-                vm.customModelErrorMessage = ""
-                vm.showAddCustomModelSheet = true
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "plus.circle.fill")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
-                    Text(L("添加自定义 HuggingFace 模型...", "Add Custom HuggingFace Repo..."))
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
-                    Spacer()
-                    Text("GGUF / Safetensors")
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .background(
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(Color.accentColor.opacity(0.08))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(Color.accentColor.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                )
-            }
-            .buttonStyle(.plain)
-        }
-
-        if !vm.loadedModelsDetail.isEmpty {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack {
-                    Image(systemName: "memorychip.fill")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Color.green)
-                    Text(L(
-                        "GPU 显存共驻模型 (\(vm.loadedModelsDetail.count))",
-                        "Co-Resident in VRAM (\(vm.loadedModelsDetail.count))"
-                    ))
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    if vm.loadedModelsDetail.count > 1 {
-                        Button(L("全部释放", "Unload All")) {
-                            Task { await vm.unloadRemoteModelFromVRAM(modelId: "all") }
-                        }
-                        .buttonStyle(.borderless)
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.red)
-                        .disabled(vm.isUnloadingModel)
-                    }
-                }
-                ForEach(vm.loadedModelsDetail) { item in
-                    HStack(spacing: 6) {
-                        StatusDot(color: .green)
-                        Text(item.localizedName)
-                            .font(.system(size: 11, weight: .medium))
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        if let ctx = item.context_length, ctx > 0 {
-                            Text("\(ctx / 1024)K")
-                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(Color.accentColor)
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 1)
-                                .background(Capsule().fill(Color.accentColor.opacity(0.12)))
-                        }
-                        if let gb = item.vram_gb, gb > 0 {
-                            Text("~\(fmt(gb, 1))G")
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                        }
-                        Button {
-                            Task { await vm.unloadRemoteModelFromVRAM(modelId: item.id) }
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .help(L("从 GPU 显存卸载 \(item.localizedName)", "Unload \(item.localizedName) from GPU VRAM"))
-                        .disabled(vm.isUnloadingModel)
-                    }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 4)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(palette.inputFill))
-                }
-            }
-            .padding(.top, 2)
-        }
-
-        Divider().padding(.vertical, 2)
-
-        if vm.activeModelSpec.modality == .comfyUI {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text(L("画布状态", "Canvas Status"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text(vm.comfyRunning
-                         ? L("在线 (端口 8188)", "Online (Port 8188)")
-                         : (vm.comfyStarting ? L("部署启动中...", "Starting...") : L("未启动", "Stopped")))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(vm.comfyRunning ? Color.green : (vm.comfyStarting ? Color.orange : Color.secondary))
-                }
-                if vm.comfyStarting || vm.comfyDownloadingWeight {
-                    ProgressView(value: vm.comfyProgress, total: 1.0)
-                }
-                HStack(spacing: 6) {
-                    if vm.comfyRunning && !vm.comfyPublicURL.isEmpty {
-                        Button {
-                            vm.openComfyUIInBrowser()
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "safari")
-                                Text(L("打开画布", "Open Canvas"))
-                            }
-                            .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.regular)
-
-                        Button {
-                            Task { await vm.stopRemoteComfyUI() }
-                        } label: {
-                            Image(systemName: "stop.fill")
-                        }
-                        .controlSize(.regular)
-                        .help(L("同步云盘并停止 ComfyUI 进程", "Sync to Google Drive & stop ComfyUI process"))
-                    } else {
-                        Button {
-                            Task { await vm.startRemoteComfyUI(forceRestart: false, autoOpenBrowser: true) }
-                        } label: {
-                            HStack(spacing: 4) {
-                                if vm.comfyStarting {
-                                    ProgressView().controlSize(.small)
-                                } else {
-                                    Image(systemName: "play.circle.fill")
-                                }
-                                Text(vm.comfyStarting ? L("正在部署...", "Deploying...") : L("启动 ComfyUI 画布", "Start ComfyUI Canvas"))
-                            }
-                            .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.regular)
-                        .disabled(!vm.isConnected || vm.comfyStarting)
-                    }
-                }
-            }
-        } else {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text(L("HF 仓库", "HF Repo"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button {
-                        if let hfURL = URL(string: "https://huggingface.co/\(vm.activeModelSpec.repoId)") {
-                            NSWorkspace.shared.open(hfURL)
-                        }
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text(vm.activeModelSpec.repoId)
-                                .font(.system(size: 10.5, design: .monospaced))
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Image(systemName: "arrow.up.right.square")
-                                .font(.system(size: 9.5))
-                        }
-                        .foregroundStyle(Color.accentColor)
-                    }
-                    .buttonStyle(.plain)
-                    .help(L("在浏览器打开 HuggingFace 模型仓库", "Open HuggingFace model repository in browser"))
-                }
-
-                HStack {
-                    Text(L("磁盘权重", "Disk Weights"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text(vm.allDownloaded
-                         ? L("已就绪 \(vm.downloadedCount)/\(vm.totalFileCount) (\(fmt(vm.totalDiskSizeGB, 1)) GB)",
-                             "Ready \(vm.downloadedCount)/\(vm.totalFileCount) (\(fmt(vm.totalDiskSizeGB, 1)) GB)")
-                         : L("\(vm.downloadedCount)/\(vm.totalFileCount) 个文件",
-                             "\(vm.downloadedCount)/\(vm.totalFileCount) files"))
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(vm.allDownloaded ? Color.green : Color.secondary)
-                        .monospacedDigit()
-                }
-
-                DisclosureGroup(
-                    L("查看权重分片 (\(vm.modelFiles.count))", "View Weight Shards (\(vm.modelFiles.count))"),
-                    isExpanded: $showFileList
-                ) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ScrollView {
-                            VStack(spacing: 4) {
-                                ForEach(vm.modelFiles) { file in
-                                    HStack(spacing: 5) {
-                                        Image(systemName: file.exists ? "checkmark.circle.fill" : "circle.dashed")
-                                            .foregroundStyle(file.exists ? Color.green : Color.secondary)
-                                            .font(.system(size: 10))
-                                        VStack(alignment: .leading, spacing: 1) {
-                                            Text(file.name)
-                                                .font(.system(size: 10.5, design: .monospaced))
-                                                .lineLimit(1)
-                                                .truncationMode(.middle)
-                                            if let desc = file.localizedDesc, !desc.isEmpty {
-                                                Text(desc)
-                                                    .font(.system(size: 9.5))
-                                                    .foregroundStyle(.secondary)
-                                                    .lineLimit(1)
-                                            }
-                                        }
-                                        Spacer()
-                                        Text(file.exists ? "\(fmt(file.size_gb, 1))G" : L("未下", "Pending"))
-                                            .font(.system(size: 10))
-                                            .foregroundStyle(.secondary)
-                                            .monospacedDigit()
-                                    }
-                                    .help(file.localizedDesc ?? file.name)
-                                }
-                            }
-                            .padding(.top, 4)
-                        }
-                        .frame(maxHeight: 125)
-                    }
-                }
-                .font(.caption)
-
-                if vm.activeModelSpec.modality == .llmVLM {
-                    let presetKs = [8, 16, 32, 64, 128, 192, 256]
-                    let pickerKs = presetKs.contains(vm.contextLengthK)
-                        ? presetKs
-                        : (presetKs + [vm.contextLengthK]).sorted()
-
-                    HStack {
-                        Text(L("上下文长度", "Context Length"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Picker(L("上下文长度", "Context Length"), selection: Binding(
-                            get: { vm.contextLengthK },
-                            set: { newK in
-                                vm.contextLengthK = newK.clamped(to: 4...256)
-                                Task { await vm.syncContextLengthToColab(announce: true) }
-                            }
-                        )) {
-                            ForEach(pickerKs, id: \.self) { k in
-                                Text(k == 256 ? L("256K (最大)", "256K (Max)") : "\(k)K (\(k * 1024))").tag(k)
-                            }
-                        }
-                        .labelsHidden()
-                        .controlSize(.small)
-                        .frame(width: 148)
-                    }
-
-                    if vm.selectedModelId == "qwen38_27b_gguf",
-                       vm.isSelectedModelLoadedInVRAM,
-                       vm.loadedContextLengthTokens > 0,
-                       vm.loadedContextLengthTokens != vm.contextLengthTokens {
-                        Text(L(
-                            "当前显存 KV 为 \(vm.loadedContextLengthTokens / 1024)K，点「重新装载」切换至 \(vm.contextLengthK)K",
-                            "VRAM KV cache is \(vm.loadedContextLengthTokens / 1024)K; click 'Reload' to apply \(vm.contextLengthK)K"
-                        ))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.orange)
-                    } else if vm.selectedModelId == "qwen38_27b_gguf", vm.contextLengthK >= 128 {
-                        Text(L(
-                            "提示：日常对话选 32K/64K 可达峰值 90~110 tok/s；256K 预分配超长槽位约为 80+ tok/s",
-                            "Tip: 32K/64K hits peak 90–110 tok/s; 256K pre-allocated context runs at ~80+ tok/s"
-                        ))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                if !vm.isConnected {
-                    HStack(spacing: 6) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.orange)
-                        Text(L("Colab 实例离线（已闲置释放或未连接）", "Colab offline (idle-released or disconnected)"))
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.orange)
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        if vm.cliLoggedIn {
-                            Button(vm.isWakingColab ? L("唤醒中...", "Waking...") : L("一键唤醒", "Wake")) {
-                                Task { await vm.wakeColabHeadless() }
-                            }
-                            .controlSize(.mini)
-                            .buttonStyle(.borderedProminent)
-                            .disabled(vm.isWakingColab)
-                        } else if !vm.normalizedBaseURL.isEmpty {
-                            Button(L("重连", "Reconnect")) {
-                                Task { await vm.checkColabStatus() }
-                            }
-                            .controlSize(.mini)
-                        }
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .background(RoundedRectangle(cornerRadius: 7).fill(Color.orange.opacity(0.10)))
-                }
-
-                if vm.isDownloadingWeights || vm.isLoadingModel {
-                    ProgressView(value: vm.modelTaskProgress, total: 1.0)
-                }
-
-                HStack(spacing: 6) {
-                    Button {
-                        Task { await vm.startRemoteDownloadWeights() }
-                    } label: {
-                        HStack(spacing: 4) {
-                            if vm.isDownloadingWeights {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Image(systemName: "arrow.down.circle")
-                            }
-                            Text(vm.isDownloadingWeights
-                                 ? L("下载中...", "Downloading...")
-                                 : (vm.allDownloaded ? L("校验权重", "Verify Weights") : L("下载权重", "Download Weights")))
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                    .controlSize(.regular)
-                    .disabled(!vm.isConnected || vm.isDownloadingWeights || vm.isLoadingModel || vm.isUnloadingModel)
-
-                    Button {
-                        Task { await vm.loadRemoteModelToVRAM() }
-                    } label: {
-                        HStack(spacing: 4) {
-                            if vm.isLoadingModel {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Image(systemName: "memorychip")
-                            }
-                            Text(vm.isLoadingModel
-                                 ? L("装载中...", "Loading...")
-                                 : (vm.isSelectedModelLoadedInVRAM ? L("重新装载", "Reload") : L("加载到显存", "Load to VRAM")))
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.regular)
-                    .disabled(!vm.isConnected || vm.isDownloadingWeights || vm.isLoadingModel || vm.isUnloadingModel)
-
-                    if vm.isSelectedModelLoadedInVRAM {
-                        Button {
-                            Task { await vm.unloadRemoteModelFromVRAM(modelId: vm.selectedModelId) }
-                        } label: {
-                            Image(systemName: "eject.fill")
-                        }
-                        .controlSize(.regular)
-                        .help(L("将当前模型从 GPU 显存中卸载释放", "Unload active model from GPU VRAM"))
-                        .disabled(vm.isUnloadingModel)
-                    }
-                }
-            }
-        }
     }
 
     @ViewBuilder
@@ -1960,109 +1377,6 @@ struct MainStudioView: View {
                     .fill(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.06))
             )
         }
-    }
-
-
-    // MARK: - 右侧独立全高运行日志面板
-
-    func logLineColor(_ line: String) -> Color {
-        let lower = line.lowercased()
-        if line.contains("失败") || line.contains("错误") || line.contains("异常")
-            || line.contains("ERROR") || lower.contains("failed") || lower.contains("error:")
-            || lower.contains("exception") || lower.contains("traceback") {
-            return Color(red: 0.98, green: 0.46, blue: 0.46)
-        }
-        if line.contains("───") {
-            return Color(red: 0.46, green: 0.80, blue: 0.98)
-        }
-        if line.contains("%") || line.contains("已装载") || line.contains("成功") || line.contains("完成")
-            || lower.contains("loaded") || lower.contains("succeeded") || lower.contains("successfully")
-            || lower.contains("completed") || lower.contains("ready in vram") {
-            return Color(red: 0.35, green: 0.92, blue: 0.55)
-        }
-        return Color(white: 0.87)
-    }
-
-    func rightLogPanel(palette: StudioPalette) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            // 实时任务摘要横条
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: isTaskStreaming ? "bolt.horizontal.circle.fill" : "info.circle")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(isTaskStreaming ? Color.accentColor : Color.secondary)
-                    .padding(.top, 1)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(vm.displayStatusMessage)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(3)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    if vm.isDownloadingWeights || vm.isLoadingModel {
-                        ProgressView(value: vm.modelTaskProgress)
-                            .progressViewStyle(.linear)
-                            .controlSize(.small)
-                    } else if vm.isGenerating && vm.progressValue > 0 {
-                        ProgressView(value: vm.progressValue)
-                            .progressViewStyle(.linear)
-                            .controlSize(.small)
-                    }
-                }
-
-                Spacer(minLength: 0)
-            }
-            .padding(10)
-            .background(
-                RoundedRectangle(cornerRadius: 9)
-                    .fill(palette.sidebarCardFill)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 9)
-                            .strokeBorder(palette.cardBorder, lineWidth: 1)
-                    )
-            )
-
-            // 全高自适应深色终端流视口
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 5) {
-                        ForEach(Array(vm.liveConsoleLines.enumerated()), id: \.offset) { idx, line in
-                            let renderedLine = localizeConsoleLine(line)
-                            Text(renderedLine)
-                                .font(.system(size: 11.5, design: .monospaced))
-                                .foregroundStyle(logLineColor(renderedLine))
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .textSelection(.enabled)
-                                .id(idx)
-                        }
-                    }
-                    .padding(12)
-                }
-                .environment(\.colorScheme, .dark)
-                .compatScrollIndicatorMargins(.all, 4)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(
-                    RoundedRectangle(cornerRadius: 10)
-                        .fill(palette.logTerminalFill)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10)
-                                .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
-                        )
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .onAppear {
-                    if !vm.liveConsoleLines.isEmpty {
-                        proxy.scrollTo(vm.liveConsoleLines.count - 1, anchor: .bottom)
-                    }
-                }
-                .compatOnChange(of: vm.liveConsoleLines) { newLines in
-                    if !newLines.isEmpty {
-                        proxy.scrollTo(newLines.count - 1, anchor: .bottom)
-                    }
-                }
-            }
-        }
-        .padding(12)
     }
 }
 

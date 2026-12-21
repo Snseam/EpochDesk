@@ -199,11 +199,19 @@ extension StudioViewModel {
         if let rate = decoded.burn_rate_hourly { officialBurnRate = rate }
         if let count = decoded.active_assignments {
             activeVMCount = count
-            if count == 0 && !isConnected && (!loadedModelsDetail.isEmpty || vramTotalGB > 0) {
-                resetStaleRemoteRuntimeState(reason: L(
-                    "云端 Colab 实例当前未运行，已自动清理历史显存状态；点击左侧「唤醒实例并部署」即可启动。",
-                    "No active cloud Colab runtime detected; cleared stale VRAM state. Click 'Wake & Deploy' on the left to launch."
-                ))
+            if count == 0 && !isConnected {
+                colabEnvSeq += 1
+                isProbingColabEnv = false
+                colabEnvInfo = nil
+                didAttemptColabEnvProbe = false
+                if !loadedModelsDetail.isEmpty || vramTotalGB > 0 {
+                    resetStaleRemoteRuntimeState(reason: L(
+                        "云端 Colab 实例当前未运行，已自动清理历史显存状态；点击左侧「唤醒实例并部署」即可启动。",
+                        "No active cloud Colab runtime detected; cleared stale VRAM state. Click 'Wake & Deploy' on the left to launch."
+                    ))
+                }
+            } else if count > 0 && cliLoggedIn && !isConnected && !didAttemptColabEnvProbe && colabEnvInfo == nil && shouldAutoProbeEnv {
+                Task { await probeColabEnvironment(force: false) }
             }
         }
         if cliLoggedIn {
@@ -355,10 +363,14 @@ extension StudioViewModel {
             "正在通过 Google Colab API 后台分配 \(wakeGPUChoice) 实例并部署多模型引擎...",
             "Provisioning \(wakeGPUChoice) runtime via Google Colab API & deploying multi-model engine..."
         )
-        liveConsoleLines = [L(
-            "[Colab-CLI] 正在启动免网页一键唤醒流程 (\(wakeGPUChoice) GPU)...",
-            "[Colab-CLI] Starting headless 1-click wake (\(wakeGPUChoice) GPU)..."
-        )]
+        appendLocalLog(
+            source: .colab,
+            level: .info,
+            message: L(
+                "正在启动 Colab 免网页一键唤醒流程 (\(wakeGPUChoice) GPU)...",
+                "Starting Colab headless 1-click wake (\(wakeGPUChoice) GPU)..."
+            )
+        )
 
         guard let pyBin = await ensureBridgePythonBin(installIfMissing: true) else {
             isWakingColab = false
@@ -663,7 +675,14 @@ extension StudioViewModel {
     }
 
     func applyStatusResponse(_ decoded: ColabStatusResponse) {
+        let wasConnected = isConnected
         isConnected = true
+        if !wasConnected {
+            didAttemptColabEnvProbe = false
+        }
+        if !didAttemptColabEnvProbe && colabEnvInfo == nil && shouldAutoProbeEnv {
+            Task { await probeColabEnvironment(force: false) }
+        }
         gpuName = decoded.gpu_name ?? "Colab GPU"
         vramFreeGB = decoded.vram_free_gb ?? 0.0
         vramTotalGB = decoded.vram_total_gb ?? 0.0
@@ -779,7 +798,7 @@ extension StudioViewModel {
             Task { await syncApiKeyToColab(initializeOnly: true) }
         }
         if let lines = decoded.console_lines, !lines.isEmpty {
-            liveConsoleLines = lines
+            syncRemoteColabConsoleLines(lines)
         }
         if let cf = decoded.comfyui {
             comfyRunning = cf.is_running ?? false
@@ -851,7 +870,8 @@ extension StudioViewModel {
                 pipeline_arch: nil,
                 category: spec.summaryZh,
                 approx_size_gb: spec.approxSizeGB,
-                is_custom: true
+                is_custom: true,
+                source: spec.resolvedSource.rawValue
             )
         }
         if let data = try? JSONEncoder().encode(dtos) {
@@ -860,27 +880,46 @@ extension StudioViewModel {
     }
 
     func mergeRemoteCustomModels(_ remoteDTOs: [CustomHFModelDTO]) {
-        let validRemote = remoteDTOs.filter { $0.repo_id.lowercased() != "minimaxai/minimax-h3-image" }
+        let catalogIds = Set(externalModelsCatalog.map(\.id))
+        let validRemote = remoteDTOs.filter {
+            $0.repo_id.lowercased() != "minimaxai/minimax-h3-image" && !catalogIds.contains($0.id)
+        }
         var existingById: [String: OpenModelSpec] = [:]
-        for item in customModels where item.repoId.lowercased() != "minimaxai/minimax-h3-image" {
+        for item in customModels where item.repoId.lowercased() != "minimaxai/minimax-h3-image" && !catalogIds.contains(item.id) {
             existingById[item.id] = item
         }
         for dto in validRemote {
             existingById[dto.id] = OpenModelSpec.fromCustomDTO(dto)
         }
-        let orderedIds = validRemote.map { $0.id } + customModels.map { $0.id }.filter { id in !validRemote.contains(where: { $0.id == id }) }
+        let orderedIds = validRemote.map { $0.id } + customModels.map { $0.id }.filter { id in
+            !catalogIds.contains(id) && !validRemote.contains(where: { $0.id == id })
+        }
         customModels = orderedIds.compactMap { existingById[$0] }
         savePersistedCustomModels()
     }
 
     func normalizeHFRepoId(_ raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        for prefix in ["https://huggingface.co/", "http://huggingface.co/", "https://hf.co/", "http://hf.co/", "huggingface.co/", "hf.co/"] {
+        if let qIdx = s.firstIndex(where: { $0 == "?" || $0 == "#" }) {
+            s = String(s[..<qIdx])
+        }
+        for prefix in [
+            "https://huggingface.co/",
+            "http://huggingface.co/",
+            "https://hf.co/",
+            "http://hf.co/",
+            "https://hf-mirror.com/",
+            "http://hf-mirror.com/",
+            "huggingface.co/",
+            "hf.co/",
+            "hf-mirror.com/"
+        ] {
             if s.lowercased().hasPrefix(prefix) {
                 s = String(s.dropFirst(prefix.count))
                 break
             }
         }
+        s = s.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         let parts = s.split(separator: "/").map(String.init)
         if parts.count >= 2 {
             return "\(parts[0])/\(parts[1])"
@@ -888,31 +927,60 @@ extension StudioViewModel {
         return s
     }
 
-    func fetchTrendingHFModels(category: String? = nil, searchQuery: String = "", forceRefresh: Bool = false) async {
+    func fetchTrendingHFModels(
+        category: String? = nil,
+        searchQuery: String = "",
+        forceRefresh: Bool = false,
+        requestSeq: Int? = nil
+    ) async {
+        let seq: Int
+        if let passed = requestSeq {
+            seq = passed
+        } else {
+            hubSearchSeq += 1
+            seq = hubSearchSeq
+        }
+
         let cat = (category ?? trendingHFCategory).trimmingCharacters(in: .whitespacesAndNewlines)
         let sq = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         if trendingHFCategory != cat {
             trendingHFCategory = cat
         }
         isLoadingTrendingHF = true
-        defer { isLoadingTrendingHF = false }
+        defer {
+            if hubSearchSeq == seq {
+                isLoadingTrendingHF = false
+            }
+        }
 
+        let targetVram = activeTargetVRAMGB
+        let tok = hfToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ep = hfMirrorURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let base = normalizedBaseURL
         if isConnected, !base.isEmpty {
-            var comps = URLComponents(string: "\(base)/minimax_api/hf_trending")
-            comps?.queryItems = [
+            var comps = URLComponents(string: "\(base)/minimax_api/model_hub/search")
+            var qItems = [
+                URLQueryItem(name: "source", value: "huggingface"),
                 URLQueryItem(name: "category", value: cat),
                 URLQueryItem(name: "limit", value: "12"),
-                URLQueryItem(name: "hf_token", value: hfToken),
                 URLQueryItem(name: "force_refresh", value: forceRefresh ? "true" : "false"),
-                URLQueryItem(name: "search_query", value: sq)
+                URLQueryItem(name: "search_query", value: sq),
+                URLQueryItem(name: "target_vram_gb", value: String(format: "%.1f", targetVram))
             ]
+            if !ep.isEmpty {
+                qItems.append(URLQueryItem(name: "hf_endpoint", value: ep))
+            }
+            comps?.queryItems = qItems
             if let url = comps?.url, var req = try? adminRequest(url) {
-                req.timeoutInterval = 12
+                req.timeoutInterval = 14
+                if !tok.isEmpty {
+                    req.setValue(tok, forHTTPHeaderField: "X-Hub-Token")
+                }
                 if let (data, resp) = try? await adminSession.data(for: req),
                    (resp as? HTTPURLResponse)?.statusCode == 200,
                    let dec = try? JSONDecoder().decode(HFTrendingAPIResponse.self, from: data),
                    let models = dec.models, !models.isEmpty {
+                    guard hubSearchSeq == seq else { return }
                     trendingHFModels = models
                     return
                 }
@@ -945,27 +1013,47 @@ extension StudioViewModel {
             queryPaths = ["/api/models?sort=trendingScore&direction=-1&limit=22\(searchQS)\(expandQS)"]
         }
 
-        let tok = hfToken.trimmingCharacters(in: .whitespacesAndNewlines)
         var parsed: [HFTrendingModelItem] = []
         var seen = Set<String>()
 
+        let customHost = ep.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        var hfHostEntries: [(host: String, allowAuth: Bool)] = []
+        if customHost.hasPrefix("https://"),
+           let parsedCustom = URL(string: customHost),
+           let h = parsedCustom.host?.lowercased(),
+           !h.isEmpty, h != "localhost", !h.hasPrefix("127."), !h.hasPrefix("169.254."), h != "::1" {
+            hfHostEntries.append((customHost, true))
+        }
+        if !hfHostEntries.contains(where: { $0.host == "https://huggingface.co" }) {
+            hfHostEntries.append(("https://huggingface.co", true))
+        }
+        if !hfHostEntries.contains(where: { $0.host == "https://hf-mirror.com" }) {
+            hfHostEntries.append(("https://hf-mirror.com", false))
+        }
+
         for qpath in queryPaths {
             var rawArr: [[String: Any]]? = nil
-            for host in ["https://huggingface.co", "https://hf-mirror.com"] {
-                guard let url = URL(string: "\(host)\(qpath)") else { continue }
+            for entry in hfHostEntries {
+                guard let url = URL(string: "\(entry.host)\(qpath)") else { continue }
                 var req = URLRequest(url: url)
                 req.timeoutInterval = 10
                 req.setValue("EpochDesk-macOS/0.1.0", forHTTPHeaderField: "User-Agent")
-                if !tok.isEmpty {
+                if !tok.isEmpty && entry.allowAuth {
                     req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
                 }
                 if let (data, resp) = try? await URLSession.shared.data(for: req),
-                   (resp as? HTTPURLResponse)?.statusCode == 200,
-                   let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] {
-                    rawArr = arr
-                    break
+                   let http = resp as? HTTPURLResponse {
+                    if http.statusCode == 200,
+                       let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] {
+                        rawArr = arr
+                        break
+                    }
+                    if [401, 403, 404].contains(http.statusCode) {
+                        break
+                    }
                 }
             }
+            guard hubSearchSeq == seq else { return }
             guard let arr = rawArr else { continue }
             for obj in arr {
                 let rid = ((obj["id"] as? String) ?? (obj["modelId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1001,6 +1089,7 @@ extension StudioViewModel {
                 }
                 let shortName = rid.split(separator: "/").last.map(String.init) ?? rid
                 let sizing = analyzeHFModelSizing(obj, repoId: rid, isGGUF: isGGUF)
+                let fit = classifyVramFit(estVramGB: sizing.estVramGb, targetVramGB: targetVram)
                 parsed.append(HFTrendingModelItem(
                     repo_id: rid,
                     name: shortName,
@@ -1014,41 +1103,68 @@ extension StudioViewModel {
                     param_count: sizing.paramCount,
                     param_label: sizing.paramLabel,
                     est_vram_gb: sizing.estVramGb,
-                    deploy_status: sizing.deployStatus,
-                    deploy_label_zh: sizing.deployZh,
-                    deploy_label_en: sizing.deployEn
+                    deploy_status: fit.status,
+                    deploy_label_zh: fit.zh,
+                    deploy_label_en: fit.en,
+                    source: "huggingface"
                 ))
                 if parsed.count >= 12 { break }
             }
             if parsed.count >= 12 { break }
         }
+        guard hubSearchSeq == seq else { return }
         if !parsed.isEmpty || !sq.isEmpty {
             trendingHFModels = parsed
         }
     }
 
-    func fetchHFModelDetail(repoId: String) async {
+    func fetchHFModelDetail(repoId: String, requestSeq: Int? = nil) async {
+        let seq: Int
+        if let passed = requestSeq {
+            seq = passed
+        } else {
+            hubDetailSeq += 1
+            seq = hubDetailSeq
+        }
         let cleanId = normalizeHFRepoId(repoId)
         guard cleanId.contains("/") else { return }
+        activeHubDetailSource = .huggingface
+        activeHubDetailRepoId = cleanId
+        activeHFModelDetail = nil
         showHFModelDetailOverlay = true
         isLoadingHFModelDetail = true
-        defer { isLoadingHFModelDetail = false }
+        defer {
+            if hubDetailSeq == seq {
+                isLoadingHFModelDetail = false
+            }
+        }
 
+        let targetVram = activeTargetVRAMGB
+        let ep = hfMirrorURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let base = normalizedBaseURL
         let tok = hfToken.trimmingCharacters(in: .whitespacesAndNewlines)
         if isConnected, !base.isEmpty {
-            var comps = URLComponents(string: "\(base)/minimax_api/hf_model_detail")
-            comps?.queryItems = [
+            var comps = URLComponents(string: "\(base)/minimax_api/model_hub/detail")
+            var qItems = [
+                URLQueryItem(name: "source", value: "huggingface"),
                 URLQueryItem(name: "repo_id", value: cleanId),
-                URLQueryItem(name: "hf_token", value: tok)
+                URLQueryItem(name: "target_vram_gb", value: String(format: "%.1f", targetVram))
             ]
+            if !ep.isEmpty {
+                qItems.append(URLQueryItem(name: "hf_endpoint", value: ep))
+            }
+            comps?.queryItems = qItems
             if let url = comps?.url, var req = try? adminRequest(url) {
                 req.timeoutInterval = 14
+                if !tok.isEmpty {
+                    req.setValue(tok, forHTTPHeaderField: "X-Hub-Token")
+                }
                 if let (data, resp) = try? await adminSession.data(for: req),
                    (resp as? HTTPURLResponse)?.statusCode == 200,
                    var dec = try? JSONDecoder().decode(HFModelDetailInfo.self, from: data),
                    dec.ok == true {
                     dec.readme_excerpt = cleanHFReadmeExcerpt(dec.readme_excerpt)
+                    guard hubDetailSeq == seq else { return }
                     activeHFModelDetail = dec
                     return
                 }
@@ -1056,22 +1172,42 @@ extension StudioViewModel {
         }
 
         // Offline / direct HuggingFace API fallback
+        let customDetailHost = ep.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        var detailHostEntries: [(host: String, allowAuth: Bool)] = []
+        if customDetailHost.hasPrefix("https://"),
+           let parsedCustom = URL(string: customDetailHost),
+           let h = parsedCustom.host?.lowercased(),
+           !h.isEmpty, h != "localhost", !h.hasPrefix("127."), !h.hasPrefix("169.254."), h != "::1" {
+            detailHostEntries.append((customDetailHost, true))
+        }
+        if !detailHostEntries.contains(where: { $0.host == "https://huggingface.co" }) {
+            detailHostEntries.append(("https://huggingface.co", true))
+        }
+        if !detailHostEntries.contains(where: { $0.host == "https://hf-mirror.com" }) {
+            detailHostEntries.append(("https://hf-mirror.com", false))
+        }
         var metaObj: [String: Any]? = nil
-        for host in ["https://huggingface.co", "https://hf-mirror.com"] {
-            guard let url = URL(string: "\(host)/api/models/\(cleanId)?blobs=true") else { continue }
+        for entry in detailHostEntries {
+            guard let url = URL(string: "\(entry.host)/api/models/\(cleanId)?blobs=true") else { continue }
             var req = URLRequest(url: url)
             req.timeoutInterval = 12
             req.setValue("EpochDesk-macOS/0.1.0", forHTTPHeaderField: "User-Agent")
-            if !tok.isEmpty {
+            if !tok.isEmpty && entry.allowAuth {
                 req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
             }
             if let (data, resp) = try? await URLSession.shared.data(for: req),
-               (resp as? HTTPURLResponse)?.statusCode == 200,
-               let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
-                metaObj = dict
-                break
+               let http = resp as? HTTPURLResponse {
+                if http.statusCode == 200,
+                   let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                    metaObj = dict
+                    break
+                }
+                if [401, 403, 404].contains(http.statusCode) {
+                    break
+                }
             }
         }
+        guard hubDetailSeq == seq else { return }
         guard let meta = metaObj else { return }
 
         let rid = ((meta["id"] as? String) ?? (meta["modelId"] as? String) ?? cleanId).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1140,28 +1276,13 @@ extension StudioViewModel {
                 let sizeGb = fBytes > 0 ? ((fBytes / 1_073_741_824.0) * 100).rounded() / 100 : 0.0
                 totalWeightFilesGb += sizeGb
                 let vramNeed = sizeGb > 0 ? ((sizeGb * 1.12 + 1.0) * 10).rounded() / 10 : 0.0
-                let fStatus: String
-                let fZh: String
-                let fEn: String
-                if vramNeed <= 0 {
-                    fStatus = "unknown"; fZh = "体积待测"; fEn = "Size TBD"
-                } else if vramNeed <= 14.5 {
-                    fStatus = "great"; fZh = "T4(15G)可跑"; fEn = "T4 15G Ready"
-                } else if vramNeed <= 22.5 {
-                    fStatus = "good"; fZh = "L4(24G)可跑"; fEn = "L4 24G Ready"
-                } else if vramNeed <= 39.0 {
-                    fStatus = "a100"; fZh = "需A100(40G)"; fEn = "A100 40G"
-                } else if vramNeed <= 78.0 {
-                    fStatus = "heavy"; fZh = "需A100(80G)"; fEn = "A100 80G"
-                } else {
-                    fStatus = "too_large"; fZh = "超单卡显存"; fEn = ">80G VRAM"
-                }
+                let fit = classifyVramFit(estVramGB: vramNeed, targetVramGB: targetVram)
                 weightFiles.append(HFModelWeightFileItem(
                     filename: fname,
                     size_gb: sizeGb,
-                    fit_status: fStatus,
-                    fit_zh: fZh,
-                    fit_en: fEn
+                    fit_status: fit.status,
+                    fit_zh: fit.zh,
+                    fit_en: fit.en
                 ))
                 if weightFiles.count >= 36 { break }
             }
@@ -1169,30 +1290,38 @@ extension StudioViewModel {
 
         let fallbackGb = (!isGGUF && totalWeightFilesGb > 0) ? totalWeightFilesGb : usedStorageGb
         let sizing = analyzeHFModelSizing(meta, repoId: rid, isGGUF: isGGUF, fallbackStorageGb: fallbackGb)
+        let detailFit = classifyVramFit(estVramGB: sizing.estVramGb, targetVramGB: targetVram)
 
         var readmeExcerpt = ""
-        for host in ["https://huggingface.co", "https://hf-mirror.com"] {
-            guard let rURL = URL(string: "\(host)/\(rid)/raw/main/README.md") else { continue }
+        for entry in detailHostEntries {
+            guard let rURL = URL(string: "\(entry.host)/\(rid)/raw/main/README.md") else { continue }
             var rReq = URLRequest(url: rURL)
             rReq.timeoutInterval = 6
             rReq.setValue("EpochDesk-macOS/0.1.0", forHTTPHeaderField: "User-Agent")
-            if !tok.isEmpty {
+            if !tok.isEmpty && entry.allowAuth {
                 rReq.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
             }
             if let (rData, rResp) = try? await URLSession.shared.data(for: rReq),
-               (rResp as? HTTPURLResponse)?.statusCode == 200,
-               let rawMd = String(data: rData.prefix(32768), encoding: .utf8) {
-                readmeExcerpt = cleanHFReadmeExcerpt(rawMd)
-                if !readmeExcerpt.isEmpty { break }
+               let http = rResp as? HTTPURLResponse {
+                if http.statusCode == 200,
+                   let rawMd = String(data: rData.prefix(32768), encoding: .utf8) {
+                    readmeExcerpt = cleanHFReadmeExcerpt(rawMd)
+                    if !readmeExcerpt.isEmpty { break }
+                }
+                if [401, 403, 404].contains(http.statusCode) {
+                    break
+                }
             }
         }
 
+        guard hubDetailSeq == seq else { return }
         let shortName = rid.split(separator: "/").last.map(String.init) ?? rid
         let ownerName = (meta["author"] as? String) ?? (rid.split(separator: "/").first.map(String.init) ?? "")
         let lastMod = String(((meta["lastModified"] as? String) ?? "").prefix(10))
 
         activeHFModelDetail = HFModelDetailInfo(
             ok: true,
+            source: "huggingface",
             repo_id: rid,
             name: shortName,
             author: ownerName,
@@ -1212,20 +1341,22 @@ extension StudioViewModel {
             param_count: sizing.paramCount,
             param_label: sizing.paramLabel,
             est_vram_gb: sizing.estVramGb,
-            deploy_status: sizing.deployStatus,
-            deploy_label_zh: sizing.deployZh,
-            deploy_label_en: sizing.deployEn,
+            deploy_status: detailFit.status,
+            deploy_label_zh: detailFit.zh,
+            deploy_label_en: detailFit.en,
             weight_files: weightFiles,
             readme_excerpt: readmeExcerpt
         )
     }
 
-    func registerCustomHFModel(autoDownload: Bool = false) async {
-        let repo = normalizeHFRepoId(customRepoInput)
+    func registerCustomHFModel(autoDownload: Bool = false, source: ModelHubSource? = nil) async {
+        let rawInput = customRepoInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effSource = detectEffectiveHubSource(for: rawInput, fallback: source ?? activeHubBrowseSource)
+        let repo = effSource == .modelscope ? normalizeModelScopeRepoId(rawInput) : normalizeHFRepoId(rawInput)
         guard repo.contains("/"), repo.split(separator: "/").count == 2 else {
             customModelErrorMessage = L(
-                "请输入合法的 HuggingFace 仓库地址（格式：作者/仓库名，如 unsloth/Qwen3.8-27B-GGUF）",
-                "Please enter a valid HuggingFace Repo ID (format: owner/repo, e.g. unsloth/Qwen3.8-27B-GGUF)"
+                "请输入合法的 \(effSource.displayName) 仓库地址（格式：作者/仓库名，如 Qwen/Qwen3-8B）",
+                "Please enter a valid \(effSource.displayName) Repo ID (format: owner/repo)"
             )
             return
         }
@@ -1270,7 +1401,10 @@ extension StudioViewModel {
                     "display_name": customName,
                     "modality": modPref,
                     "modality_hint": modPref,
-                    "hf_token": hfToken.trimmingCharacters(in: .whitespacesAndNewlines)
+                    "source": effSource.rawValue,
+                    "hf_token": hfToken.trimmingCharacters(in: .whitespacesAndNewlines),
+                    "ms_token": modelScopeToken.trimmingCharacters(in: .whitespacesAndNewlines),
+                    "hf_endpoint": hfMirrorURL.trimmingCharacters(in: .whitespacesAndNewlines)
                 ])
                 let (data, _) = try await adminSession.data(for: req)
                 let decoded = try JSONDecoder().decode(ColabStatusResponse.self, from: data)
@@ -1337,9 +1471,10 @@ extension StudioViewModel {
             include_pattern: inc,
             modality: resolvedMod,
             pipeline_arch: archGuess,
-            category: "自定义 HuggingFace 仓库 (\(repo))",
+            category: "自定义 \(effSource.displayName) 仓库 (\(repo))",
             approx_size_gb: 0.0,
-            is_custom: true
+            is_custom: true,
+            source: effSource.rawValue
         )
         let spec = OpenModelSpec.fromCustomDTO(dto)
         if let idx = customModels.firstIndex(where: { $0.id == spec.id }) {
@@ -1354,8 +1489,13 @@ extension StudioViewModel {
         customIncludePatternInput = ""
         customDisplayNameInput = ""
         statusMessage = L(
-            "已添加自定义模型「\(finalName)」(\(repo))，连接 Colab 后即可并发拉取至 Google Drive。",
-            "Added custom model '\(finalName)' (\(repo)). Connect to Colab to download weights to Google Drive."
+            "已添加自定义模型「\(finalName)」(\(effSource.shortTag): \(repo))，可在模型中心一键拉取至 Colab/云盘或 SSH。",
+            "Added custom model '\(finalName)' (\(effSource.shortTag): \(repo)). Pull to Colab/Drive or SSH from Model Hub."
+        )
+        appendLocalLog(
+            source: .modelHub,
+            level: .success,
+            message: L("新增模型 [\(effSource.shortTag)] \(finalName) (\(repo))", "Added [\(effSource.shortTag)] \(finalName) (\(repo))")
         )
     }
 
