@@ -29,8 +29,8 @@
   </g>
 
   <text x="308" y="138" fill="#111317" font-family="-apple-system,BlinkMacSystemFont,'SF Pro Display',Inter,sans-serif" font-size="60" font-weight="800" letter-spacing="-1.5">EpochDesk</text>
-  <rect x="646" y="96" width="84" height="28" rx="14" fill="rgba(5,150,105,0.12)" stroke="rgba(5,150,105,0.38)" stroke-width="1"/>
-  <text x="688" y="115" text-anchor="middle" fill="#047857" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="13" font-weight="600">v0.1.0</text>
+  <rect x="644" y="96" width="180" height="28" rx="14" fill="rgba(5,150,105,0.12)" stroke="rgba(5,150,105,0.38)" stroke-width="1"/>
+  <text x="734" y="115" text-anchor="middle" fill="#047857" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="12.5" font-weight="600">macOS · Local-First</text>
 
   <text x="310" y="182" fill="#4b5563" font-family="-apple-system,BlinkMacSystemFont,'SF Pro Text',Inter,sans-serif" font-size="22" font-weight="500">
     Local-first native macOS research workbench for ML &amp; CS
