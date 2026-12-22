@@ -242,14 +242,37 @@ final class ResearchWebViewController: NSObject, WKNavigationDelegate, WKUIDeleg
         }
     }
 
+    private static func sanitizeNotificationText(_ text: String, maxLength: Int) -> String {
+        var cleaned = ""
+        cleaned.reserveCapacity(min(text.count, maxLength))
+        for scalar in text.unicodeScalars {
+            if scalar == "\r" || scalar == "\n" || scalar == "\t"
+                || CharacterSet.controlCharacters.contains(scalar)
+                || scalar == "\u{2028}" || scalar == "\u{2029}" {
+                cleaned.append(" ")
+            } else {
+                cleaned.unicodeScalars.append(scalar)
+            }
+        }
+        let trimmed = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > maxLength else { return trimmed }
+        return String(trimmed.prefix(max(1, maxLength - 1))) + "…"
+    }
+
     static func postMacOSNotification(title: String, body: String) {
-        let safeTitle = title.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-        let safeBody = body.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-        let script = "display notification \"\(safeBody)\" with title \"\(safeTitle)\""
+        let cleanTitle = sanitizeNotificationText(title, maxLength: 200)
+        let cleanBody = sanitizeNotificationText(body, maxLength: 400)
         DispatchQueue.global(qos: .utility).async {
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-            proc.arguments = ["-e", script]
+            proc.arguments = [
+                "-e", "on run argv",
+                "-e", "display notification (item 2 of argv) with title (item 1 of argv)",
+                "-e", "end run",
+                "--",
+                cleanTitle,
+                cleanBody,
+            ]
             proc.standardOutput = FileHandle.nullDevice
             proc.standardError = FileHandle.nullDevice
             try? proc.run()

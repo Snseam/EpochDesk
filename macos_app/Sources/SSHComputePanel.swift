@@ -178,6 +178,7 @@ struct SSHComputePanelView: View {
             .accessibilityLabel(L("新增 SSH 主机", "Add SSH host"))
 
             if let cur = selectedHostObj {
+                let isSubscribed = vm.isSSHHostSubscribed(cur.alias)
                 Button {
                     editingHost = cur
                     showHostEditor = true
@@ -188,6 +189,19 @@ struct SSHComputePanelView: View {
                 .help(L("编辑当前主机配置 / 租卡单价", "Edit host config & hourly rate"))
                 .accessibilityIdentifier("ssh.editHostButton")
                 .accessibilityLabel(L("编辑 SSH 主机", "Edit SSH host"))
+
+                Button {
+                    Task { await vm.toggleSSHHostSubscription(alias: cur.alias) }
+                } label: {
+                    Image(systemName: isSubscribed ? "bell.fill" : "bell")
+                        .foregroundStyle(isSubscribed ? palette.brandAccent : Color.secondary)
+                }
+                .controlSize(.small)
+                .help(isSubscribed
+                      ? L("已订阅 \(cur.alias) 自动监控（点击取消订阅）", "Subscribed to \(cur.alias) auto-monitor (click to unsubscribe)")
+                      : L("订阅 \(cur.alias) 自动监控（空闲 / 掉线 / 进程结束 / 费用提醒）", "Subscribe \(cur.alias) to auto-monitor (idle / offline / process exit / cost alerts)"))
+                .accessibilityIdentifier("ssh.subscribeHostButton")
+                .accessibilityLabel(isSubscribed ? L("取消订阅 SSH 主机监控", "Unsubscribe SSH host monitoring") : L("订阅 SSH 主机监控", "Subscribe SSH host monitoring"))
             }
         }
 
@@ -315,61 +329,102 @@ struct SSHComputePanelView: View {
                     let isIdle = ratio < 0.12 && util < 15
 
                     VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                .font(.caption)
-                                .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                            Text("GPU \(gpu.index)")
-                                .font(.system(size: 11, weight: .bold, design: .monospaced))
-                            Text(gpu.name ?? "NVIDIA GPU")
-                                .font(.system(size: 11, weight: .medium))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                            Spacer()
-                            if isIdle {
-                                Text(L("空闲", "Idle"))
-                                    .font(.system(size: 9.5, weight: .semibold))
-                                    .foregroundStyle(.green)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(Capsule().fill(Color.green.opacity(0.14)))
-                            }
-                            Text(String(format: "%.0f%% · %.0f°C", util, gpu.temp_c ?? 0))
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                        }
-
-                        GeometryReader { geo in
-                            ZStack(alignment: .leading) {
-                                RoundedRectangle(cornerRadius: 3)
-                                    .fill(Color.primary.opacity(0.08))
-                                RoundedRectangle(cornerRadius: 3)
-                                    .fill(ratio > 0.85 ? Color.red : (ratio > 0.55 ? Color.orange : Color.accentColor))
-                                    .frame(width: geo.size.width * ratio)
-                            }
-                        }
-                        .frame(height: 5)
-
-                        HStack {
-                            Text(String(format: "VRAM %.1f / %.1f GB", usedMB / 1024.0, totalMB / 1024.0))
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            if let pw = gpu.power_w, pw > 0 {
-                                Text(String(format: "%.0fW", pw))
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                    .font(.caption)
+                                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                                Text("GPU \(gpu.index)")
+                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                Text(gpu.name ?? "NVIDIA GPU")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                Spacer()
+                                if isIdle {
+                                    Text(L("空闲", "Idle"))
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .foregroundStyle(.green)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(Capsule().fill(Color.green.opacity(0.14)))
+                                }
+                                Text(String(format: "%.0f%% · %.0f°C", util, gpu.temp_c ?? 0))
                                     .font(.system(size: 10, design: .monospaced))
                                     .foregroundStyle(.secondary)
                             }
+
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    RoundedRectangle(cornerRadius: 3)
+                                        .fill(Color.primary.opacity(0.08))
+                                    RoundedRectangle(cornerRadius: 3)
+                                        .fill(ratio > 0.85 ? Color.red : (ratio > 0.55 ? Color.orange : Color.accentColor))
+                                        .frame(width: geo.size.width * ratio)
+                                }
+                            }
+                            .frame(height: 5)
+
+                            HStack {
+                                Text(String(format: "VRAM %.1f / %.1f GB", usedMB / 1024.0, totalMB / 1024.0))
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                if let pw = gpu.power_w, pw > 0 {
+                                    Text(String(format: "%.0fW", pw))
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            vm.toggleSSHGPUSelection(gpu.index)
                         }
 
                         if let procs = gpu.processes, !procs.isEmpty {
+                            let targetAlias = vm.selectedSSHHostAlias
                             VStack(alignment: .leading, spacing: 2) {
                                 ForEach(procs.prefix(3)) { p in
-                                    Text("• \(p.user ?? "?") (PID \(p.pid)) · \(Int(p.mem_mb ?? 0))MB · \(p.cmd ?? "")")
-                                        .font(.system(size: 9.5, design: .monospaced))
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                        .truncationMode(.tail)
+                                    let isWatching = vm.isWatchingProcess(backend: "ssh", target: targetAlias, pid: p.pid)
+                                    HStack(spacing: 4) {
+                                        Text("• \(p.user ?? "?") (PID \(p.pid)) · \(Int(p.mem_mb ?? 0))MB · \(p.cmd ?? "")")
+                                            .font(.system(size: 9.5, design: .monospaced))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                        Spacer(minLength: 2)
+                                        Button {
+                                            Task {
+                                                await vm.toggleWatchGPUProcess(
+                                                    backend: "ssh",
+                                                    target: targetAlias,
+                                                    gpuIndex: gpu.index,
+                                                    proc: p
+                                                )
+                                            }
+                                        } label: {
+                                            Image(systemName: isWatching ? "eye.fill" : "eye")
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundStyle(isWatching ? palette.brandAccent : Color.secondary)
+                                                .frame(minWidth: 20, minHeight: 18)
+                                                .background(
+                                                    RoundedRectangle(cornerRadius: 4)
+                                                        .fill(isWatching ? palette.brandAccent.opacity(0.14) : Color.clear)
+                                                )
+                                                .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help(isWatching
+                                              ? L("正在盯住 PID \(p.pid)（点击取消）", "Watching PID \(p.pid) (click to unwatch)")
+                                              : L("盯住该进程：结束或崩溃时通知", "Watch process: notify on exit"))
+                                        .accessibilityIdentifier("ssh.watchProc.\(gpu.index).\(p.pid)")
+                                        .accessibilityLabel(
+                                            isWatching
+                                                ? L("取消盯住 PID \(p.pid)", "Unwatch PID \(p.pid)")
+                                                : L("盯住 PID \(p.pid)", "Watch PID \(p.pid)")
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -383,10 +438,6 @@ struct SSHComputePanelView: View {
                         RoundedRectangle(cornerRadius: 8)
                             .strokeBorder(isSelected ? Color.accentColor.opacity(0.55) : palette.cardBorder, lineWidth: 0.9)
                     )
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        vm.toggleSSHGPUSelection(gpu.index)
-                    }
                 }
             }
         }

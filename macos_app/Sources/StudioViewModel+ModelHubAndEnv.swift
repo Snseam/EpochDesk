@@ -28,6 +28,10 @@ extension StudioViewModel {
             if modelDeployTarget == .ssh && sshConnected && sshLocalModels.isEmpty {
                 Task { await refreshSSHLocalModels() }
             }
+        } else if tab == .monitor {
+            if sshHosts.isEmpty {
+                Task { await refreshSSHHosts() }
+            }
         }
     }
 
@@ -754,7 +758,8 @@ extension StudioViewModel {
         executablePath: String,
         arguments: [String],
         timeoutSec: TimeInterval,
-        extraEnv: [String: String] = [:]
+        extraEnv: [String: String] = [:],
+        stdinData: Data? = nil
     ) -> String? {
         final class OutputBox: @unchecked Sendable {
             var data = Data()
@@ -774,6 +779,14 @@ extension StudioViewModel {
         proc.standardOutput = outPipe
         proc.standardError = FileHandle.nullDevice
 
+        var inPipe: Pipe? = nil
+        if stdinData != nil {
+            let pipe = Pipe()
+            _ = Darwin.fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+            proc.standardInput = pipe
+            inPipe = pipe
+        }
+
         let exitGroup = DispatchGroup()
         exitGroup.enter()
         proc.terminationHandler = { _ in
@@ -785,7 +798,24 @@ extension StudioViewModel {
         } catch {
             proc.terminationHandler = nil
             exitGroup.leave()
+            try? inPipe?.fileHandleForReading.close()
+            try? inPipe?.fileHandleForWriting.close()
             return nil
+        }
+
+        let writeGroup = DispatchGroup()
+        if let stdinData, let inPipe {
+            try? inPipe.fileHandleForReading.close()
+            writeGroup.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer {
+                    try? inPipe.fileHandleForWriting.close()
+                    writeGroup.leave()
+                }
+                if !stdinData.isEmpty {
+                    try? inPipe.fileHandleForWriting.write(contentsOf: stdinData)
+                }
+            }
         }
 
         let outputBox = OutputBox()
@@ -812,6 +842,10 @@ extension StudioViewModel {
             }
         }
         proc.waitUntilExit()
+        if inPipe != nil, writeGroup.wait(timeout: .now() + 1.0) == .timedOut {
+            try? inPipe?.fileHandleForWriting.close()
+            _ = writeGroup.wait(timeout: .now() + 0.5)
+        }
         var readCompleted = (readGroup.wait(timeout: .now() + 2.0) == .success)
         if !readCompleted {
             try? outPipe.fileHandleForReading.close()

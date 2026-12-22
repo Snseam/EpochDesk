@@ -594,6 +594,20 @@ class StudioViewModel: ObservableObject {
     var sshConnectedAt: Date? = nil
     var sshPollTimer: Timer? = nil
 
+    // 自动监控与机器订阅状态 (machine_monitor.py)
+    @Published var monitorConfig: MonitorConfig = .default
+    @Published var monitorColabSnapshot: ColabMonitorSnapshot? = nil
+    @Published var monitorSSHSnapshots: [SSHHostLiveSnapshot] = []
+    @Published var monitorAlerts: [MonitorAlertItem] = []
+    @Published var monitorUnreadCount: Int = 0
+    @Published var monitorLastPollAt: String = ""
+    @Published var isMonitorPolling: Bool = false
+    @Published var isTestingMonitorWebhook: Bool = false
+    @Published var monitorWebhookTestStatus: String = ""
+    var monitorPollTimer: Timer? = nil
+    var monitorActionSeq: Int = 0
+    var monitorMutationTail: Task<Void, Never>? = nil
+
     // 外部可配置模型目录（启动时从 Application Support/EpochDesk/config/models.json 加载）
     @Published var externalModelsCatalog: [OpenModelSpec] = CatalogConfigStore.loadModelsCatalog()
     @Published var idleTimeoutMinutes: Int = {
@@ -1138,6 +1152,7 @@ class StudioViewModel: ObservableObject {
                 self?.flushPendingHubTokenSaves()
                 self?.stopActiveWakeProcess()
                 self?.stopKeepaliveDaemon()
+                self?.stopMachineMonitorPolling()
             }
         }
         languageObserver = NotificationCenter.default.addObserver(
@@ -1153,6 +1168,9 @@ class StudioViewModel: ObservableObject {
         }
         Task {
             await refreshOfficialColabAccountUsage()
+        }
+        Task {
+            await loadMonitorState()
         }
     }
 
@@ -2073,6 +2091,7 @@ class StudioViewModel: ObservableObject {
     }
 
     func disconnectRemoteColab() async {
+        await markExpectedColabRelease()
         stopActiveWakeProcess()
         stopKeepaliveDaemon()
         stopPortForwarding()

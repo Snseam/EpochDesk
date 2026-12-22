@@ -6,6 +6,10 @@ import ObjectiveC.runtime
 
 // MARK: - macOS 应用程序入口
 
+enum MainWindow {
+    static let id = "main"
+}
+
 @main
 struct EpochDeskApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
@@ -19,7 +23,7 @@ struct EpochDeskApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("EpochDesk") {
+        WindowGroup("EpochDesk", id: MainWindow.id) {
             MainStudioView(vm: sharedVM)
                 .frame(minWidth: 1300, minHeight: 860)
                 .tint(Color(red: 0.063, green: 0.725, blue: 0.506))
@@ -75,6 +79,13 @@ struct EpochDeskApp: App {
                 }
                 .keyboardShortcut("4", modifiers: [.command])
 
+                Button(L("监控订阅", "Machine Monitor")) {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        sharedVM.selectRailTab(.monitor)
+                    }
+                }
+                .keyboardShortcut("5", modifiers: [.command])
+
                 Divider()
 
                 Button(L("切换语言 (中文 / English)", "Switch Language (中文 / English)")) {
@@ -113,8 +124,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        // 当云端实例仍在计费、SSH 主机在线、本地按需网关或 SSH 端口转发运行中时，关闭主窗口后保持菜单栏常驻提醒，避免忘关扣费
-        if let vm = viewModel, (vm.isConnected || vm.sshConnected || vm.activeVMCount > 0 || vm.displayBurnRate > 0.01 || vm.localGatewayRunning || vm.portForwardRunning) {
+        // 当云端实例仍在计费、SSH 主机在线、本地按需网关、SSH 端口转发或机器订阅监控运行中时，关闭主窗口后保持菜单栏常驻提醒
+        if let vm = viewModel, (vm.isConnected || vm.sshConnected || vm.activeVMCount > 0 || vm.displayBurnRate > 0.01 || vm.localGatewayRunning || vm.portForwardRunning || vm.hasExplicitMachineMonitorSubscription) {
             return false
         }
         return true
@@ -126,6 +137,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         viewModel?.stopPortForwarding()
         viewModel?.stopResearchServer()
         viewModel?.stopSSHStatusPolling()
+        viewModel?.stopMachineMonitorPolling()
     }
 }
 

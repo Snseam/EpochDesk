@@ -7,6 +7,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     case general
     case account
     case colab
+    case monitor
     case agent
     case catalog
 
@@ -17,6 +18,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .general: return L("通用", "General")
         case .account: return L("账号", "Accounts")
         case .colab: return "Colab"
+        case .monitor: return L("监控与通知", "Monitor & Alerts")
         case .agent: return L("Agent 与 API", "Agent & API")
         case .catalog: return L("模型目录", "Models")
         }
@@ -27,6 +29,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .general: return "gearshape"
         case .account: return "person.crop.circle"
         case .colab: return "cpu"
+        case .monitor: return "bell.badge"
         case .agent: return "terminal"
         case .catalog: return "square.stack.3d.up"
         }
@@ -192,6 +195,7 @@ struct SettingsView: View {
                 case .general: GeneralSettingsTab(vm: vm)
                 case .account: AccountSettingsTab(vm: vm)
                 case .colab: ColabSettingsTab(vm: vm)
+                case .monitor: MonitorSettingsTab(vm: vm)
                 case .agent: AgentSettingsTab(vm: vm)
                 case .catalog: CatalogSettingsTab(vm: vm)
                 }
@@ -219,9 +223,10 @@ struct SettingsTabButton: View {
                 Text(tab.title)
                     .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
             .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-            .frame(width: 96, height: 48)
+            .frame(width: 102, height: 48)
             .background(
                 RoundedRectangle(cornerRadius: 7)
                     .fill(isSelected ? Color.primary.opacity(0.07) : Color.clear)
@@ -1069,6 +1074,383 @@ struct CatalogSettingsTab: View {
                     "Edit models.json or comfyui_workflows.json, then Reload; no rebuild needed. Restore Defaults overwrites models.json with the built-in list and drops models you added. You can still add models from the sidebar."
                 ))
             }
+        }
+    }
+}
+
+// MARK: - 监控与通知
+
+struct MonitorSettingsTab: View {
+    @ObservedObject var vm: StudioViewModel
+    @State private var webhookURLDraft: String = ""
+    @State private var lastSyncedWebhookURL: String = ""
+
+    private var trimmedWebhookDraft: String {
+        webhookURLDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var hasUnsavedWebhookURL: Bool {
+        trimmedWebhookDraft != vm.monitorConfig.notifications.webhook_url.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var webhookURLValidationHint: String? {
+        guard vm.monitorConfig.notifications.webhook_enabled else { return nil }
+        if trimmedWebhookDraft.isEmpty {
+            return L(
+                "已开启 Webhook 远程推送，但 URL 为空，告警不会被发送。",
+                "Webhook push is enabled, but the URL is empty — alerts will not be delivered."
+            )
+        }
+        if !trimmedWebhookDraft.lowercased().hasPrefix("https://") {
+            return L(
+                "Webhook URL 必须以 https:// 开头，否则会被安全策略拦截。",
+                "Webhook URL must start with https:// or it will be rejected."
+            )
+        }
+        return nil
+    }
+
+    private func updateConfig(_ mutate: (inout MonitorConfig) -> Void) {
+        var next = vm.monitorConfig
+        mutate(&next)
+        Task { await vm.saveMonitorConfig(next) }
+    }
+
+    private func commitWebhookURLDraft() {
+        let trimmed = trimmedWebhookDraft
+        webhookURLDraft = trimmed
+        updateConfig { cfg in
+            cfg.notifications.webhook_url = trimmed
+        }
+    }
+
+    var body: some View {
+        Form {
+            pollingSection
+            rulesSection
+            notificationsSection
+            webhookSection
+        }
+        .onAppear {
+            let saved = vm.monitorConfig.notifications.webhook_url
+            webhookURLDraft = saved
+            lastSyncedWebhookURL = saved
+        }
+        .compatOnChange(of: vm.monitorConfig.notifications.webhook_url) { newURL in
+            let prevSynced = lastSyncedWebhookURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            let hasLocalDraftEdit = trimmedWebhookDraft != prevSynced
+            let matchesNew = trimmedWebhookDraft == newURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            if matchesNew || !hasLocalDraftEdit {
+                webhookURLDraft = newURL
+                lastSyncedWebhookURL = newURL
+            }
+        }
+    }
+
+    private var pollingSection: some View {
+        Section {
+            Toggle(L("启用自动监控", "Enable automatic monitoring"), isOn: Binding(
+                get: { vm.monitorConfig.enabled },
+                set: { val in updateConfig { $0.enabled = val } }
+            ))
+            .accessibilityIdentifier("settings.monitor.enabledToggle")
+
+            Picker(L("轮询间隔", "Poll interval"), selection: Binding(
+                get: { vm.monitorConfig.poll_interval_sec },
+                set: { val in updateConfig { $0.poll_interval_sec = val } }
+            )) {
+                Text(L("15 秒", "15 s")).tag(15)
+                Text(L("30 秒", "30 s")).tag(30)
+                Text(L("60 秒", "60 s")).tag(60)
+                Text(L("120 秒", "120 s")).tag(120)
+                Text(L("300 秒", "300 s")).tag(300)
+            }
+            .disabled(!vm.monitorConfig.enabled)
+            .accessibilityIdentifier("settings.monitor.pollIntervalPicker")
+
+            Picker(L("同类告警冷却防抖", "Alert cooldown"), selection: Binding(
+                get: { vm.monitorConfig.cooldown_minutes },
+                set: { val in updateConfig { $0.cooldown_minutes = val } }
+            )) {
+                Text(L("5 分钟", "5 min")).tag(5)
+                Text(L("15 分钟", "15 min")).tag(15)
+                Text(L("30 分钟", "30 min")).tag(30)
+                Text(L("60 分钟", "60 min")).tag(60)
+            }
+            .disabled(!vm.monitorConfig.enabled)
+            .accessibilityIdentifier("settings.monitor.cooldownPicker")
+        } header: {
+            Text(L("轮询与防抖", "Polling & Cooldown"))
+        } footer: {
+            SettingsFootnote(L(
+                "仅在存在活跃监控目标（Colab 已登录且开启监控/订阅机型、已订阅 SSH 主机或已盯住进程）时才触发后台轮询。",
+                "Background polling only runs when at least one watch target is active (Colab runtime/GPU watch, subscribed SSH host, or watched process)."
+            ))
+        }
+    }
+
+    private var rulesSection: some View {
+        Section {
+            Toggle(L("GPU 空闲提醒", "GPU idle alert"), isOn: Binding(
+                get: { vm.monitorConfig.rules.idle_enabled },
+                set: { val in updateConfig { $0.rules.idle_enabled = val } }
+            ))
+
+            if vm.monitorConfig.rules.idle_enabled {
+                Stepper(
+                    value: Binding(
+                        get: { Int(vm.monitorConfig.rules.idle_util_pct.rounded()) },
+                        set: { val in updateConfig { $0.rules.idle_util_pct = Double(val) } }
+                    ),
+                    in: 1...50,
+                    step: 1
+                ) {
+                    LabeledContent(L("空闲利用率阈值", "Idle util threshold")) {
+                        Text("≤ \(Int(vm.monitorConfig.rules.idle_util_pct.rounded()))%")
+                            .monospacedDigit()
+                    }
+                }
+
+                Stepper(
+                    value: Binding(
+                        get: { Int(vm.monitorConfig.rules.idle_vram_pct.rounded()) },
+                        set: { val in updateConfig { $0.rules.idle_vram_pct = Double(val) } }
+                    ),
+                    in: 5...50,
+                    step: 5
+                ) {
+                    LabeledContent(L("空闲显存占用阈值", "Idle VRAM threshold")) {
+                        Text("≤ \(Int(vm.monitorConfig.rules.idle_vram_pct.rounded()))%")
+                            .monospacedDigit()
+                    }
+                }
+
+                Picker(L("持续空闲时长", "Idle duration"), selection: Binding(
+                    get: { vm.monitorConfig.rules.idle_minutes },
+                    set: { val in updateConfig { $0.rules.idle_minutes = val } }
+                )) {
+                    Text(L("5 分钟", "5 min")).tag(5)
+                    Text(L("10 分钟", "10 min")).tag(10)
+                    Text(L("15 分钟", "15 min")).tag(15)
+                    Text(L("30 分钟", "30 min")).tag(30)
+                    Text(L("60 分钟", "60 min")).tag(60)
+                }
+            }
+
+            Toggle(L("特定进程结束 / 异常退出提醒", "Watched process exit alert"), isOn: Binding(
+                get: { vm.monitorConfig.rules.process_exit_enabled },
+                set: { val in updateConfig { $0.rules.process_exit_enabled = val } }
+            ))
+
+            Toggle(L("主机离线 / 恢复告警", "Host offline / recovery alert"), isOn: Binding(
+                get: { vm.monitorConfig.rules.offline_enabled },
+                set: { val in updateConfig { $0.rules.offline_enabled = val } }
+            ))
+            if vm.monitorConfig.rules.offline_enabled {
+                Stepper(
+                    value: Binding(
+                        get: { vm.monitorConfig.rules.offline_consecutive_fails },
+                        set: { val in updateConfig { $0.rules.offline_consecutive_fails = val } }
+                    ),
+                    in: 1...10,
+                    step: 1
+                ) {
+                    LabeledContent(L("判定离线连续失败次数", "Consecutive failures for offline")) {
+                        Text(L("\(vm.monitorConfig.rules.offline_consecutive_fails) 次", "\(vm.monitorConfig.rules.offline_consecutive_fails)x"))
+                            .monospacedDigit()
+                    }
+                }
+            }
+
+            Toggle(L("GPU 过热告警", "GPU overheat alert"), isOn: Binding(
+                get: { vm.monitorConfig.rules.temp_enabled },
+                set: { val in updateConfig { $0.rules.temp_enabled = val } }
+            ))
+            if vm.monitorConfig.rules.temp_enabled {
+                Stepper(
+                    value: Binding(
+                        get: { Int(vm.monitorConfig.rules.temp_threshold_c.rounded()) },
+                        set: { val in updateConfig { $0.rules.temp_threshold_c = Double(val) } }
+                    ),
+                    in: 60...98,
+                    step: 1
+                ) {
+                    LabeledContent(L("温度阈值", "Temp threshold")) {
+                        Text("\(Int(vm.monitorConfig.rules.temp_threshold_c.rounded())) °C")
+                            .monospacedDigit()
+                    }
+                }
+            }
+
+            Toggle(L("磁盘可用空间告警", "Low disk space alert"), isOn: Binding(
+                get: { vm.monitorConfig.rules.disk_enabled },
+                set: { val in updateConfig { $0.rules.disk_enabled = val } }
+            ))
+            if vm.monitorConfig.rules.disk_enabled {
+                Stepper(
+                    value: Binding(
+                        get: { Int(vm.monitorConfig.rules.disk_min_free_gb.rounded()) },
+                        set: { val in updateConfig { $0.rules.disk_min_free_gb = Double(val) } }
+                    ),
+                    in: 5...200,
+                    step: 5
+                ) {
+                    LabeledContent(L("最低可用磁盘", "Minimum free disk")) {
+                        Text("\(Int(vm.monitorConfig.rules.disk_min_free_gb.rounded())) GB")
+                            .monospacedDigit()
+                    }
+                }
+            }
+
+            Toggle(L("费用与余额预警", "Cost & balance alerts"), isOn: Binding(
+                get: { vm.monitorConfig.rules.cost_enabled },
+                set: { val in updateConfig { $0.rules.cost_enabled = val } }
+            ))
+            if vm.monitorConfig.rules.cost_enabled {
+                Stepper(
+                    value: Binding(
+                        get: { Int(vm.monitorConfig.rules.ssh_session_cost_limit.rounded()) },
+                        set: { val in updateConfig { $0.rules.ssh_session_cost_limit = Double(val) } }
+                    ),
+                    in: 10...500,
+                    step: 10
+                ) {
+                    LabeledContent(L("SSH 单次费用告警阈值", "SSH session cost alert")) {
+                        Text(L(
+                            "\(Int(vm.monitorConfig.rules.ssh_session_cost_limit.rounded()))（按主机币种 ¥/$）",
+                            "\(Int(vm.monitorConfig.rules.ssh_session_cost_limit.rounded())) (host currency ¥/$)"
+                        ))
+                        .monospacedDigit()
+                    }
+                }
+
+                Stepper(
+                    value: Binding(
+                        get: { Int(vm.monitorConfig.rules.colab_balance_floor_cu.rounded()) },
+                        set: { val in updateConfig { $0.rules.colab_balance_floor_cu = Double(val) } }
+                    ),
+                    in: 5...500,
+                    step: 5
+                ) {
+                    LabeledContent(L("Colab 余额底线", "Colab balance floor")) {
+                        Text("\(Int(vm.monitorConfig.rules.colab_balance_floor_cu.rounded())) CU")
+                            .monospacedDigit()
+                    }
+                }
+            }
+        } header: {
+            Text(L("监控规则", "Alert Rules"))
+        }
+    }
+
+    private var notificationsSection: some View {
+        Section {
+            Toggle(L("macOS 系统通知", "macOS system notifications"), isOn: Binding(
+                get: { vm.monitorConfig.notifications.macos_enabled },
+                set: { val in updateConfig { $0.notifications.macos_enabled = val } }
+            ))
+            .accessibilityIdentifier("settings.monitor.macosNotifyToggle")
+
+            Toggle(L("App 内横幅与结构化运行日志", "In-app toast banner & run logs"), isOn: Binding(
+                get: { vm.monitorConfig.notifications.in_app_toast_enabled },
+                set: { val in updateConfig { $0.notifications.in_app_toast_enabled = val } }
+            ))
+            .accessibilityIdentifier("settings.monitor.toastNotifyToggle")
+        } header: {
+            Text(L("本地通知", "Local Notifications"))
+        }
+    }
+
+    private var webhookSection: some View {
+        Section {
+            Toggle(L("启用 Webhook 远程推送", "Enable Webhook remote push"), isOn: Binding(
+                get: { vm.monitorConfig.notifications.webhook_enabled },
+                set: { val in
+                    let trimmed = trimmedWebhookDraft
+                    updateConfig {
+                        $0.notifications.webhook_enabled = val
+                        $0.notifications.webhook_url = trimmed
+                    }
+                }
+            ))
+            .accessibilityIdentifier("settings.monitor.webhookEnabledToggle")
+
+            Picker(L("推送渠道", "Channel"), selection: Binding(
+                get: { vm.monitorConfig.notifications.webhook_channel },
+                set: { val in updateConfig { $0.notifications.webhook_channel = val } }
+            )) {
+                Text(L("飞书 Feishu", "Feishu")).tag("feishu")
+                Text("Slack").tag("slack")
+                Text(L("通用 JSON", "Generic JSON")).tag("generic")
+            }
+            .accessibilityIdentifier("settings.monitor.webhookChannelPicker")
+
+            HStack(spacing: 8) {
+                TextField(
+                    "Webhook URL",
+                    text: $webhookURLDraft,
+                    prompt: Text("https://open.feishu.cn/open-apis/bot/v2/hook/...")
+                )
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 11.5, design: .monospaced))
+                .onSubmit {
+                    commitWebhookURLDraft()
+                }
+                .accessibilityIdentifier("settings.monitor.webhookURLField")
+
+                if hasUnsavedWebhookURL {
+                    Button(L("保存", "Save")) {
+                        commitWebhookURLDraft()
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("settings.monitor.saveWebhookButton")
+                }
+            }
+
+            if let hint = webhookURLValidationHint {
+                Label(hint, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    let urlToTest = trimmedWebhookDraft
+                    let channel = vm.monitorConfig.notifications.webhook_channel
+                    Task {
+                        await vm.testMonitorWebhook(url: urlToTest, channel: channel)
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        if vm.isTestingMonitorWebhook {
+                            ProgressView().controlSize(.small)
+                        }
+                        Text(L("发送测试通知", "Send Test Notification"))
+                    }
+                }
+                .disabled(trimmedWebhookDraft.isEmpty || vm.isTestingMonitorWebhook)
+                .accessibilityIdentifier("settings.monitor.testWebhookButton")
+
+                if !vm.monitorWebhookTestStatus.isEmpty {
+                    Text(vm.monitorWebhookTestStatus)
+                        .font(.caption)
+                        .foregroundStyle(
+                            vm.monitorWebhookTestStatus.hasPrefix("✓")
+                                ? Color.green
+                                : (vm.monitorWebhookTestStatus.hasPrefix("✗") ? Color.red : Color.secondary)
+                        )
+                        .lineLimit(2)
+                }
+            }
+        } header: {
+            Text(L("Webhook 远程推送（默认关闭、不配置）", "Webhook Remote Push (Off & Unconfigured by Default)"))
+        } footer: {
+            SettingsFootnote(L(
+                "Webhook 为可选项，默认关闭且不内置任何地址。如需推送到飞书、Slack 或自建服务，请填写 https:// 开头的 Webhook URL，并通过「发送测试通知」验证连通性。",
+                "Webhook is optional, disabled and unconfigured by default. To forward alerts to Feishu, Slack, or a custom endpoint, enter an https:// Webhook URL and verify it with Send Test Notification."
+            ))
         }
     }
 }

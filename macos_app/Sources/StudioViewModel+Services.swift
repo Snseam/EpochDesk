@@ -251,6 +251,8 @@ extension StudioViewModel {
         officialBurnRate = nil
         activeVMCount = 0
         colabServerURL = ""
+        monitorActionSeq += 1
+        monitorColabSnapshot = nil
         resetStaleRemoteRuntimeState(reason: L(
             "已退出当前 Google 账号绑定；可点击左侧「绑定」登录其他账号。",
             "Signed out of Google account. Click 'Bind' on the left to sign in with another account."

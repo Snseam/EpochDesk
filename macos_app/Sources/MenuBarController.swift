@@ -11,6 +11,7 @@ final class EpochDeskMenuBarController: NSObject {
     private var statusItem: NSStatusItem?
     private weak var vm: StudioViewModel?
     private var cancellables: Set<AnyCancellable> = []
+    var openMainWindow: (() -> Void)?
 
     func attach(to viewModel: StudioViewModel) {
         self.vm = viewModel
@@ -33,7 +34,12 @@ final class EpochDeskMenuBarController: NSObject {
         guard let statusItem, let vm else { return }
         let rate = vm.displayBurnRate
         let isBurning = rate > 0.01 || vm.activeVMCount > 0 || vm.isConnected
-        let hasWarning = !vm.costGuardWarningMessage.isEmpty
+        let activeSSHAliases = Set(vm.monitorConfig.ssh_hosts.filter(\.enabled).map(\.alias))
+        let subscribedSSHSnapshots = vm.monitorSSHSnapshots.filter { activeSSHAliases.contains($0.alias) }
+        let onlineSSH = subscribedSSHSnapshots.filter { $0.ok && $0.connected }
+        let unreadCount = vm.monitorUnreadCount
+        let hasCostWarning = !vm.costGuardWarningMessage.isEmpty
+        let hasWarning = hasCostWarning || unreadCount > 0
 
         if let button = statusItem.button {
             let symbolName: String
@@ -41,6 +47,8 @@ final class EpochDeskMenuBarController: NSObject {
                 symbolName = "exclamationmark.triangle.fill"
             } else if isBurning {
                 symbolName = "bolt.fill"
+            } else if !onlineSSH.isEmpty {
+                symbolName = "server.rack"
             } else if vm.localGatewayRunning {
                 symbolName = "network"
             } else {
@@ -51,11 +59,18 @@ final class EpochDeskMenuBarController: NSObject {
             button.image = img
             button.imagePosition = .imageLeading
 
+            let unreadSuffix = unreadCount > 0 ? " (!\(unreadCount))" : ""
             if isBurning {
                 let shortGpu = Self.shortGpuLabel(vm.gpuName, fallback: vm.wakeGPUChoice)
-                button.title = String(format: " %@ · %.2f CU/h", shortGpu, rate)
+                let sshTag = onlineSSH.isEmpty ? "" : " · \(onlineSSH.count) SSH"
+                button.title = String(format: " %@ · %.2f CU/h%@%@", shortGpu, rate, sshTag, unreadSuffix)
+            } else if let topSSH = onlineSSH.first {
+                let sshSummary = Self.shortSSHBarSummary(topSSH, totalOnline: onlineSSH.count)
+                button.title = " \(sshSummary)\(unreadSuffix)"
             } else if vm.localGatewayRunning {
-                button.title = " GW:\(vm.localGatewayPort)"
+                button.title = " GW:\(vm.localGatewayPort)\(unreadSuffix)"
+            } else if unreadCount > 0 {
+                button.title = " !\(unreadCount)"
             } else {
                 button.title = ""
             }
@@ -135,10 +150,70 @@ final class EpochDeskMenuBarController: NSObject {
             menu.addItem(acctItem)
         }
 
-        if hasWarning {
+        if hasCostWarning {
             let warnItem = NSMenuItem(title: "⚠️ " + vm.costGuardWarningMessage, action: nil, keyEquivalent: "")
             warnItem.isEnabled = false
             menu.addItem(warnItem)
+        }
+
+        if unreadCount > 0 {
+            let alertItem = NSMenuItem(
+                title: L("🔔 未读监控告警 (\(unreadCount)) — 点击查看", "🔔 Unread Monitor Alerts (\(unreadCount)) — View"),
+                action: #selector(handleOpenMonitorTab),
+                keyEquivalent: ""
+            )
+            alertItem.target = self
+            menu.addItem(alertItem)
+        }
+
+        // 1.5 Colab 机型订阅状态
+        let subscribedGPUs = vm.monitorConfig.colab.subscribed_gpus
+        if !subscribedGPUs.isEmpty {
+            menu.addItem(.separator())
+            let colabSubHeader = NSMenuItem(
+                title: L("Colab 机型订阅", "Colab GPU Subscriptions"),
+                action: nil,
+                keyEquivalent: ""
+            )
+            colabSubHeader.isEnabled = false
+            menu.addItem(colabSubHeader)
+
+            let snap = vm.monitorColabSnapshot
+            let hasStock = (snap?.logged_in == true && snap?.ok == true)
+            let parts = subscribedGPUs.map { gpu -> String in
+                if !hasStock { return "\(gpu) ·" }
+                return (snap?.isGPUAvailable(gpu) == true) ? "\(gpu) ✓" : "\(gpu) ✗"
+            }
+            let stockItem = NSMenuItem(
+                title: "  " + parts.joined(separator: "   "),
+                action: #selector(handleOpenMonitorTab),
+                keyEquivalent: ""
+            )
+            stockItem.target = self
+            menu.addItem(stockItem)
+        }
+
+        // 1.6 已订阅 SSH 主机状态
+        if !subscribedSSHSnapshots.isEmpty {
+            menu.addItem(.separator())
+            let sshSubHeader = NSMenuItem(
+                title: L("已订阅 SSH 主机", "Subscribed SSH Hosts"),
+                action: nil,
+                keyEquivalent: ""
+            )
+            sshSubHeader.isEnabled = false
+            menu.addItem(sshSubHeader)
+
+            for snap in subscribedSSHSnapshots {
+                let item = NSMenuItem(
+                    title: Self.sshMenuItemTitle(snap),
+                    action: #selector(handleSelectSubscribedSSHHost(_:)),
+                    keyEquivalent: ""
+                )
+                item.representedObject = snap.alias
+                item.target = self
+                menu.addItem(item)
+            }
         }
 
         menu.addItem(.separator())
@@ -226,10 +301,83 @@ final class EpochDeskMenuBarController: NSObject {
         return fallback
     }
 
+    private static func truncateAlias(_ alias: String, maxLength: Int = 12) -> String {
+        guard alias.count > maxLength else { return alias }
+        return String(alias.prefix(max(1, maxLength - 1))) + "…"
+    }
+
+    private static func shortSSHBarSummary(_ snap: SSHHostLiveSnapshot, totalOnline: Int) -> String {
+        let shortAlias = truncateAlias(snap.alias, maxLength: 12)
+        let gpus = snap.gpus ?? []
+        let extra = totalOnline > 1 ? " +\(totalOnline - 1)" : ""
+        if gpus.isEmpty {
+            return "\(shortAlias) \(L("在线", "online"))\(extra)"
+        }
+        let maxUtil = gpus.compactMap(\.util_pct).max() ?? 0.0
+        if let cost = snap.hourly_cost, cost > 0 {
+            let sym = MonitorFormatting.currencySymbol(snap.currency)
+            return String(format: "%@ %.0f%% · %@%.2f/h%@", shortAlias, maxUtil, sym, cost, extra)
+        }
+        if let idleCount = snap.idle_gpu_count, idleCount > 0 {
+            return "\(shortAlias) \(idleCount)/\(gpus.count) \(L("空闲", "idle"))\(extra)"
+        }
+        return String(format: "%@ %.0f%%%@", shortAlias, maxUtil, extra)
+    }
+
+    private static func sshMenuItemTitle(_ snap: SSHHostLiveSnapshot) -> String {
+        let isOnline = snap.ok && snap.connected
+        let dot = isOnline ? "●" : "○"
+        let rateTag: String = {
+            if let cost = snap.hourly_cost, cost > 0 {
+                return String(format: " · %@%.2f/h", MonitorFormatting.currencySymbol(snap.currency), cost)
+            }
+            return ""
+        }()
+        guard isOnline else {
+            return "\(dot) \(snap.alias) · \(L("离线", "Offline"))\(rateTag)"
+        }
+        let gpus = snap.gpus ?? []
+        guard !gpus.isEmpty else {
+            return "\(dot) \(snap.alias) · \(L("在线", "Online"))\(rateTag)"
+        }
+        let avgUtil = gpus.reduce(0.0) { $0 + ($1.util_pct ?? 0.0) } / Double(gpus.count)
+        let usedGB = gpus.reduce(0.0) { $0 + (($1.vram_used_mb ?? 0.0) / 1024.0) }
+        let totalGB = gpus.reduce(0.0) { $0 + (($1.vram_total_mb ?? 0.0) / 1024.0) }
+        let maxTemp = gpus.compactMap(\.temp_c).max() ?? 0.0
+        let tempTag = maxTemp > 0 ? String(format: " · %.0f°C", maxTemp) : ""
+        return String(format: "%@ %@ · %.0f%% · %.1f/%.0fG%@%@", dot, snap.alias, avgUtil, usedGB, totalGB, tempTag, rateTag)
+    }
+
+    @objc private func handleOpenMonitorTab() {
+        handleShowMainWindow()
+        vm?.selectRailTab(.monitor)
+    }
+
+    @objc private func handleSelectSubscribedSSHHost(_ sender: NSMenuItem) {
+        guard let vm, let alias = sender.representedObject as? String else { return }
+        handleShowMainWindow()
+        vm.selectedSSHHostAlias = alias
+        vm.selectRailTab(.ssh)
+    }
+
     @objc private func handleShowMainWindow() {
+        NSApp.unhide(nil)
         NSApp.activate(ignoringOtherApps: true)
-        if let win = NSApp.windows.first(where: { $0.canBecomeMain }) {
+        if let win = NSApp.windows.first(where: { win in
+            let rawID = win.identifier?.rawValue ?? ""
+            let isSettings = rawID == SettingsWindow.id
+                || rawID.hasPrefix("\(SettingsWindow.id)-")
+                || win.title.contains(L("设置", "Settings"))
+                || win.title.contains("设置")
+                || win.title.contains("Settings")
+            return !isSettings && win.canBecomeMain && (win.isVisible || win.isMiniaturized)
+        }) {
+            if win.isMiniaturized {
+                win.deminiaturize(nil)
+            }
             win.makeKeyAndOrderFront(nil)
+        } else {
+            openMainWindow?()
         }
     }
 

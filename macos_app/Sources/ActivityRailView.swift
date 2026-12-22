@@ -32,6 +32,7 @@ struct ActivityRailView: View {
                 railTabButton(.ssh)
                 railTabButton(.modelHub)
                 railTabButton(.services)
+                railTabButton(.monitor)
             }
             .padding(.top, 10)
 
@@ -169,6 +170,12 @@ struct ActivityRailView: View {
             } else if vm.researchServerRunning {
                 statusDotPill(color: Color.green.opacity(0.75))
             }
+        case .monitor:
+            if vm.monitorUnreadCount > 0 {
+                miniCountBadge(vm.monitorUnreadCount > 99 ? "99+" : "\(vm.monitorUnreadCount)", color: .red)
+            } else if vm.hasActiveMachineMonitorWatch {
+                statusDotPill(color: .green)
+            }
         }
     }
 
@@ -224,6 +231,20 @@ struct ActivityRailView: View {
             return L(
                 "隧道与本地服务（⌘4）· 科研服务 :\(vm.researchServerPort) / 按需代理 :\(vm.localGatewayPort) / SSH 转发",
                 "Tunnels & Services (⌘4) · Research :\(vm.researchServerPort) / Proxy :\(vm.localGatewayPort) / Forwards"
+            )
+        case .monitor:
+            let state = vm.monitorConfig.enabled
+                ? L("自动监控中", "Auto-monitor ON")
+                : L("已暂停", "Paused")
+            let subCount = vm.monitorConfig.colab.subscribed_gpus.count
+                + vm.monitorConfig.ssh_hosts.filter(\.enabled).count
+                + vm.monitorConfig.watched_processes.count
+            let unread = vm.monitorUnreadCount > 0
+                ? L(" · \(vm.monitorUnreadCount) 条未读告警", " · \(vm.monitorUnreadCount) unread")
+                : ""
+            return L(
+                "监控订阅（⌘5）· \(state) · \(subCount) 项订阅\(unread)",
+                "Machine Monitor (⌘5) · \(state) · \(subCount) active\(unread)"
             )
         }
     }

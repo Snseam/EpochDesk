@@ -110,6 +110,9 @@ struct MainStudioView: View {
             AddCustomHFModelMacSheet(vm: vm)
         }
         .onAppear {
+            EpochDeskMenuBarController.shared.openMainWindow = { [openWindow] in
+                openWindow(id: MainWindow.id)
+            }
             Task {
                 await vm.ensureResearchServerRunning()
             }
@@ -449,6 +452,8 @@ struct MainStudioView: View {
                         ModelHubDrawerView(vm: vm, palette: palette, openSettings: openSettings)
                     case .services:
                         ServicesDrawerView(vm: vm, palette: palette, openSettings: openSettings)
+                    case .monitor:
+                        MonitorDrawerView(vm: vm, palette: palette, openSettings: openSettings)
                     }
                 }
                 .padding(.horizontal, 12)
@@ -635,6 +640,8 @@ struct MainStudioView: View {
             )
             .padding(.top, 2)
 
+            colabMonitorSubscriptionStrip
+
             if vm.portForwardRunning {
                 portForwardRunningChip
             }
@@ -770,6 +777,70 @@ struct MainStudioView: View {
             }
         }
         .padding(.top, 2)
+    }
+
+    var colabMonitorSubscriptionStrip: some View {
+        let subscribed = vm.monitorConfig.colab.subscribed_gpus
+        return HStack(spacing: 6) {
+            Image(systemName: subscribed.isEmpty ? "bell" : "bell.badge.fill")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(subscribed.isEmpty ? Color.secondary : Color.accentColor)
+
+            if subscribed.isEmpty {
+                Text(L("未订阅有卡提醒", "No GPU watch"))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            } else {
+                HStack(spacing: 4) {
+                    ForEach(subscribed.prefix(2), id: \.self) { gpu in
+                        let avail = vm.monitorColabSnapshot?.isGPUAvailable(gpu) == true
+                        HStack(spacing: 3) {
+                            if vm.monitorColabSnapshot?.logged_in == true {
+                                Circle()
+                                    .fill(avail ? Color.green : Color.secondary.opacity(0.45))
+                                    .frame(width: 5, height: 5)
+                            }
+                            Text(gpu)
+                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                .lineLimit(1)
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 4.5)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule().fill(Color.accentColor.opacity(0.12)))
+                        .foregroundStyle(Color.accentColor)
+                    }
+                    if subscribed.count > 2 {
+                        Text("+\(subscribed.count - 2)")
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    vm.selectRailTab(.monitor)
+                }
+            } label: {
+                Text(subscribed.isEmpty ? L("订阅机型 / 监控", "Watch / Monitor") : L("监控", "Monitor"))
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .buttonStyle(.plain)
+            .help(L("打开监控订阅面板（⌘5）：订阅 Colab 机型有卡提醒与 SSH 多机监控", "Open Monitor tab (⌘5): subscribe to Colab GPUs and SSH hosts"))
+            .accessibilityIdentifier("colab.openMonitorButton")
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 5)
+        .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.035)))
     }
 
     var portForwardRunningChip: some View {
