@@ -221,6 +221,12 @@ API_INDEX: dict[str, Any] = {
         "GET    /api/sync/list  (bindings from <workspace>/sync_bindings.json)",
         "POST   /api/sync/preview {binding_id}  (read-only diff for Overleaf / Feishu Bitable / Notion)",
         "POST   /api/sync/push {binding_id, expected_hash, force?}",
+        "GET    /api/monitor/state  (machine monitoring config, snapshots & alerts)",
+        "POST   /api/monitor/config {enabled, poll_interval_sec, rules, notifications, colab, ssh_hosts, ...}",
+        "POST   /api/monitor/poll {colab_status?, skip_colab_telemetry?}",
+        "POST   /api/monitor/subscribe {kind: colab_gpu|ssh_host|watch_process|unwatch_process, ...}",
+        "POST   /api/monitor/alerts/ack {id?, clear?}",
+        "POST   /api/monitor/webhook/test {url?, channel?}",
     ],
 }
 
@@ -2532,11 +2538,18 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
             raw = path if path is not None else urllib.parse.unquote(urllib.parse.urlparse(self.path).path)
             return raw == "/api/sync" or raw.startswith("/api/sync/")
 
+        def _is_monitor_path(self, path: str | None = None) -> bool:
+            raw = path if path is not None else urllib.parse.unquote(urllib.parse.urlparse(self.path).path)
+            return raw == "/api/monitor" or raw.startswith("/api/monitor/")
+
+        def _is_local_only_path(self, path: str | None = None) -> bool:
+            return self._is_sync_path(path) or self._is_monitor_path(path)
+
         def _check_sync_origin(self) -> bool:
             origin = self.headers.get("Origin", "").strip()
             if origin and not _is_loopback_origin(origin):
                 self._send_json(
-                    {"ok": False, "error": "Cross-origin requests to /api/sync/* are only allowed from loopback origins."},
+                    {"ok": False, "error": "Cross-origin requests to local-only endpoints are only allowed from loopback origins."},
                     403,
                 )
                 return False
@@ -2547,7 +2560,7 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
-            if self._is_sync_path():
+            if self._is_local_only_path():
                 origin = self.headers.get("Origin", "").strip()
                 if _is_loopback_origin(origin):
                     self.send_header("Access-Control-Allow-Origin", origin)
@@ -2578,7 +2591,7 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
             self.wfile.write(data)
 
         def do_OPTIONS(self) -> None:
-            if self._is_sync_path():
+            if self._is_local_only_path():
                 if not self._check_sync_origin():
                     return
                 origin = self.headers.get("Origin", "").strip()
@@ -2913,6 +2926,10 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
                 self._handle_sync("GET", path, {})
                 return
 
+            if self._is_monitor_path(path):
+                self._handle_monitor("GET", path, {})
+                return
+
             if self._handle_reader_get(path, qs):
                 return
 
@@ -2924,6 +2941,14 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
             import research_sync
 
             payload, status = research_sync.handle_api(store, self._ws, method, path, body)
+            self._send_json(payload, status)
+
+        def _handle_monitor(self, method: str, path: str, body: dict[str, Any]) -> None:
+            if not self._check_sync_origin():
+                return
+            import machine_monitor
+
+            payload, status = machine_monitor.handle_api(method, path, body)
             self._send_json(payload, status)
 
         def do_POST(self) -> None:
@@ -3073,6 +3098,10 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
                 self._handle_sync("POST", path, body)
                 return
 
+            if self._is_monitor_path(path):
+                self._handle_monitor("POST", path, body)
+                return
+
             if self._handle_reader_post(path, body):
                 return
 
@@ -3083,7 +3112,7 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
                 return
             parsed = urllib.parse.urlparse(self.path)
             path = urllib.parse.unquote(parsed.path)
-            if self._is_sync_path(path) and not self._check_sync_origin():
+            if self._is_local_only_path(path) and not self._check_sync_origin():
                 return
             body = self._read_json()
             self._ws = self._request_workspace(urllib.parse.parse_qs(parsed.query))
@@ -3116,7 +3145,7 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
                 return
             parsed = urllib.parse.urlparse(self.path)
             path = urllib.parse.unquote(parsed.path)
-            if self._is_sync_path(path) and not self._check_sync_origin():
+            if self._is_local_only_path(path) and not self._check_sync_origin():
                 return
             body = self._read_json()
             qs = urllib.parse.parse_qs(parsed.query)
@@ -3139,7 +3168,7 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
                 return
             parsed = urllib.parse.urlparse(self.path)
             path = urllib.parse.unquote(parsed.path)
-            if self._is_sync_path(path) and not self._check_sync_origin():
+            if self._is_local_only_path(path) and not self._check_sync_origin():
                 return
             self._ws = self._request_workspace(urllib.parse.parse_qs(parsed.query))
 

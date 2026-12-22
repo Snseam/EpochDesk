@@ -179,7 +179,7 @@ lab.finish(status="keep", summary="KL 稳定，GSM8K +4.6%")
 
 ## MCP 与 AI 编程 Agent 协同
 
-EpochDesk 内置零外部 SDK 依赖的 stdio JSON-RPC 2.0 MCP 服务（`epochdesk_mcp.py`，共 21 个工具），让 **Claude Code**、**Codex**、**Cursor**、**T3 Code** 能直接查看 GPU、提交远端训练、查询历史消融、读取你的论文笔记与高亮、发布交互式 HTML 报告、导出 LaTeX 表格并单向同步实验结果。
+EpochDesk 内置零外部 SDK 依赖的 stdio JSON-RPC 2.0 MCP 服务（`epochdesk_mcp.py`，共 24 个工具），让 **Claude Code**、**Codex**、**Cursor**、**T3 Code** 能直接查看 GPU、订阅机器监控告警、提交远端训练、查询历史消融、读取你的论文笔记与高亮、发布交互式 HTML 报告、导出 LaTeX 表格并单向同步实验结果。
 
 ```json
 {
@@ -196,11 +196,12 @@ EpochDesk 内置零外部 SDK 依赖的 stdio JSON-RPC 2.0 MCP 服务（`epochde
 ```
 
 <details>
-<summary><strong>完整清单：21 个内置 MCP 工具一览</strong></summary>
+<summary><strong>完整清单：24 个内置 MCP 工具一览</strong></summary>
 
 | 分类 | 工具名称 | Agent 可执行的操作 |
 | :--- | :--- | :--- |
 | **双引擎算力与 SSH**（10） | `colab_status`, `ssh_hosts`, `colab_accounts`, `colab_wake`, `colab_exec`, `colab_upload`, `colab_download`, `colab_stop_all`, `colab_gateway_info`, `colab_list_models` | 查询 Colab 或 `ssh:<alias>` 显卡状态、带费用保护唤醒 VM、指定 `cuda_devices`/`conda_env`/`tmux` 执行远端命令、传输文件、一键停机止损。 |
+| **机器监控与订阅**（3） | `monitor_status`, `monitor_subscribe`, `monitor_alerts` | 查询已订阅 Colab GPU/实例与多台 SSH 节点快照，订阅/取消订阅 GPU、SSH 主机或 GPU 进程，并查看或确认监控告警。 |
 | **科研驾驶舱**（6） | `research_overview`, `research_log_run`, `research_query_runs`, `research_idea`, `research_publish_html`, `research_export_latex` | 查询工作区与实验记录、写入指标与状态、维护假设看板、推送自定义 HTML 图表到中栏标签页、生成 `booktabs` LaTeX 表格。 |
 | **论文阅读器**（2） | `research_list_papers`, `research_read_paper_notes` | 检索本地论文库并读取用户的 Markdown 笔记与 PDF 划词高亮，辅助复现实验。 |
 | **结果同步**（3） | `research_sync_list`, `research_sync_preview`, `research_sync_push` | 列出工作区同步绑定、只读预览差异，并将结果单向推送至 Overleaf、飞书多维表格或 Notion。 |

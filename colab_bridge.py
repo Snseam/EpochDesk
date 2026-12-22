@@ -111,6 +111,7 @@ TOKEN_CONFIG_PATH = getattr(
     ),
 )
 from colab_cli.common import state
+from colab_cli import client as _colab_client
 from colab_cli.client import (
     Client,
     Prod,
@@ -121,6 +122,12 @@ from colab_cli.client import (
     PostAssignmentResponse,
     ColabRequestError,
     TooManyAssignmentsError,
+)
+ACCEPT_JSON_HEADER = getattr(_colab_client, "ACCEPT_JSON_HEADER", {"key": "Accept", "value": "application/json"})
+COLAB_CLIENT_AGENT_HEADER = getattr(
+    _colab_client,
+    "COLAB_CLIENT_AGENT_HEADER",
+    {"key": "X-Colab-Client-Agent", "value": "colab-cli"},
 )
 from colab_cli.utils import get_status_code
 from colab_cli.state import SessionState
@@ -433,13 +440,331 @@ def _safe_sync_sessions():
             time.sleep(1.2)
 
 
+def _normalize_accelerator_names(raw) -> list[str]:
+    """Normalize eligibleGpus / eligibleTpus from Colab ccu-info into unique uppercase strings."""
+    items: list[str] = []
+    seen: set[str] = set()
+
+    def _add(val) -> None:
+        if isinstance(val, str):
+            norm = val.strip().upper()
+            if norm and norm not in seen:
+                seen.add(norm)
+                items.append(norm)
+        elif isinstance(val, dict):
+            for key in ("name", "accelerator", "type", "gpu", "tpu"):
+                if isinstance(val.get(key), str):
+                    _add(val[key])
+                    return
+
+    if isinstance(raw, list):
+        for entry in raw:
+            _add(entry)
+    elif isinstance(raw, dict):
+        for val in raw.values():
+            if isinstance(val, list):
+                for entry in val:
+                    _add(entry)
+            else:
+                _add(val)
+    elif isinstance(raw, str):
+        for part in raw.split(","):
+            _add(part)
+    return items
+
+
+def _fetch_raw_ccu_info(timeout: int = 15) -> dict:
+    """Fetch raw GET /tun/m/ccu-info including eligibleGpus & eligibleTpus, with safe fallback."""
+    client = state.client
+    try:
+        domain = getattr(client, "colab_domain", "")
+        session = getattr(client, "session", None)
+        strip_xssi = getattr(client, "_strip_xssi_prefix", None)
+        if not domain or session is None:
+            raise RuntimeError("Colab client session unavailable")
+        url = urllib.parse.urljoin(str(domain).rstrip("/") + "/", "tun/m/ccu-info")
+        headers = {
+            ACCEPT_JSON_HEADER["key"]: ACCEPT_JSON_HEADER["value"],
+            COLAB_CLIENT_AGENT_HEADER["key"]: COLAB_CLIENT_AGENT_HEADER["value"],
+        }
+        req_timeout = max(5, int(timeout))
+        if hasattr(session, "get") and not hasattr(session, "request"):
+            resp = session.get(url, headers=headers, params={"authuser": "0"}, timeout=req_timeout)
+        else:
+            resp = session.request("GET", url, headers=headers, params={"authuser": "0"}, timeout=req_timeout)
+        if not getattr(resp, "ok", False):
+            raise RuntimeError(f"GET /tun/m/ccu-info returned HTTP {getattr(resp, 'status_code', 'unknown')}")
+        raw_text = str(getattr(resp, "text", "") or "")
+        if callable(strip_xssi):
+            body = strip_xssi(raw_text)
+        else:
+            body = raw_text[5:] if raw_text.startswith(")]}'\n") else raw_text
+        data = json.loads(body) if body.strip() else {}
+        if not isinstance(data, dict):
+            raise RuntimeError("Unexpected non-dict ccu-info payload")
+        return {
+            "currentBalance": float(data.get("currentBalance", 0.0) or 0.0),
+            "consumptionRateHourly": float(data.get("consumptionRateHourly", 0.0) or 0.0),
+            "assignmentsCount": int(data.get("assignmentsCount", 0) or 0),
+            "eligibleGpus": _normalize_accelerator_names(data.get("eligibleGpus")),
+            "eligibleTpus": _normalize_accelerator_names(data.get("eligibleTpus")),
+        }
+    except Exception:
+        info = client.get_consumption_user_info()
+        return {
+            "currentBalance": float(info.paid_compute_units_balance),
+            "consumptionRateHourly": float(info.consumption_rate_hourly),
+            "assignmentsCount": int(info.assignments_count),
+            "eligibleGpus": None,
+            "eligibleTpus": None,
+        }
+
+
+_COLAB_MONITOR_PROBE_CODE = r"""
+def __epochdesk_mon_probe__():
+    import json
+    import os
+    import pwd
+    import shutil
+    import subprocess
+
+    def _sf(v, d=0.0):
+        s = (v or "").strip()
+        if not s or s.lower() in ("n/a", "[n/a]", "[not supported]", "none"):
+            return d
+        try:
+            return float(s)
+        except ValueError:
+            return d
+
+    def _si(v, d=0):
+        return int(round(_sf(v, float(d))))
+
+    def _proc_info(pid, fallback=""):
+        user = ""
+        cmd = fallback
+        try:
+            st = os.stat(f"/proc/{pid}")
+            try:
+                user = pwd.getpwuid(st.st_uid).pw_name
+            except KeyError:
+                user = str(st.st_uid)
+        except OSError:
+            pass
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as fh:
+                raw = fh.read().replace(b"\x00", b" ").decode("utf-8", "replace").strip()
+            if raw:
+                cmd = raw[:180]
+        except OSError:
+            pass
+        return user, cmd
+
+    gpus = []
+    by_uuid = {}
+    try:
+        r = subprocess.run(
+            ["nvidia-smi", "--query-gpu=index,uuid,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=6
+        )
+        if r.returncode == 0:
+            for line in r.stdout.splitlines():
+                cols = [c.strip() for c in line.split(",")] if line.strip() else []
+                if len(cols) < 6:
+                    continue
+                item = {
+                    "index": _si(cols[0]),
+                    "name": cols[2],
+                    "util_pct": _si(cols[3]),
+                    "vram_used_mb": _si(cols[4]),
+                    "vram_total_mb": _si(cols[5]),
+                    "temp_c": _si(cols[6]) if len(cols) > 6 else 0,
+                    "power_w": round(_sf(cols[7]), 1) if len(cols) > 7 else 0.0,
+                    "processes": [],
+                }
+                gpus.append(item)
+                by_uuid[cols[1]] = item
+    except Exception:
+        pass
+
+    try:
+        rp = subprocess.run(
+            ["nvidia-smi", "--query-compute-apps=gpu_uuid,pid,used_memory", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=6
+        )
+        if rp.returncode == 0:
+            for line in rp.stdout.splitlines():
+                cols = [c.strip() for c in line.split(",")] if line.strip() else []
+                if len(cols) < 3:
+                    continue
+                g = by_uuid.get(cols[0])
+                if g is None:
+                    continue
+                pid = _si(cols[1])
+                user, cmd = _proc_info(pid)
+                g["processes"].append({"pid": pid, "user": user, "mem_mb": _si(cols[2]), "cmd": cmd})
+    except Exception:
+        pass
+
+    disk_free_gb, disk_total_gb = 0.0, 0.0
+    try:
+        du = shutil.disk_usage("/content" if os.path.exists("/content") else "/")
+        disk_free_gb = round(du.free / (1024 ** 3), 2)
+        disk_total_gb = round(du.total / (1024 ** 3), 2)
+    except Exception:
+        pass
+
+    print("__EPOCHDESK_MON_JSON__" + json.dumps({"gpus": gpus, "disk_free_gb": disk_free_gb, "disk_total_gb": disk_total_gb}, ensure_ascii=False))
+
+
+try:
+    __epochdesk_mon_probe__()
+finally:
+    del __epochdesk_mon_probe__
+""".strip()
+
+
+def _probe_colab_gpu_telemetry(session: SessionState, timeout: int = 12) -> dict:
+    """Run a fast, zero-history GPU & disk telemetry probe inside an active Colab VM."""
+    default = {"gpus": [], "disk_free_gb": 0.0, "disk_total_gb": 0.0}
+    try:
+        created_kernel = not bool(getattr(session, "kernel_id", None))
+        with _quiet_colab_cli():
+            rt = ColabRuntime(
+                session.url,
+                session.token,
+                session_name=session.name,
+                history=None,
+                kernel_id=session.kernel_id,
+                session_id=session.session_id,
+            )
+            try:
+                outputs = _execute_colab_code(
+                    rt,
+                    _COLAB_MONITOR_PROBE_CODE,
+                    store_history=False,
+                    timeout=max(5, int(timeout)),
+                )
+            finally:
+                try:
+                    rt.stop(shutdown_kernel=created_kernel)
+                except Exception:
+                    pass
+        for out in reversed(outputs or []):
+            for line in (out.get("text") or "").splitlines():
+                if line.startswith("__EPOCHDESK_MON_JSON__"):
+                    parsed = json.loads(line[len("__EPOCHDESK_MON_JSON__"):])
+                    if isinstance(parsed, dict):
+                        return {
+                            "gpus": list(parsed.get("gpus") or []),
+                            "disk_free_gb": float(parsed.get("disk_free_gb", 0.0) or 0.0),
+                            "disk_total_gb": float(parsed.get("disk_total_gb", 0.0) or 0.0),
+                        }
+    except Exception:
+        pass
+    return default
+
+
+def probe_active_gpu_telemetry(timeout: int = 12) -> dict:
+    """Probe GPU & disk telemetry on the currently active local Colab session, never raising."""
+    default = {"gpus": [], "disk_free_gb": 0.0, "disk_total_gb": 0.0}
+    if not _has_valid_token():
+        return default
+    try:
+        local_sessions, assignments = _safe_sync_sessions()
+        if not assignments or not local_sessions:
+            return default
+        assign_eps = {a.endpoint for a in assignments if getattr(a, "endpoint", None)}
+        target_session = next(
+            (s for s in local_sessions.values() if getattr(s, "endpoint", None) in assign_eps),
+            next(iter(local_sessions.values()), None),
+        )
+        if target_session is None:
+            return default
+        return _probe_colab_gpu_telemetry(target_session, timeout=min(max(5, int(timeout)), 15))
+    except Exception:
+        return default
+
+
+def get_monitor_snapshot(include_gpu_telemetry: bool = True, timeout: int = 15) -> dict:
+    """Collect Colab quota, eligible GPUs/TPUs, active sessions, and optional live GPU telemetry."""
+    if not _has_valid_token():
+        return {
+            "ok": True,
+            "logged_in": False,
+            "eligible_gpus": [],
+            "eligible_tpus": [],
+            "sessions": [],
+            "gpus": [],
+        }
+
+    try:
+        raw_ccu = _fetch_raw_ccu_info(timeout=timeout)
+        local_sessions, assignments = _safe_sync_sessions()
+        name_by_ep = {s.endpoint: s.name for s in local_sessions.values() if getattr(s, "endpoint", None)}
+        sess_list = [
+            {
+                "name": name_by_ep.get(a.endpoint, "colab-vm"),
+                "endpoint": a.endpoint,
+                "accelerator": a.accelerator.value,
+                "variant": a.variant.name,
+                "shape": a.machine_shape.name,
+            }
+            for a in assignments
+        ]
+
+        gpus: list[dict] = []
+        disk_free_gb = 0.0
+        disk_total_gb = 0.0
+        if include_gpu_telemetry and assignments and local_sessions:
+            assign_eps = {a.endpoint for a in assignments if getattr(a, "endpoint", None)}
+            target_session = next(
+                (s for s in local_sessions.values() if getattr(s, "endpoint", None) in assign_eps),
+                next(iter(local_sessions.values()), None),
+            )
+            if target_session is not None:
+                telem = _probe_colab_gpu_telemetry(target_session, timeout=min(max(5, int(timeout)), 15))
+                gpus = list(telem.get("gpus") or [])
+                disk_free_gb = float(telem.get("disk_free_gb", 0.0) or 0.0)
+                disk_total_gb = float(telem.get("disk_total_gb", 0.0) or 0.0)
+
+        snap = {
+            "ok": True,
+            "logged_in": True,
+            "email": _get_account_email(),
+            "paid_balance": round(float(raw_ccu.get("currentBalance", 0.0)), 2),
+            "burn_rate_hourly": round(float(raw_ccu.get("consumptionRateHourly", 0.0)), 2),
+            "active_assignments": int(raw_ccu.get("assignmentsCount", 0)),
+            "sessions": sess_list,
+            "gpus": gpus,
+            "disk_free_gb": disk_free_gb,
+            "disk_total_gb": disk_total_gb,
+        }
+        if raw_ccu.get("eligibleGpus") is not None:
+            snap["eligible_gpus"] = list(raw_ccu["eligibleGpus"])
+        if raw_ccu.get("eligibleTpus") is not None:
+            snap["eligible_tpus"] = list(raw_ccu["eligibleTpus"])
+        return snap
+    except Exception as e:
+        return {
+            "ok": False,
+            "logged_in": True,
+            "email": _get_account_email(),
+            "eligible_gpus": [],
+            "eligible_tpus": [],
+            "sessions": [],
+            "gpus": [],
+            "error": str(e),
+        }
+
+
 def cmd_auth_status():
     if not _has_valid_token():
-        print(json.dumps({"ok": True, "logged_in": False}))
+        print(json.dumps({"ok": True, "logged_in": False, "eligible_gpus": [], "eligible_tpus": []}))
         return
 
     try:
-        info = state.client.get_consumption_user_info()
+        raw_ccu = _fetch_raw_ccu_info()
         local_sessions, assignments = _safe_sync_sessions()
         name_by_ep = {s.endpoint: s.name for s in local_sessions.values()}
         sess_list = []
@@ -463,9 +788,11 @@ def cmd_auth_status():
             "ok": True,
             "logged_in": True,
             "email": email,
-            "paid_balance": round(float(info.paid_compute_units_balance), 2),
-            "burn_rate_hourly": round(float(info.consumption_rate_hourly), 2),
-            "active_assignments": int(info.assignments_count),
+            "paid_balance": round(float(raw_ccu.get("currentBalance", 0.0)), 2),
+            "burn_rate_hourly": round(float(raw_ccu.get("consumptionRateHourly", 0.0)), 2),
+            "active_assignments": int(raw_ccu.get("assignmentsCount", 0)),
+            "eligible_gpus": list(raw_ccu.get("eligibleGpus") or []),
+            "eligible_tpus": list(raw_ccu.get("eligibleTpus") or []),
             "sessions": sess_list,
         }))
     except Exception as e:
@@ -577,6 +904,16 @@ def cmd_stop_all():
         return
 
     try:
+        try:
+            script_dir = os.path.dirname(os.path.abspath(__file__))
+            if script_dir not in sys.path:
+                sys.path.insert(0, script_dir)
+            import machine_monitor
+
+            machine_monitor.mark_colab_release()
+        except Exception:
+            pass
+
         local_sessions, assignments = _safe_sync_sessions()
         endpoints_to_release: list[str] = []
         for s in list(local_sessions.values()):
@@ -2858,6 +3195,10 @@ def main(argv=None):
     sub.add_parser("auth_url")
     sub.add_parser("auth_logout")
 
+    p_mon = sub.add_parser("monitor_snapshot")
+    p_mon.add_argument("--no-gpu-telemetry", action="store_true")
+    p_mon.add_argument("--timeout", type=int, default=15)
+
     p_code = sub.add_parser("auth_code")
     p_code.add_argument("code", type=str)
 
@@ -2942,6 +3283,13 @@ def main(argv=None):
 
     if args.cmd == "auth_status":
         cmd_auth_status()
+    elif args.cmd == "monitor_snapshot":
+        print(
+            json.dumps(
+                get_monitor_snapshot(include_gpu_telemetry=not args.no_gpu_telemetry, timeout=args.timeout),
+                ensure_ascii=False,
+            )
+        )
     elif args.cmd == "auth_url":
         cmd_auth_url()
     elif args.cmd == "auth_logout":

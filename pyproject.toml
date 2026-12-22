@@ -44,6 +44,7 @@ Issues = "https://github.com/Snseam/EpochDesk/issues"
 epochdesk-server = "research_server:main"
 epochdesk-sdk = "research_sdk:main"
 epochdesk-ssh = "ssh_bridge:main"
+epochdesk-monitor = "machine_monitor:main"
 epochdesk-mcp = "epochdesk_mcp:main"
 epochdesk-gateway = "local_gateway:main"
 
@@ -54,6 +55,7 @@ py-modules = [
     "research_sdk",
     "ssh_bridge",
     "colab_bridge",
+    "machine_monitor",
     "local_gateway",
     "epochdesk_mcp",
     "runtime_auth",

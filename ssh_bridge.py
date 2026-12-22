@@ -20,6 +20,7 @@ Features:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import glob
 import hashlib
 import json
@@ -84,6 +85,18 @@ def _validate_tmux_session(session: str) -> str:
             f"Invalid tmux session name {session!r}: must match ^[A-Za-z0-9_-]{{1,64}}$"
         )
     return s
+
+
+def _validate_host_alias(alias: str) -> str:
+    if not isinstance(alias, str) or not alias:
+        raise ValueError("SSH host alias must not be empty")
+    if alias.startswith("-"):
+        raise ValueError(f"Invalid SSH host alias {alias!r}: must not start with '-'")
+    if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in alias):
+        raise ValueError(
+            f"Invalid SSH host alias {alias!r}: must not contain whitespace or control characters"
+        )
+    return alias
 
 
 def _quote_shell_path(path: str) -> str:
@@ -331,6 +344,10 @@ def _build_ssh_base_args(alias: str, host_spec: dict[str, Any], *, use_control: 
 
 
 def is_control_connected(alias: str, host_spec: dict[str, Any] | None = None) -> bool:
+    try:
+        alias = _validate_host_alias(alias)
+    except ValueError:
+        return False
     sock = _control_socket_path(alias)
     if not os.path.exists(sock):
         return False
@@ -338,7 +355,7 @@ def is_control_connected(alias: str, host_spec: dict[str, Any] | None = None) ->
     _, target = _build_ssh_base_args(alias, spec, use_control=False)
     try:
         res = subprocess.run(
-            ["ssh", "-S", sock, "-O", "check", target],
+            ["ssh", "-S", sock, "-O", "check", "--", target],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             timeout=5,
@@ -349,13 +366,17 @@ def is_control_connected(alias: str, host_spec: dict[str, Any] | None = None) ->
 
 
 def connect_host(alias: str, timeout: int = 20) -> dict[str, Any]:
+    try:
+        alias = _validate_host_alias(alias)
+    except ValueError as exc:
+        return {"ok": False, "host": str(alias or ""), "connected": False, "error": str(exc)}
     spec = get_host_spec(alias)
     sock = _control_socket_path(alias)
     if is_control_connected(alias, spec):
         return {"ok": True, "host": alias, "connected": True, "socket": sock, "reused": True}
 
     args, target = _build_ssh_base_args(alias, spec, use_control=True)
-    cmd = args + ["-o", "BatchMode=yes", "-MNf", target]
+    cmd = args + ["-o", "BatchMode=yes", "-MNf", "--", target]
     try:
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         if res.returncode == 0:
@@ -369,13 +390,17 @@ def connect_host(alias: str, timeout: int = 20) -> dict[str, Any]:
 
 
 def disconnect_host(alias: str) -> dict[str, Any]:
+    try:
+        alias = _validate_host_alias(alias)
+    except ValueError as exc:
+        return {"ok": False, "host": str(alias or ""), "error": str(exc)}
     spec = get_host_spec(alias)
     sock = _control_socket_path(alias)
     _, target = _build_ssh_base_args(alias, spec, use_control=False)
     try:
         if os.path.exists(sock):
             subprocess.run(
-                ["ssh", "-S", sock, "-O", "exit", target],
+                ["ssh", "-S", sock, "-O", "exit", "--", target],
                 capture_output=True,
                 text=True,
                 timeout=8,
@@ -596,9 +621,13 @@ def parse_remote_status_output(alias: str, raw_stdout: str) -> dict[str, Any]:
 
 
 def query_status(alias: str, timeout: int = 15) -> dict[str, Any]:
+    try:
+        alias = _validate_host_alias(alias)
+    except ValueError as exc:
+        return {"ok": False, "host": str(alias or ""), "connected": False, "error": str(exc)}
     spec = get_host_spec(alias)
     args, target = _build_ssh_base_args(alias, spec, use_control=True)
-    cmd = args + ["-o", "BatchMode=yes", target, "bash -s"]
+    cmd = args + ["-o", "BatchMode=yes", "--", target, "bash -s"]
     try:
         res = subprocess.run(cmd, input=_REMOTE_STATUS_SCRIPT, capture_output=True, text=True, timeout=timeout)
         if res.returncode != 0:
@@ -612,6 +641,72 @@ def query_status(alias: str, timeout: int = 15) -> dict[str, Any]:
         return {"ok": False, "host": alias, "connected": False, "error": f"Status query timed out after {timeout}s"}
     except Exception as exc:
         return {"ok": False, "host": alias, "connected": False, "error": str(exc)}
+
+
+def _poll_single_host(alias: str, *, auto_connect: bool, timeout: int) -> dict[str, Any]:
+    try:
+        alias = _validate_host_alias(alias)
+        if auto_connect and not is_control_connected(alias):
+            conn = connect_host(alias, timeout=min(max(3, int(timeout)), 12))
+            if not conn.get("ok"):
+                return {
+                    "ok": False,
+                    "host": alias,
+                    "connected": False,
+                    "error": str(conn.get("error") or "SSH connect failed"),
+                }
+        return query_status(alias, timeout=timeout)
+    except Exception as exc:
+        return {"ok": False, "host": str(alias or ""), "connected": False, "error": str(exc)}
+
+
+def _partition_batch_aliases(
+    aliases: list[str],
+) -> tuple[list[str], list[str], dict[str, dict[str, Any]]]:
+    ordered: list[str] = []
+    valid: list[str] = []
+    errors: dict[str, dict[str, Any]] = {}
+    seen: set[str] = set()
+    for raw in aliases or []:
+        raw_str = "" if raw is None else str(raw)
+        if not raw_str.strip(" "):
+            continue
+        has_ctrl = any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_str)
+        candidate = raw_str if has_ctrl else raw_str.strip(" ")
+        if candidate in seen:
+            continue
+        seen.add(candidate)
+        ordered.append(candidate)
+        try:
+            valid.append(_validate_host_alias(candidate))
+        except ValueError as exc:
+            errors[candidate] = {"ok": False, "host": candidate, "connected": False, "error": str(exc)}
+    return ordered, valid, errors
+
+
+def query_batch_status(
+    aliases: list[str],
+    *,
+    auto_connect: bool = True,
+    timeout: int = 15,
+    max_workers: int = 6,
+) -> dict[str, Any]:
+    ordered, valid, results = _partition_batch_aliases(aliases)
+    if not ordered:
+        return {"ok": True, "results": {}}
+    if valid:
+        workers = min(max(1, int(max_workers)), len(valid))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            future_map = {
+                pool.submit(_poll_single_host, alias, auto_connect=auto_connect, timeout=timeout): alias
+                for alias in valid
+            }
+            for fut, alias in future_map.items():
+                try:
+                    results[alias] = fut.result()
+                except Exception as exc:
+                    results[alias] = {"ok": False, "host": alias, "connected": False, "error": str(exc)}
+    return {"ok": True, "results": {alias: results[alias] for alias in ordered}}
 
 
 def build_remote_exec_script(
@@ -657,6 +752,10 @@ def exec_remote(
     timeout: int = 600,
     use_defaults: bool = True,
 ) -> dict[str, Any]:
+    try:
+        alias = _validate_host_alias(alias)
+    except ValueError as exc:
+        return {"ok": False, "host": str(alias or ""), "exit_code": -1, "stdout": "", "stderr": str(exc), "error": str(exc)}
     spec = get_host_spec(alias)
     args, target = _build_ssh_base_args(alias, spec, use_control=True)
     eff_cwd = cwd or (str(spec.get("default_cwd", "") or "") if use_defaults else "")
@@ -670,8 +769,8 @@ def exec_remote(
             tmux_session=tmux_session,
         )
     except ValueError as exc:
-        return {"ok": False, "host": alias, "exit_code": -1, "stdout": "", "stderr": str(exc)}
-    cmd = args + ["-o", "BatchMode=yes", target, "bash -lc " + shlex.quote(remote_script)]
+        return {"ok": False, "host": alias, "exit_code": -1, "stdout": "", "stderr": str(exc), "error": str(exc)}
+    cmd = args + ["-o", "BatchMode=yes", "--", target, "bash -lc " + shlex.quote(remote_script)]
     try:
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=max(5, int(timeout)))
         return {
@@ -707,6 +806,7 @@ def build_interactive_ssh_argv(
     `remote_cmd` or a shell. A conda env is activated through bash's --rcfile so the
     user's .bashrc (which may auto-activate base) runs first and cannot override it.
     """
+    alias = _validate_host_alias(alias)
     spec = get_host_spec(alias)
     args, target = _build_ssh_base_args(alias, spec, use_control=True)
     cwd = cwd or str(spec.get("default_cwd", "") or "")
@@ -814,6 +914,7 @@ def start_forward(alias: str, mode: str, local_port: int, remote_port: int) -> d
         "ExitOnForwardFailure=yes",
         flag,
         spec_str,
+        "--",
         target,
     ]
     try:
@@ -965,11 +1066,15 @@ def probe_remote_env(
 
 def _upload_remote_secret_file(alias: str, secret: str, *, timeout: int = 15) -> tuple[str, str]:
     """Upload a hub token over `ssh ... bash -s` stdin into a `0600` temp file under `$HOME/.cache/epochdesk/`."""
+    try:
+        alias = _validate_host_alias(alias)
+    except ValueError as exc:
+        return "", str(exc)
     tok_name = f"tok_{uuid.uuid4().hex}"
     delim = f"__EPOCHDESK_TOK_{uuid.uuid4().hex}__"
     spec = get_host_spec(alias)
     args, target = _build_ssh_base_args(alias, spec, use_control=True)
-    cmd = args + ["-o", "BatchMode=yes", target, "bash -s"]
+    cmd = args + ["-o", "BatchMode=yes", "--", target, "bash -s"]
     stdin_script = (
         "umask 077\n"
         'mkdir -p "$HOME/.cache/epochdesk" && chmod 700 "$HOME/.cache/epochdesk"\n'
@@ -1333,6 +1438,11 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     p_stat.add_argument("--host", required=True)
     p_stat.add_argument("--timeout", type=int, default=15)
 
+    p_bstat = sub.add_parser("batch_status")
+    p_bstat.add_argument("--hosts", required=True)
+    p_bstat.add_argument("--no-auto-connect", action="store_true")
+    p_bstat.add_argument("--timeout", type=int, default=15)
+
     p_env = sub.add_parser("env")
     p_env.add_argument("--host", required=True)
     p_env.add_argument("--conda-env", default="")
@@ -1478,6 +1588,11 @@ def _cmd_forward_list(ns: argparse.Namespace) -> int:
     return _json_out({"ok": True, "forwards": fwds})
 
 
+def _cmd_batch_status(ns: argparse.Namespace) -> int:
+    aliases = [h.strip() for h in (ns.hosts or "").split(",") if h.strip()]
+    return _res_out(query_batch_status(aliases, auto_connect=not ns.no_auto_connect, timeout=ns.timeout))
+
+
 def _res_out(res: dict[str, Any]) -> int:
     return _json_out(res, 0 if res.get("ok") else 1)
 
@@ -1491,6 +1606,7 @@ def main(argv: list[str] | None = None) -> int:
         "connect": lambda a: _res_out(connect_host(a.host, timeout=a.timeout)),
         "disconnect": lambda a: _res_out(disconnect_host(a.host)),
         "status": lambda a: _res_out(query_status(a.host, timeout=a.timeout)),
+        "batch_status": _cmd_batch_status,
         "env": lambda a: _res_out(
             probe_remote_env(
                 a.host,

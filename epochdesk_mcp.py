@@ -17,6 +17,8 @@ Allows local AI coding agents (Claude Code, Codex, Cursor, T3 Code, etc.) to dir
     `research_export_latex`; each takes an optional `workspace`)
   - Sync results one way to Overleaf, Feishu Bitable or Notion (`research_sync_list`, `research_sync_preview`,
     `research_sync_push`; each takes an optional `workspace`)
+  - Monitor and subscribe to Google Colab GPUs/runtimes and multi-host SSH machines
+    (`monitor_status`, `monitor_subscribe`, `monitor_alerts`)
 """
 
 import json
@@ -498,6 +500,123 @@ TOOLS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    # --- Machine Auto-Monitoring & Subscription Tools ---
+    {
+        "name": "monitor_status",
+        "description": (
+            "Return current machine auto-monitoring status: subscribed Colab GPUs & active runtime snapshot, "
+            "subscribed SSH host snapshots (with GPU idle time & estimated session cost), watched GPU processes, "
+            "and unread alert count. Pass poll=true to trigger a live refresh first."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "poll": {
+                    "type": "boolean",
+                    "description": "When true, run a fresh poll across subscribed Colab and SSH machines first (default false).",
+                    "default": False,
+                },
+                "skip_colab_telemetry": {
+                    "type": "boolean",
+                    "description": "When poll=true, skip live nvidia-smi telemetry inside the active Colab VM (default false).",
+                    "default": False,
+                },
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "monitor_subscribe",
+        "description": (
+            "Subscribe or unsubscribe a Google Colab GPU (G4/H100/A100/L4/T4), an SSH host alias, "
+            "or a GPU process PID (watch_process / unwatch_process) for exit alerts."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "enum": ["colab_gpu", "ssh_host", "watch_process", "unwatch_process"],
+                    "description": "Subscription target kind.",
+                },
+                "gpu": {
+                    "type": "string",
+                    "description": "Colab GPU type for kind='colab_gpu' (e.g. G4, H100, A100, L4, T4).",
+                },
+                "alias": {
+                    "type": "string",
+                    "description": "SSH host alias for kind='ssh_host' (e.g. autodl1).",
+                },
+                "subscribed": {
+                    "type": "boolean",
+                    "description": "Whether to subscribe (true) or unsubscribe (false) for colab_gpu/ssh_host (default true).",
+                    "default": True,
+                },
+                "backend": {
+                    "type": "string",
+                    "enum": ["ssh", "colab"],
+                    "description": "Compute backend for kind='watch_process'.",
+                },
+                "target": {
+                    "type": "string",
+                    "description": "Host alias or Colab runtime target for kind='watch_process'.",
+                },
+                "pid": {
+                    "type": "integer",
+                    "description": "Remote process PID for kind='watch_process'.",
+                },
+                "gpu_index": {
+                    "type": "integer",
+                    "description": "GPU index for kind='watch_process' (default 0).",
+                    "default": 0,
+                },
+                "user": {
+                    "type": "string",
+                    "description": "Process owner username for kind='watch_process'.",
+                },
+                "cmd": {
+                    "type": "string",
+                    "description": "Process command summary for kind='watch_process'.",
+                },
+                "process_id": {
+                    "type": "string",
+                    "description": "Watched process ID (backend:target:pid) for kind='unwatch_process'.",
+                },
+            },
+            "required": ["kind"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "monitor_alerts",
+        "description": "List, acknowledge, or clear machine monitoring alerts across Colab and SSH machines.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["list", "ack", "clear"],
+                    "description": "'list' returns recent alerts, 'ack' acknowledges one or all alerts, 'clear' clears all alerts.",
+                    "default": "list",
+                },
+                "alert_id": {
+                    "type": "string",
+                    "description": "Optional alert ID to acknowledge when action='ack'; omit to acknowledge all.",
+                },
+                "unread_only": {
+                    "type": "boolean",
+                    "description": "When action='list', return only unacknowledged alerts (default false).",
+                    "default": False,
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Maximum number of alerts to return when action='list' (default 50).",
+                    "default": 50,
+                },
+            },
+            "additionalProperties": False,
+        },
+    },
 ]
 
 
@@ -859,6 +978,122 @@ def _research_sync_push(arguments: dict[str, Any], workspace: str) -> dict[str, 
     return _research_request("POST", "/api/sync/push", payload=payload, timeout=300.0, workspace=workspace)
 
 
+def _load_machine_monitor():
+    if SCRIPT_DIR not in sys.path:
+        sys.path.insert(0, SCRIPT_DIR)
+    import machine_monitor
+
+    return machine_monitor
+
+
+def _redact_monitor_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    out = dict(payload)
+    cfg = out.get("config")
+    if isinstance(cfg, dict):
+        cfg_copy = dict(cfg)
+        notif = cfg_copy.get("notifications")
+        if isinstance(notif, dict):
+            notif_copy = dict(notif)
+            raw_url = str(notif_copy.pop("webhook_url", "") or "").strip()
+            notif_copy["webhook_configured"] = bool(raw_url)
+            cfg_copy["notifications"] = notif_copy
+        out["config"] = cfg_copy
+    return out
+
+
+def _monitor_status(arguments: dict[str, Any]) -> dict[str, Any]:
+    mm = _load_machine_monitor()
+    if arguments.get("poll") is True:
+        payload = mm.run_poll(skip_colab_telemetry=arguments.get("skip_colab_telemetry") is True)
+    else:
+        payload = mm.get_state_payload()
+    cfg = payload.get("config") or {}
+    return {
+        "ok": bool(payload.get("ok")),
+        "error": payload.get("error", ""),
+        "enabled": bool(cfg.get("enabled", True)),
+        "poll_interval_sec": cfg.get("poll_interval_sec", 30),
+        "colab": cfg.get("colab") or {},
+        "ssh_hosts": cfg.get("ssh_hosts") or [],
+        "watched_processes": cfg.get("watched_processes") or [],
+        "colab_snapshot": payload.get("colab_snapshot"),
+        "ssh_snapshots": payload.get("ssh_snapshots") or [],
+        "unread_count": int(payload.get("unread_count", 0)),
+        "recent_alerts": (payload.get("alerts") or [])[:10],
+        "actions": payload.get("actions") or [],
+        "last_poll_at": payload.get("last_poll_at") or "",
+    }
+
+
+def _monitor_subscribe(arguments: dict[str, Any]) -> dict[str, Any]:
+    mm = _load_machine_monitor()
+    kind = str(arguments.get("kind") or "").strip().lower()
+    if kind == "colab_gpu":
+        gpu = str(arguments.get("gpu") or "").strip()
+        if not gpu:
+            raise ValueError("`gpu` is required when kind='colab_gpu'")
+        return _redact_monitor_payload(mm.set_colab_gpu(gpu, arguments.get("subscribed", True) is not False))
+    if kind == "ssh_host":
+        alias = str(arguments.get("alias") or "").strip()
+        if not alias:
+            raise ValueError("`alias` is required when kind='ssh_host'")
+        return _redact_monitor_payload(mm.set_ssh_host(alias, arguments.get("subscribed", True) is not False))
+    if kind == "watch_process":
+        backend = str(arguments.get("backend") or "").strip().lower()
+        target = str(arguments.get("target") or "").strip()
+        pid_raw = arguments.get("pid")
+        if not backend or not target or pid_raw is None:
+            raise ValueError("`backend`, `target`, and `pid` are required when kind='watch_process'")
+        return _redact_monitor_payload(
+            mm.watch_process(
+                backend,
+                target,
+                int(pid_raw),
+                gpu_index=int(arguments.get("gpu_index") or 0),
+                user=str(arguments.get("user") or ""),
+                cmd=str(arguments.get("cmd") or ""),
+            )
+        )
+    if kind == "unwatch_process":
+        proc_id = str(arguments.get("process_id") or arguments.get("id") or "").strip()
+        if not proc_id:
+            raise ValueError("`process_id` is required when kind='unwatch_process'")
+        return _redact_monitor_payload(mm.unwatch_process(proc_id))
+    raise ValueError(f"Unsupported monitor_subscribe kind: {kind!r}")
+
+
+def _monitor_alerts(arguments: dict[str, Any]) -> dict[str, Any]:
+    mm = _load_machine_monitor()
+    action = str(arguments.get("action") or "list").strip().lower()
+    if action == "ack":
+        payload = mm.ack_alerts(str(arguments.get("alert_id") or "").strip())
+    elif action == "clear":
+        payload = mm.clear_alerts()
+    elif action == "list":
+        payload = mm.get_state_payload()
+    else:
+        raise ValueError(f"Unsupported monitor_alerts action: {action!r}. Use list, ack, or clear.")
+    alerts = list(payload.get("alerts") or [])
+    if action == "list" and arguments.get("unread_only") is True:
+        alerts = [a for a in alerts if not a.get("acknowledged")]
+    limit = max(1, int(arguments.get("limit") or 50))
+    return {
+        "ok": bool(payload.get("ok")),
+        "error": payload.get("error", ""),
+        "action": action,
+        "unread_count": int(payload.get("unread_count", 0)),
+        "total": len(alerts),
+        "alerts": alerts[:limit],
+    }
+
+
+MONITOR_HANDLERS = {
+    "monitor_status": _monitor_status,
+    "monitor_subscribe": _monitor_subscribe,
+    "monitor_alerts": _monitor_alerts,
+}
+
+
 RESEARCH_HANDLERS = {
     "research_overview": lambda args, ws: _research_overview(ws, int(args.get("limit") or 10)),
     "research_log_run": _research_log_run,
@@ -1162,6 +1397,11 @@ def call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
                 for w in (workflows["items"] if isinstance(workflows["items"], list) else [])
             ],
         }
+
+    # --- Machine Auto-Monitoring MCP Tools ---
+    monitor_handler = MONITOR_HANDLERS.get(name)
+    if monitor_handler:
+        return monitor_handler(arguments)
 
     # --- Research Cockpit MCP Tools ---
     research_handler = RESEARCH_HANDLERS.get(name)

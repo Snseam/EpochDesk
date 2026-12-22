@@ -22,13 +22,13 @@ jobs:
       - name: Install test dependencies
         run: python -m pip install --upgrade pip -r requirements.txt pytest ruff
       - name: Syntax check
-        run: python -m py_compile research_server.py research_sync.py research_sdk.py ssh_bridge.py colab_bridge.py local_gateway.py epochdesk_mcp.py runtime_auth.py
+        run: python -m py_compile research_server.py research_sync.py research_sdk.py ssh_bridge.py colab_bridge.py machine_monitor.py local_gateway.py epochdesk_mcp.py runtime_auth.py
       - name: Run unittest suite
         run: python -m unittest discover -s tests -v
       - name: Run Research Cockpit and SSH pytest suites
-        run: pytest -v tests/test_research_cockpit.py tests/test_ssh_bridge.py
-      - name: Lint Reader & MCP tests
-        run: ruff check tests/test_reader_api.py tests/test_research_sync.py epochdesk_mcp.py research_sync.py
+        run: pytest -v tests/test_research_cockpit.py tests/test_ssh_bridge.py tests/test_machine_monitor.py
+      - name: Lint Reader, Monitor & MCP tests
+        run: ruff check tests/test_reader_api.py tests/test_research_sync.py tests/test_machine_monitor.py epochdesk_mcp.py research_sync.py machine_monitor.py
 
   macos-swift-build:
     runs-on: macos-26
