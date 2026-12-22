@@ -22,7 +22,7 @@ const SYNC_APPLIED_LABELS = {
   pages_updated: "更新页面",
 };
 const SYNC_PREVIEW_ROWS = 50;
-const SYNC_TITLE = "同步结果";
+const SYNC_TITLE = "同步结果（Experimental）";
 
 const SY = { preview: null, workspace: "", busy: false, seq: 0 };
 
@@ -140,7 +140,8 @@ function syncCredentialHints(bindings) {
 
 function syncListHtml(res) {
   const bindings = res.bindings || [];
-  const intro = `<p class="meta">单向同步：本地实验结果 → Overleaf / 飞书多维表格 / Notion。只写入 EpochDesk 生成的列、属性和文件，不会改动你自己维护的内容。推送前会先显示差异。</p>
+  const intro = `<p class="meta">${syncPill("Experimental", "pill-muted")} 当前外部同步仅通过离线单测与本地 bare-repo 验证，尚未在真实 Overleaf / 飞书 / Notion API 端到端联调；推送前请务必核对预览差异。</p>
+    <p class="meta">单向同步：本地实验结果 → Overleaf / 飞书多维表格 / Notion。只写入 EpochDesk 生成的列、属性和文件，不会改动你自己维护的内容。推送前会先显示差异。</p>
     <p class="meta">配置文件：<span class="mono">${Utils.esc(res.path)}</span></p>`;
   if (!bindings.length)
     return `${intro}

@@ -5,22 +5,28 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 DEV_MODE=0
+RELEASE_MODE=0
 INSTALL_APP=0
 RUN_APP=0
 for arg in "$@"; do
     case "$arg" in
         --dev) DEV_MODE=1 ;;
+        --release) RELEASE_MODE=1 ;;
         --install) INSTALL_APP=1 ;;
         --run) RUN_APP=1 ;;
         --help|-h)
-            echo "Usage: bash macos_app/build_macos_app.sh [--dev] [--install] [--run]"
-            echo "  --dev      Fast native arm64-only build (skips x86_64, existing icon regen, and zip)"
+            echo "Usage: bash macos_app/build_macos_app.sh [--dev | --release] [--install] [--run]"
+            echo "  --dev      Fast native arm64-only debug build (skips x86_64, existing icon regen, and zip)"
+            echo "  --release  Clean distributable Universal release build with ad-hoc signing, versioned zip, SHA256, and signature check"
             echo "  --install  Install built EpochDesk.app into /Applications/EpochDesk.app"
             echo "  --run      Launch EpochDesk.app after building"
             exit 0
             ;;
     esac
 done
+if [ "${RELEASE_MODE}" -eq 1 ]; then
+    DEV_MODE=0
+fi
 
 APP_NAME="EpochDesk"
 EXEC_NAME="EpochDesk"
@@ -37,7 +43,7 @@ RESOURCES_DIR="${CONTENTS_DIR}/Resources"
 mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 
 # Bundle backend services, bridges, local gateway, MCP, Research Cockpit UI, and configs
-for res_file in "VERSION" "app.py" "runtime_auth.py" "model_hub.py" "colab_bridge.py" "local_gateway.py" "epochdesk_mcp.py" "research_server.py" "research_sync.py" "research_sdk.py" "ssh_bridge.py" "machine_monitor.py" "requirements.txt" "GETTING_STARTED.md"; do
+for res_file in "VERSION" "app.py" "runtime_auth.py" "model_hub.py" "colab_bridge.py" "local_gateway.py" "epochdesk_mcp.py" "research_server.py" "research_sync.py" "research_sdk.py" "ssh_bridge.py" "machine_monitor.py" "requirements.txt" "GETTING_STARTED.md" "GETTING_STARTED_CN.md"; do
     if [ -f "${PROJECT_ROOT}/${res_file}" ]; then
         cp -f "${PROJECT_ROOT}/${res_file}" "${RESOURCES_DIR}/${res_file}"
     fi
@@ -200,6 +206,7 @@ build_arch() {
     cp -f "${BIN_DIR}/${EXEC_NAME}" "${MACOS_DIR}/${EXEC_NAME}_${arch}"
 }
 
+ARCH_LABEL="${HOST_ARCH}"
 rm -f "${MACOS_DIR}/${EXEC_NAME}" "${MACOS_DIR}/${EXEC_NAME}_arm64" "${MACOS_DIR}/${EXEC_NAME}_x86_64"
 if [ "${DEV_MODE}" -eq 1 ]; then
     echo "⚡ [--dev] Fast compiling native ${HOST_ARCH} SwiftUI app (${APP_NAME} v${APP_VERSION})..."
@@ -214,11 +221,13 @@ else
             "${MACOS_DIR}/${EXEC_NAME}_arm64" \
             "${MACOS_DIR}/${EXEC_NAME}_x86_64"
         rm -f "${MACOS_DIR}/${EXEC_NAME}_arm64" "${MACOS_DIR}/${EXEC_NAME}_x86_64"
+        ARCH_LABEL="universal"
         echo "✅ Built Universal Binary (arm64 + x86_64, minos 13.0)"
     else
         echo "⚠️  x86_64 build failed; packaging arm64 only."
         build_arch arm64 release
         mv -f "${MACOS_DIR}/${EXEC_NAME}_arm64" "${MACOS_DIR}/${EXEC_NAME}"
+        ARCH_LABEL="arm64"
         echo "✅ Built arm64 Binary (minos 13.0)"
     fi
 fi
@@ -231,27 +240,59 @@ cp -R "${BIN_DIR}/${GHOSTTY_BUNDLE_NAME}" "${RESOURCES_DIR}/${GHOSTTY_BUNDLE_NAM
 # 有固定的本机代码签名证书时用它签名：钥匙串按证书而不是每次构建的 CDHash 记住授权，重编后不再弹窗。
 # 钥匙串助理建的自签名证书默认不受信任，不会出现在 `find-identity -v` 里，但 codesign 照样能用，所以这里不加 -v。
 xattr -cr "${BUNDLE_DIR}" 2>/dev/null || true
-SIGN_IDENTITY="${EPOCHDESK_CODESIGN_IDENTITY:-EpochDesk Dev}"
-if security find-identity -p codesigning 2>/dev/null | grep -Fq "\"${SIGN_IDENTITY}\""; then
-    echo "🔐 Signing with certificate: ${SIGN_IDENTITY}"
-    codesign --force --deep --sign "${SIGN_IDENTITY}" "${BUNDLE_DIR}"
+if [ "${RELEASE_MODE}" -eq 1 ]; then
+    # Distributable release builds default to ad-hoc signing so personal dev cert names
+    # do not leak into public archives; set EPOCHDESK_CODESIGN_IDENTITY for Developer ID.
+    SIGN_IDENTITY="${EPOCHDESK_CODESIGN_IDENTITY:--}"
+    if [ "${SIGN_IDENTITY}" = "-" ]; then
+        echo "🔐 [--release] Signing with ad-hoc identity (-)"
+        codesign --force --deep --sign - "${BUNDLE_DIR}"
+    else
+        echo "🔐 [--release] Signing with certificate: ${SIGN_IDENTITY}"
+        codesign --force --deep --options runtime --sign "${SIGN_IDENTITY}" "${BUNDLE_DIR}"
+    fi
 else
-    echo "ℹ️  Code signing certificate '${SIGN_IDENTITY}' not found; using ad-hoc signing."
-    echo "   Each rebuild will ask for keychain access again. Create a 'Code Signing' certificate named"
-    echo "   'EpochDesk Dev' in Keychain Access, or set EPOCHDESK_CODESIGN_IDENTITY to an existing one."
-    codesign --force --deep --sign - "${BUNDLE_DIR}"
+    SIGN_IDENTITY="${EPOCHDESK_CODESIGN_IDENTITY:-EpochDesk Dev}"
+    if security find-identity -p codesigning 2>/dev/null | grep -Fq "\"${SIGN_IDENTITY}\""; then
+        echo "🔐 Signing with certificate: ${SIGN_IDENTITY}"
+        codesign --force --deep --sign "${SIGN_IDENTITY}" "${BUNDLE_DIR}"
+    else
+        echo "ℹ️  Code signing certificate '${SIGN_IDENTITY}' not found; using ad-hoc signing."
+        echo "   Each rebuild will ask for keychain access again. Create a 'Code Signing' certificate named"
+        echo "   'EpochDesk Dev' in Keychain Access, or set EPOCHDESK_CODESIGN_IDENTITY to an existing one."
+        codesign --force --deep --sign - "${BUNDLE_DIR}"
+    fi
 fi
 touch "${BUNDLE_DIR}"
 
 echo "✅ Successfully built: ${BUNDLE_DIR}"
 
 if [ "${DEV_MODE}" -eq 0 ]; then
-    ZIP_PATH="${PROJECT_ROOT}/EpochDesk-macOS.zip"
-    rm -f "${ZIP_PATH}"
+    if [ "${RELEASE_MODE}" -eq 1 ]; then
+        ZIP_NAME="${APP_NAME}-v${APP_VERSION}-macOS-${ARCH_LABEL}.zip"
+    else
+        ZIP_NAME="${APP_NAME}-macOS.zip"
+    fi
+    ZIP_PATH="${PROJECT_ROOT}/${ZIP_NAME}"
+    rm -f "${ZIP_PATH}" "${ZIP_PATH}.sha256"
     # Leave out xattrs: --sequesterRsrc adds a __MACOSX folder, and inline ._ files
     # break the code signature when the zip is extracted with unzip.
     ditto -c -k --norsrc --noextattr --keepParent "${BUNDLE_DIR}" "${ZIP_PATH}"
     echo "✅ Successfully packaged: ${ZIP_PATH}"
+
+    if [ "${RELEASE_MODE}" -eq 1 ]; then
+        (cd "${PROJECT_ROOT}" && shasum -a 256 "${ZIP_NAME}" > "${ZIP_NAME}.sha256")
+        echo "✅ Generated checksum: ${ZIP_PATH}.sha256"
+        cat "${ZIP_PATH}.sha256"
+
+        VERIFY_TMP="$(mktemp -d)"
+        trap 'rm -rf "${VERIFY_TMP}"' EXIT
+        unzip -q "${ZIP_PATH}" -d "${VERIFY_TMP}"
+        codesign --verify --deep --strict "${VERIFY_TMP}/${APP_NAME}.app"
+        echo "✅ Verified extracted release zip signature (codesign --verify --deep --strict)"
+        rm -rf "${VERIFY_TMP}"
+        trap - EXIT
+    fi
 fi
 
 if [ "${INSTALL_APP}" -eq 1 ]; then

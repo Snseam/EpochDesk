@@ -2697,12 +2697,15 @@ function finalTableHtml(finals, refGroup, metric) {
         d.n > 1
           ? `[${Utils.fmtNum(d.mean - d.ci, 2)}, ${Utils.fmtNum(d.mean + d.ci, 2)}]`
           : "—";
+      const iqmCell = d.iqm_fallback
+        ? `${Utils.fmtNum(d.iqm, 2)}<span class="cell-sub" title="样本数 < 4 时无法去尾，IQM 退回均值">均值 (n&lt;4)</span>`
+        : Utils.fmtNum(d.iqm, 2);
       return `<tr>
         <td><span class="legend-swatch" style="background:${groupColor(g)}"></span> ${esc(g)}${isRef ? ` <span class="pill pill-outline">对照</span>` : ""}</td>
         <td class="num">${d.n}</td>
         <td class="num">${Utils.fmtNum(d.mean, 2)}<span class="cell-sub">± ${Utils.fmtNum(d.std, 2)}</span></td>
         <td class="num">${ci}</td>
-        <td class="num">${Utils.fmtNum(d.iqm, 2)}</td>
+        <td class="num">${iqmCell}</td>
         <td class="num">${isRef ? "—" : diffCell(ref ? Utils.welchDiff(ref, d) : null, lower)}</td>
       </tr>`;
     })
@@ -2747,8 +2750,13 @@ async function renderRlView(root) {
   );
   const refGroup = ensureRefGroup(finals);
   const modeLabel = AGG_MODES.find(([v]) => v === cfg.mode)?.[1] || cfg.mode;
+  const iqmFallbackNote =
+    cfg.mode === "iqm" &&
+    grouped.some((g) => (g.points || []).some((pt) => pt.iqm_fallback))
+      ? "（n < 4 区间已退回均值）"
+      : "";
   root.innerHTML = `${viewHeader("RL", rlControlsHtml(keys), `${runCountSummary(runs)} · ${finals.size} 个 group`)}
-    <div class="card"><div class="card-header"><h2 class="card-title">${esc(cfg.metric)} <span class="meta">实线 + 阴影：${esc(modeLabel)}</span></h2>${svgButton(`rl_${cfg.metric}`)}</div><div class="chart-box" id="rlBand"></div></div>
+    <div class="card"><div class="card-header"><h2 class="card-title">${esc(cfg.metric)} <span class="meta">实线 + 阴影：${esc(modeLabel)}${iqmFallbackNote}</span></h2>${svgButton(`rl_${cfg.metric}`)}</div><div class="chart-box" id="rlBand"></div></div>
     <div class="card"><div class="card-header"><h2 class="card-title">最终性能</h2><label class="field">对照组 <select id="rlRef" data-testid="rl-ref">${[
       ...finals.keys(),
     ]

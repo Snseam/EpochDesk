@@ -143,8 +143,18 @@ const Utils = (() => {
     const cut = n >= 4 ? Math.floor(n / 4) : 0;
     const mid = sorted.slice(cut, n - cut);
     const iqm = mid.reduce((a, b) => a + b, 0) / mid.length;
+    const iqm_fallback = n < 4;
     const ci = n > 1 ? (tCrit95(n - 1) * std) / Math.sqrt(n) : NaN;
-    return { n, mean, std, iqm, ci, min: sorted[0], max: sorted[n - 1] };
+    return {
+      n,
+      mean,
+      std,
+      iqm,
+      iqm_fallback,
+      ci,
+      min: sorted[0],
+      max: sorted[n - 1],
+    };
   }
 
   // Welch 95% CI for mean(b) - mean(a)

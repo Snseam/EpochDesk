@@ -67,8 +67,13 @@ def test_multiseed_aggregation_mean_iqm_ci():
     assert len(band) == 11
     assert abs(band[0]["mean"] - 25.0) < 1e-4
     assert abs(band[0]["iqm"] - 25.0) < 1e-4
+    assert band[0]["iqm_fallback"] is False
     assert abs(band[-1]["mean"] - 125.0) < 1e-4
     assert band[-1]["high"] > band[-1]["center"] > band[-1]["low"]
+
+    small_band = research_server.aggregate_multiseed([s1, s2, s3], num_points=11, mode="iqm")
+    assert small_band[0]["iqm_fallback"] is True
+    assert abs(small_band[0]["iqm"] - small_band[0]["mean"]) < 1e-6
 
 
 def test_tfevents_scalar_parser():

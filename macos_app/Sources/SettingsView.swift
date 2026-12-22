@@ -105,6 +105,7 @@ extension StudioViewModel {
 
 enum QuickstartExamples {
     static let bundledItems = ["examples", "research_sdk.py", "GETTING_STARTED.md"]
+    static let optionalBundledItems = ["GETTING_STARTED_CN.md"]
 
     static var userCopyDir: URL {
         LocalRuntimePaths.appSupportDir.appendingPathComponent("quickstart", isDirectory: true)
@@ -143,6 +144,12 @@ enum QuickstartExamples {
             try fm.createDirectory(at: dest, withIntermediateDirectories: true)
             for name in bundledItems where !fm.fileExists(atPath: dest.appendingPathComponent(name).path) {
                 try fm.copyItem(at: resources.appendingPathComponent(name), to: dest.appendingPathComponent(name))
+            }
+            for name in optionalBundledItems where !fm.fileExists(atPath: dest.appendingPathComponent(name).path) {
+                let src = resources.appendingPathComponent(name)
+                if fm.fileExists(atPath: src.path) {
+                    try fm.copyItem(at: src, to: dest.appendingPathComponent(name))
+                }
             }
         } catch {
             throw QuickstartError.copyFailed(dest.path, error.localizedDescription)
