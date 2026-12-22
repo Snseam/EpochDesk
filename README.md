@@ -257,7 +257,7 @@ EpochDesk is built for **individual ML/CS researchers and small local-first labs
 
 - **macOS App Signing & Notarization**: Prebuilt v0.1.x archives are ad-hoc signed (`codesign --sign -`) and not yet Apple-notarized; first launch requires `xattr -cr /Applications/EpochDesk.app`.
 - **Result Sync Is Experimental**: Overleaf, Feishu Bitable, and Notion connectors (`research_sync.py`, `research_sync_*` MCP tools) pass 49 offline unit/bare-repo tests but have **not yet been live-verified against real third-party APIs**. Always review preview diffs first.
-- **Cockpit Web UI Language**: Native macOS SwiftUI chrome supports full English & Simplified Chinese (`⌘⇧L`); the embedded Research Cockpit web UI (`research_ui/`) is currently Chinese-first (full English web UI localization is scheduled for v0.2).
+- **Cockpit Web UI Language**: Full English & Simplified Chinese localization for both the native macOS chrome (`⌘⇧L`) and the embedded Research Cockpit (`research_ui/`, plus a standalone browser `EN / 中` toggle and `?lang=en|zh`) is now live on `main` and will ship in the next prebuilt release; the existing `v0.1.1` zip still serves the Chinese-first cockpit web UI.
 - **RL IQM Fallback (`n < 4`)**: Interquartile Mean requires `≥ 4` samples; smaller seed groups fall back to arithmetic mean and flag it explicitly (`iqm_fallback: true` / UI badge).
 - **Stateless `colab_exec` Latency**: Single-shot `colab_bridge.py exec` performs a cold session sync and WebSocket handshake (typically several seconds, up to ~17s). Use the embedded terminal or SSH `ControlMaster` for low-latency interactive work.
 - **Source Build & Cluster Scope**: Building from source requires Xcode 26+ / Swift 6.2+; SSH has been exercised primarily on single-node GPU servers, with multi-node SLURM/ProxyJump/MFA stress tests planned for v0.2.
@@ -270,7 +270,7 @@ EpochDesk is built for **individual ML/CS researchers and small local-first labs
 
 - [x] **v0.1.0** — Dual Compute (BYO Colab + Agentless SSH), Local-First Research Cockpit (4 CS Domains, Changed-Only Diff, `booktabs` LaTeX, LTTB, `tfevents` import), Offline PDF.js + Vditor Reader, Metal `libghostty` Terminal, 18-tool MCP Server.
 - [x] **v0.1.1 (Current Technical Preview)** — Activity Rail (`⌘1–⌘5`), HF/ModelScope Model Hub, Remote Environment Inspector, Machine Monitor & Subscriptions (**24-tool MCP**), Dot-Matrix Convergence brand, Experimental offline-tested Result Sync, transparent RL IQM `n < 4` fallback, Universal macOS Release + green GitHub CI.
-- [ ] **v0.2.0** — Full English localization for the embedded Research Cockpit web UI, live API verification for Overleaf / Feishu / Notion sync, persistent low-latency `colab_exec` session reuse, multi-node SSH/SLURM stress testing, and Apple Developer ID notarization.
+- [ ] **v0.2.0** — Package full bilingual Research Cockpit i18n (already landed on `main`) into the next Universal release, live API verification for Overleaf / Feishu / Notion sync, persistent low-latency `colab_exec` session reuse, multi-node SSH/SLURM stress testing, and Apple Developer ID notarization.
 
 ---
 

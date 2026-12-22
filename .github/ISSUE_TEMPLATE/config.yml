@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 30-Minute Getting Started Guide (English)
+    url: https://github.com/Snseam/EpochDesk/blob/main/GETTING_STARTED.md
+    about: Step-by-step setup for local CPU runs, SSH GPU clusters, and BYO Google Colab.
+  - name: 30 分钟上手指南（中文）
+    url: https://github.com/Snseam/EpochDesk/blob/main/GETTING_STARTED_CN.md
+    about: 本机零卡试跑、无代理 SSH 集群与自有 Colab 的完整图文指南。
+  - name: Known Limitations (v0.1 Technical Preview)
+    url: https://github.com/Snseam/EpochDesk/blob/main/README.md#known-limitations
+    about: Check current preview boundaries (ad-hoc signing, experimental sync, Swift 6.2 source builds) before filing.

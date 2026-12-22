@@ -27,7 +27,10 @@ const Utils = (() => {
     } catch (err) {
       return {
         ok: false,
-        error: `无法连接 Research Server（${err.message}）。请确认 127.0.0.1:8790 正在运行。`,
+        error: L(
+          `无法连接 Research Server（${err.message}）。请确认 127.0.0.1:8790 正在运行。`,
+          `Cannot reach Research Server (${err.message}). Make sure 127.0.0.1:8790 is running.`,
+        ),
       };
     }
     const data = await res
@@ -49,7 +52,7 @@ const Utils = (() => {
     return false;
   }
 
-  function copyText(text, label = "已复制到剪贴板") {
+  function copyText(text, label = L("已复制到剪贴板", "Copied to clipboard")) {
     if (!postNative("copy_text", { text })) {
       if (navigator.clipboard?.writeText) {
         navigator.clipboard.writeText(text).catch(() => {});
@@ -89,9 +92,10 @@ const Utils = (() => {
 
   function fmtAgo(ts) {
     const s = Math.max(0, Date.now() / 1000 - Number(ts || 0));
-    if (s < 60) return `${Math.round(s)} 秒前`;
-    if (s < 3600) return `${Math.round(s / 60)} 分钟前`;
-    return `${Math.round(s / 3600)} 小时前`;
+    if (s < 60) return L(`${Math.round(s)} 秒前`, `${Math.round(s)}s ago`);
+    if (s < 3600)
+      return L(`${Math.round(s / 60)} 分钟前`, `${Math.round(s / 60)}m ago`);
+    return L(`${Math.round(s / 3600)} 小时前`, `${Math.round(s / 3600)}h ago`);
   }
 
   function runDuration(run) {
@@ -180,7 +184,7 @@ const Utils = (() => {
 
   function renderGitDiff(diffText) {
     if (!diffText || !diffText.trim())
-      return "<div class='dim'>无未提交改动（git worktree 干净）</div>";
+      return `<div class='dim'>${L("无未提交改动（git worktree 干净）", "No uncommitted changes (clean git worktree)")}</div>`;
     const lines = diffText.split("\n").map((line) => {
       if (line.startsWith("+++") || line.startsWith("---"))
         return `<span class="dim">${esc(line)}</span>`;

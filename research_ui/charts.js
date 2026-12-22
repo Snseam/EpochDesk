@@ -272,7 +272,9 @@ const Charts = (() => {
     const xLabel = opts.xLabel || "step";
     const prepared = prepareSeries(seriesList, logY, ema);
     if (!prepared.length) {
-      container.innerHTML = emptyHtml("暂无可绘制数据点");
+      container.innerHTML = emptyHtml(
+        L("暂无可绘制数据点", "No plottable data points yet"),
+      );
       return;
     }
     const box = lineExtent(prepared, logY);
@@ -345,7 +347,9 @@ const Charts = (() => {
         color: g.color || PALETTE[idx % PALETTE.length],
       }));
     if (!valid.length) {
-      container.innerHTML = emptyHtml("暂无多 seed 聚合数据");
+      container.innerHTML = emptyHtml(
+        L("暂无多 seed 聚合数据", "No multi-seed aggregated data yet"),
+      );
       return;
     }
     const box = bandExtent(valid);
@@ -440,7 +444,12 @@ const Charts = (() => {
       (p) => Number.isFinite(p.x) && Number.isFinite(p.y),
     );
     if (!valid.length) {
-      container.innerHTML = emptyHtml("所选两个指标都存在的 run 为 0");
+      container.innerHTML = emptyHtml(
+        L(
+          "所选两个指标都存在的 run 为 0",
+          "No runs contain both selected metrics",
+        ),
+      );
       return;
     }
     const frontier = paretoFrontier(
@@ -467,7 +476,7 @@ const Charts = (() => {
       })
       .join("");
     const yAxisLabel = `<text x="${pad.left + 4}" y="${pad.top + 2}" ${TICK} dominant-baseline="hanging">${Utils.esc(opts.yLabel || "")}</text>`;
-    const legend = `<span class="legend-item dim">虚线为 Pareto 前沿（${frontier.length} 个点）</span>`;
+    const legend = `<span class="legend-item dim">${L(`虚线为 Pareto 前沿（${frontier.length} 个点）`, `Dashed line: Pareto frontier (${frontier.length} pts)`)}</span>`;
     container.innerHTML = chartShell(
       size,
       `${f.grid}${line}${dots}${xLabelSvg(size, pad, opts.xLabel || "")}${yAxisLabel}`,
@@ -486,7 +495,7 @@ const Charts = (() => {
     a.href = URL.createObjectURL(blob);
     a.download = filename;
     a.click();
-    Utils.toast(`已导出 ${filename}`);
+    Utils.toast(L(`已导出 ${filename}`, `Exported ${filename}`));
   }
 
   return {

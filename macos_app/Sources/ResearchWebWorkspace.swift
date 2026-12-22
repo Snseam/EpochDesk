@@ -23,10 +23,12 @@ final class ResearchWebViewController: NSObject, WKNavigationDelegate, WKUIDeleg
     private var lastReloadNonces: [UUID: Int] = [:]
     weak var viewModel: StudioViewModel?
     var currentTheme: String = "dark"
+    var currentLanguage: String = LanguageManager.shared.lang.rawValue
 
     func webView(for tab: ResearchBrowserTab, viewModel: StudioViewModel, isDark: Bool) -> WKWebView {
         self.viewModel = viewModel
         self.currentTheme = isDark ? "dark" : "light"
+        self.currentLanguage = LanguageManager.shared.lang.rawValue
 
         if let existing = webViews[tab.id] {
             if loadedURLs[tab.id] != tab.urlString, let url = URL(string: tab.urlString) {
@@ -88,6 +90,14 @@ final class ResearchWebViewController: NSObject, WKNavigationDelegate, WKUIDeleg
         }
     }
 
+    func applyLanguageToAllWebViews(lang: AppLanguage) {
+        currentLanguage = lang.rawValue
+        let js = "window.setEpochDeskLang?.('\(currentLanguage)');"
+        for wv in webViews.values {
+            wv.evaluateJavaScript(js, completionHandler: nil)
+        }
+    }
+
     func reloadTab(_ id: UUID, urlString: String) {
         guard let wv = webViews[id] else { return }
         if let url = URL(string: urlString), wv.url == nil || wv.url?.absoluteString == "about:blank" {
@@ -100,7 +110,8 @@ final class ResearchWebViewController: NSObject, WKNavigationDelegate, WKUIDeleg
     // MARK: - WKNavigationDelegate
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        let js = "window.setEpochDeskTheme?.('\(currentTheme)');"
+        currentLanguage = LanguageManager.shared.lang.rawValue
+        let js = "window.setEpochDeskTheme?.('\(currentTheme)'); window.setEpochDeskLang?.('\(currentLanguage)');"
         webView.evaluateJavaScript(js, completionHandler: nil)
     }
 
@@ -358,6 +369,7 @@ struct ResearchWebWorkspaceView: View {
     let palette: StudioPalette
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var terminals = TerminalCenter.shared
+    @ObservedObject private var i18n = LanguageManager.shared
 
     @State private var showCustomURLBar: Bool = false
     @State private var customTabTitle: String = ""
@@ -600,6 +612,9 @@ struct ResearchWebWorkspaceView: View {
         }
         .onChange(of: colorScheme) { newScheme in
             ResearchWebViewController.shared.applyThemeToAllWebViews(isDark: newScheme == .dark)
+        }
+        .onChange(of: i18n.lang) { newLang in
+            ResearchWebViewController.shared.applyLanguageToAllWebViews(lang: newLang)
         }
         .onChange(of: vm.researchTabs) { tabs in
             ResearchWebViewController.shared.pruneClosedTabs(keeping: Set(tabs.map(\.id)))

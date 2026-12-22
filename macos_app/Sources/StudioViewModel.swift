@@ -837,6 +837,13 @@ class StudioViewModel: ObservableObject {
             comfyPersistenceLabel = isEN ? Self.defaultComfyPersistEn : Self.defaultComfyPersistZh
         }
         refreshDefaultReadyStatus()
+        if let idx = researchTabs.firstIndex(where: { $0.id == ResearchBrowserTab.cockpitTabId }) {
+            researchTabs[idx].title = L("科研驾驶舱", "Research Cockpit")
+        }
+        if researchServerRunning {
+            researchServerStatusText = L("科研驾驶舱服务运行中 (:\(researchServerPort))", "Research Server live (:\(researchServerPort))")
+        }
+        ResearchWebViewController.shared.applyLanguageToAllWebViews(lang: LanguageManager.shared.lang)
         for tpl in PRESET_TEMPLATES where tpl.visualZh != tpl.visualEn {
             if visualPrompt == tpl.visualZh || visualPrompt == tpl.visualEn {
                 visualPrompt = tpl.visual

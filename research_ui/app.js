@@ -29,27 +29,33 @@ const SECTION_ORDER = [
   "perf",
   "sys",
 ];
-const OTHER_SECTION = "其他";
+const OTHER_SECTION = "__other__";
 const THEME_KEY = "epochdesk.theme";
-const X_AXES = [
-  ["step", "step"],
-  ["epoch", "epoch"],
-  ["env_step", "env_step"],
-  ["wall_time", "墙钟时间（秒）"],
-  ["cu_spent", "已用 CU"],
-];
-const AGG_MODES = [
-  ["mean_std", "均值 ± 标准差"],
-  ["ci95", "均值 ± 95% CI"],
-  ["iqm", "IQM ± 标准差"],
-];
-const TOOL_PRESETS = [
-  ["TensorBoard", "http://127.0.0.1:6006", "SSH 转发 :6006"],
-  ["JupyterLab", "http://127.0.0.1:8888", "SSH 转发 :8888"],
-  ["Marimo", "http://127.0.0.1:2718", "响应式 Python Notebook"],
-  ["Rerun Viewer", "http://127.0.0.1:9090", "3D / 多模态时间轴"],
-  ["ComfyUI", "http://127.0.0.1:8188", "按需冷启动的生成画布"],
-];
+function xAxes() {
+  return [
+    ["step", "step"],
+    ["epoch", "epoch"],
+    ["env_step", "env_step"],
+    ["wall_time", L("墙钟时间（秒）", "wall time (s)")],
+    ["cu_spent", L("已用 CU", "CU spent")],
+  ];
+}
+function aggModes() {
+  return [
+    ["mean_std", L("均值 ± 标准差", "Mean ± Std")],
+    ["ci95", L("均值 ± 95% CI", "Mean ± 95% CI")],
+    ["iqm", L("IQM ± 标准差", "IQM ± Std")],
+  ];
+}
+function toolPresets() {
+  return [
+    ["TensorBoard", "http://127.0.0.1:6006", L("SSH 转发 :6006", "SSH forward :6006")],
+    ["JupyterLab", "http://127.0.0.1:8888", L("SSH 转发 :8888", "SSH forward :8888")],
+    ["Marimo", "http://127.0.0.1:2718", L("响应式 Python Notebook", "Reactive Python Notebook")],
+    ["Rerun Viewer", "http://127.0.0.1:9090", L("3D / 多模态时间轴", "3D / multimodal viewer")],
+    ["ComfyUI", "http://127.0.0.1:8188", L("按需冷启动的生成画布", "On-demand generative canvas")],
+  ];
+}
 const DATA_SOURCES = [
   ["runs", "/api/runs", (r) => r.runs || []],
   ["ideas", "/api/ideas", (r) => r.ideas || []],
@@ -164,10 +170,10 @@ const workspaceMeta = () =>
 const hasNativeHost = () => !!window.webkit?.messageHandlers?.epochdeskNative;
 const terminalBtn = (text, testid) =>
   hasNativeHost()
-    ? `<button type="button" class="btn btn-xs" data-action="send-to-terminal" data-arg="${esc(text)}" data-testid="${testid}" title="粘贴到当前终端会话的输入行，不会自动回车">发送到终端</button>`
+    ? `<button type="button" class="btn btn-xs" data-action="send-to-terminal" data-arg="${esc(text)}" data-testid="${testid}" title="${L("粘贴到当前终端会话的输入行，不会自动回车", "Paste into the active terminal input without pressing Enter")}">${L("发送到终端", "Send to Terminal")}</button>`
     : "";
 const axisLabel = (axis) =>
-  (X_AXES.find(([v]) => v === axis) || [axis, axis])[1];
+  (xAxes().find(([v]) => v === axis) || [axis, axis])[1];
 const shortKey = (key) =>
   key.includes("/") ? key.slice(key.indexOf("/") + 1) : key;
 const groupColor = (g) => State.groupColors[g] || Charts.PALETTE[0];
@@ -197,7 +203,7 @@ function groupBy(items, keyFn) {
 }
 
 function svgButton(name) {
-  return `<button type="button" class="btn btn-ghost btn-xs" data-action="export-svg" data-arg="${esc(name)}" aria-label="导出 ${esc(name)} 为 SVG">SVG</button>`;
+  return `<button type="button" class="btn btn-ghost btn-xs" data-action="export-svg" data-arg="${esc(name)}" aria-label="${L(`导出 ${esc(name)} 为 SVG`, `Export ${esc(name)} as SVG`)}">SVG</button>`;
 }
 
 function viewHeader(title, controls = "", summary = "") {
@@ -207,11 +213,11 @@ function viewHeader(title, controls = "", summary = "") {
   </div>`;
 }
 
-const IMPORTED_LABEL = "导入日志";
+const IMPORTED_TOKEN = "__import__";
 
 const computeLabel = (run) =>
   run.compute_source === "import"
-    ? IMPORTED_LABEL
+    ? IMPORTED_TOKEN
     : [run.gpu_type, run.compute_source].filter(Boolean).join(" · ");
 
 function sharedCompute(runs) {
@@ -223,8 +229,11 @@ function sharedCompute(runs) {
 function runCountSummary(runs) {
   const running = runs.filter((r) => r.status === "running").length;
   const compute = runs.length > 1 ? sharedCompute(runs) : null;
-  const where = compute === IMPORTED_LABEL ? "均为导入日志" : `均在 ${compute}`;
-  return `${runs.length} 个 run${running ? ` · ${running} 个运行中` : ""}${compute ? ` · ${where}` : ""}`;
+  const where =
+    compute === IMPORTED_TOKEN
+      ? L("均为导入日志", "all imported")
+      : L(`均在 ${compute}`, `all on ${compute}`);
+  return `${L(`${runs.length} 个 run`, `${runs.length} ${runs.length === 1 ? "run" : "runs"}`)}${running ? L(` · ${running} 个运行中`, ` · ${running} running`) : ""}${compute ? ` · ${where}` : ""}`;
 }
 
 // ---- Metrics ----
@@ -385,7 +394,10 @@ async function applyRoute() {
       await switchWorkspace(route.ws, { fromRoute: true });
     else
       Utils.toast(
-        `工作区「${route.ws}」不存在，仍显示「${State.activeWorkspace}」`,
+        L(
+          `工作区「${route.ws}」不存在，仍显示「${State.activeWorkspace}」`,
+          `Workspace "${route.ws}" does not exist; staying on "${State.activeWorkspace}"`,
+        ),
       );
   }
   const ideaChanged =
@@ -450,7 +462,12 @@ async function loadWorkspaces() {
   const wanted = State.activeWorkspace;
   if (!wanted || !State.workspaces.some((w) => w.name === wanted)) {
     if (wanted)
-      Utils.toast(`工作区「${wanted}」不存在，已切换到「${res.active}」`);
+      Utils.toast(
+        L(
+          `工作区「${wanted}」不存在，已切换到「${res.active}」`,
+          `Workspace "${wanted}" does not exist; switched to "${res.active}"`,
+        ),
+      );
     State.activeWorkspace = res.active || "default";
   }
   Utils.setWorkspace(State.activeWorkspace);
@@ -555,13 +572,13 @@ function renderServerDown(error) {
   State.viewRefresh = null;
   State.needsReload = true;
   $("viewContainer").innerHTML = emptyCard(
-    `<h2 class="card-title">无法连接 Research Server</h2>
-     <p>${esc(error || "未知错误")}</p>
-     <p class="meta">在仓库目录运行 <code>python research_server.py</code>，或在 EpochDesk App 中打开研究模式；连接恢复后页面会自动刷新。</p>
-     <button type="button" class="btn btn-primary btn-xs" data-action="retry-load">立即重试</button>`,
+    `<h2 class="card-title">${L("无法连接 Research Server", "Cannot connect to Research Server")}</h2>
+     <p>${esc(error || L("未知错误", "Unknown error"))}</p>
+     <p class="meta">${L("在仓库目录运行 <code>python research_server.py</code>，或在 EpochDesk App 中打开研究模式；连接恢复后页面会自动刷新。", "Run <code>python research_server.py</code> in the repo directory or open Research Cockpit in EpochDesk; this page refreshes automatically once reconnected.")}</p>
+     <button type="button" class="btn btn-primary btn-xs" data-action="retry-load">${L("立即重试", "Retry Now")}</button>`,
     "server-down",
   );
-  setConn("retrying", "未连接");
+  setConn("retrying", L("未连接", "Offline"));
 }
 
 // ---------------------------------------------------------------------------
@@ -572,6 +589,19 @@ function setConn(state, text) {
   const el = $("sseIndicator");
   el.dataset.state = state;
   el.textContent = text;
+}
+
+function refreshConnLabel() {
+  const state = $("sseIndicator")?.dataset.state || "connecting";
+  const label =
+    state === "live"
+      ? L("实时同步", "Live Sync")
+      : state === "retrying"
+        ? State.needsReload
+          ? L("未连接", "Offline")
+          : L("重连中", "Reconnecting")
+        : L("连接中", "Connecting");
+  setConn(state, label);
 }
 
 function connectSSE() {
@@ -589,7 +619,7 @@ function connectSSE() {
   es.onopen = onSseOpen;
   es.onerror = () => {
     State.sseConnected = false;
-    setConn("retrying", "重连中");
+    setConn("retrying", L("重连中", "Reconnecting"));
   };
   on("metric", (d) => forActiveWorkspace(d, onMetricEvent));
   on("run_updated", (d) => forActiveWorkspace(d, () => scheduleRefresh(800)));
@@ -603,7 +633,7 @@ function connectSSE() {
 function onSseOpen() {
   const reconnected = State.needsReload || State.sseConnected === false;
   State.sseConnected = true;
-  setConn("live", "实时同步");
+  setConn("live", L("实时同步", "Live Sync"));
   if (reconnected && State.needsReload) {
     State.needsReload = false;
     refreshAll();
@@ -635,22 +665,27 @@ function onTelemetry(tick) {
 }
 
 function onReport(rep) {
-  Utils.toast(`新报告：${rep.title || rep.filename}`);
+  Utils.toast(
+    L(`新报告：${rep.title || rep.filename}`, `New report: ${rep.title || rep.filename}`),
+  );
   if (State.view === "reports") State.activeReportUrl = rep.url;
   scheduleRefresh(300);
 }
 
-const ALERT_KIND_LABEL = {
-  crash: "运行崩溃",
-  nan: "出现 NaN/Inf",
-  oom: "显存不足 (OOM)",
-};
+function alertKindLabel(kind) {
+  const map = {
+    crash: L("运行崩溃", "Run crashed"),
+    nan: L("出现 NaN/Inf", "NaN/Inf detected"),
+    oom: L("显存不足 (OOM)", "Out of Memory (OOM)"),
+  };
+  return map[kind];
+}
 
-// The server writes English titles for agents; people get a Chinese label plus the run name.
+// The server writes English titles for agents; localize the alert kind plus run name for humans.
 function alertTitle(alert) {
-  const label = ALERT_KIND_LABEL[alert.kind];
+  const label = alertKindLabel(alert.kind);
   const run = alert.run_id ? runById(alert.run_id) : null;
-  return label && run ? `${label}：${run.name}` : alert.title;
+  return label && run ? `${label}${L("：", ": ")}${run.name}` : alert.title;
 }
 
 function onAlert(alert) {
@@ -688,7 +723,7 @@ function renderWorkspacePicker() {
     .map((w) =>
       opt(
         w.name,
-        `${w.name}${State.wsActivity.has(w.name) ? " · 有新数据" : ""}`,
+        `${w.name}${State.wsActivity.has(w.name) ? L(" · 有新数据", " · new data") : ""}`,
         w.name === State.activeWorkspace,
       ),
     )
@@ -727,14 +762,14 @@ async function switchWorkspace(name, { fromRoute = false } = {}) {
 function openNewWorkspaceModal() {
   const domain = workspaceMeta().default_domain || "general";
   openModal(
-    "新建工作区",
+    L("新建工作区", "New Workspace"),
     `<form id="wsForm" autocomplete="off">
-      <label class="block-label">名称<input type="text" name="name" required pattern="[A-Za-z0-9][A-Za-z0-9._-]*" placeholder="例如 lora-gsm8k" data-testid="workspace-name" autofocus /></label>
-      <label class="block-label">默认领域<select name="default_domain">${DOMAINS.map((d) => opt(d, d, d === domain)).join("")}</select></label>
-      <p class="meta">一个研究项目一个工作区。SDK 里用 <code>lab.init(project="名称")</code> 写入同名工作区。</p>
+      <label class="block-label">${L("名称", "Name")}<input type="text" name="name" required pattern="[A-Za-z0-9][A-Za-z0-9._-]*" placeholder="${L("例如 lora-gsm8k", "e.g. lora-gsm8k")}" data-testid="workspace-name" autofocus /></label>
+      <label class="block-label">${L("默认领域", "Default Domain")}<select name="default_domain">${DOMAINS.map((d) => opt(d, d, d === domain)).join("")}</select></label>
+      <p class="meta">${L('一个研究项目一个工作区。SDK 里用 <code>lab.init(project="名称")</code> 写入同名工作区。', 'One workspace per research project. Pass <code>lab.init(project="name")</code> in the SDK to log here.')}</p>
       <div class="modal-actions">
-        <button type="button" class="btn" data-action="close-modal">取消</button>
-        <button type="submit" class="btn btn-primary" data-testid="workspace-create">创建并切换</button>
+        <button type="button" class="btn" data-action="close-modal">${L("取消", "Cancel")}</button>
+        <button type="submit" class="btn btn-primary" data-testid="workspace-create">${L("创建并切换", "Create & Switch")}</button>
       </div>
     </form>`,
     "workspace",
@@ -754,7 +789,10 @@ function openNewWorkspaceModal() {
     });
     if (!res.ok) {
       Utils.toast(
-        `创建工作区失败：${res.error}。名称只能包含字母、数字、点、下划线和连字符。`,
+        L(
+          `创建工作区失败：${res.error}。名称只能包含字母、数字、点、下划线和连字符。`,
+          `Failed to create workspace: ${res.error}. Use only letters, digits, dots, underscores, and hyphens.`,
+        ),
       );
       return;
     }
@@ -768,7 +806,10 @@ function revealWorkspace() {
   const path = workspaceMeta().path || "";
   if (!path) return;
   if (!Utils.postNative("reveal_in_finder", { path }))
-    Utils.copyText(path, `已复制工作区路径：${path}`);
+    Utils.copyText(
+      path,
+      L(`已复制工作区路径：${path}`, `Copied workspace path: ${path}`),
+    );
 }
 
 function pendingAlerts() {
@@ -788,17 +829,17 @@ function renderAlertBanner() {
   }
   const more =
     pending.length > 1
-      ? `<span>另有 ${pending.length - 1} 条未读</span><button type="button" class="btn btn-ghost btn-xs" data-action="ack-all-alerts" data-testid="alert-ack-all">全部已读</button>`
+      ? `<span>${L(`另有 ${pending.length - 1} 条未读`, `+${pending.length - 1} more unread`)}</span><button type="button" class="btn btn-ghost btn-xs" data-action="ack-all-alerts" data-testid="alert-ack-all">${L("全部已读", "Mark All Read")}</button>`
       : "";
   const runBtn =
     top.run_id && runById(top.run_id)
-      ? `<button type="button" class="btn btn-xs" data-action="open-run" data-arg="${esc(top.run_id)}">查看 run</button>`
+      ? `<button type="button" class="btn btn-xs" data-action="open-run" data-arg="${esc(top.run_id)}">${L("查看 run", "Inspect Run")}</button>`
       : "";
   const sendBtn = top.run_id
     ? terminalBtn(top.run_id, "alert-send-terminal")
     : "";
   banner.innerHTML = `<span><strong>${esc(alertTitle(top))}</strong>${top.body ? ` · ${esc(top.body)}` : ""}</span>
-    <span class="controls-row">${more}${runBtn}${sendBtn}<button type="button" class="btn btn-xs" data-action="ack-alert" data-arg="${esc(top.id)}" data-testid="alert-ack">知道了</button></span>`;
+    <span class="controls-row">${more}${runBtn}${sendBtn}<button type="button" class="btn btn-xs" data-action="ack-alert" data-arg="${esc(top.id)}" data-testid="alert-ack">${L("知道了", "Dismiss")}</button></span>`;
 }
 
 async function ackAlerts(ids) {
@@ -814,7 +855,12 @@ async function ackAlerts(ids) {
   );
   const failed = results.filter((r) => !r.ok);
   if (failed.length)
-    Utils.toast(`${failed.length} 条告警未能标记为已读：${failed[0].error}`);
+    Utils.toast(
+      L(
+        `${failed.length} 条告警未能标记为已读：${failed[0].error}`,
+        `Failed to acknowledge ${failed.length} alert(s): ${failed[0].error}`,
+      ),
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -868,7 +914,7 @@ function confirmAction(title, message, confirmLabel) {
       title,
       `<p>${esc(message)}</p>
       <div class="modal-actions">
-        <button type="button" class="btn" data-action="close-modal" autofocus>取消</button>
+        <button type="button" class="btn" data-action="close-modal" autofocus>${L("取消", "Cancel")}</button>
         <button type="button" class="btn btn-danger" id="btnConfirmAction" data-testid="confirm-action">${esc(confirmLabel)}</button>
       </div>`,
       "confirm",
@@ -891,7 +937,7 @@ function syncRunModal(runId) {
 }
 
 function kvTable(rows, numeric = false) {
-  if (!rows.length) return `<p class="meta">无</p>`;
+  if (!rows.length) return `<p class="meta">${L("无", "None")}</p>`;
   const body = rows
     .map(
       ([k, v]) =>
@@ -908,33 +954,34 @@ function runMetaRows(run) {
   const rows = [
     [
       "ID",
-      `<code>${esc(run.id)}</code> <button type="button" class="btn btn-ghost btn-xs" data-action="copy-text" data-arg="${esc(run.id)}">复制</button>`,
+      `<code>${esc(run.id)}</code> <button type="button" class="btn btn-ghost btn-xs" data-action="copy-text" data-arg="${esc(run.id)}">${L("复制", "Copy")}</button>`,
     ],
     ["Group", esc(run.group_id || "—")],
     [
-      "假设",
+      L("假设", "Idea"),
       run.idea_id
         ? `<button type="button" class="link-btn" data-action="open-idea" data-arg="${esc(run.idea_id)}">${esc(run.idea_id)}</button>`
         : "—",
     ],
-    ["领域", esc(run.domain || "general")],
-    ["算力", esc(compute || "—")],
-    ["时长", Utils.fmtDur(Utils.runDuration(run))],
+    [L("领域", "Domain"), esc(run.domain || "general")],
+    [L("算力", "Compute"), esc(compute || "—")],
+    [L("时长", "Duration"), Utils.fmtDur(Utils.runDuration(run))],
     [
-      "开始于",
+      L("开始于", "Started"),
       run.created_at
-        ? new Date(run.created_at * 1000).toLocaleString("zh-CN")
+        ? new Date(run.created_at * 1000).toLocaleString(I18n.locale())
         : "—",
     ],
   ];
   if (run.git_commit)
     rows.push([
       "Git",
-      `<code>${esc(run.git_commit.slice(0, 10))}</code>${run.git_dirty ? " · 有未提交修改" : ""}`,
+      `<code>${esc(run.git_commit.slice(0, 10))}</code>${run.git_dirty ? L(" · 有未提交修改", " · dirty") : ""}`,
     ]);
   if (Number(run.cu_cost) > 0)
-    rows.push(["花费", `${Utils.fmtNum(run.cu_cost, 2)} CU`]);
-  if (run.tags?.length) rows.push(["标签", run.tags.map(esc).join(", ")]);
+    rows.push([L("花费", "Cost"), `${Utils.fmtNum(run.cu_cost, 2)} CU`]);
+  if (run.tags?.length)
+    rows.push([L("标签", "Tags"), run.tags.map(esc).join(", ")]);
   return rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("");
 }
 
@@ -947,21 +994,21 @@ function runDetailHtml(run) {
   return `
     <dl class="kv-grid">${runMetaRows(run)}</dl>
     <form id="runDetailForm" class="run-edit" autocomplete="off">
-      <label class="field">状态 <select name="status" data-testid="run-status">${Utils.RUN_STATUSES.map((s) => opt(s, s, s === run.status)).join("")}</select></label>
-      <label class="field field-grow">结论 <input type="text" name="summary" value="${esc(run.summary || "")}" placeholder="一句话结论，例如：plain-56 训练误差高于 plain-20，复现退化现象" data-testid="run-summary" /></label>
-      <button type="submit" class="btn btn-primary btn-xs" data-testid="run-save">保存</button>
+      <label class="field">${L("状态", "Status")} <select name="status" data-testid="run-status">${Utils.RUN_STATUSES.map((s) => opt(s, s, s === run.status)).join("")}</select></label>
+      <label class="field field-grow">${L("结论", "Summary")} <input type="text" name="summary" value="${esc(run.summary || "")}" placeholder="${L("一句话结论，例如：plain-56 训练误差高于 plain-20，复现退化现象", "One-line takeaway, e.g. plain-56 train err > plain-20, confirming degradation")}" data-testid="run-summary" /></label>
+      <button type="submit" class="btn btn-primary btn-xs" data-testid="run-save">${L("保存", "Save")}</button>
     </form>
     <div class="grid-2">
-      <div><h4>指标（${metrics.length}）</h4>${kvTable(
+      <div><h4>${L(`指标（${metrics.length}）`, `Metrics (${metrics.length})`)}</h4>${kvTable(
         metrics.map(([k, v]) => [k, Utils.fmtNum(v)]),
         true,
       )}</div>
-      <div><h4>配置（${config.length}）</h4>${kvTable(config.map(([k, v]) => [k, fmtVal(v)]))}</div>
+      <div><h4>${L(`配置（${config.length}）`, `Config (${config.length})`)}</h4>${kvTable(config.map(([k, v]) => [k, fmtVal(v)]))}</div>
     </div>
-    ${env.length ? `<details><summary class="meta">运行环境（${env.length} 项）</summary>${kvTable(env.map(([k, v]) => [k, fmtVal(v)]))}</details>` : ""}
-    ${run.has_git_diff ? `<details id="runGitDiff"><summary class="meta">未提交的代码改动（git diff）</summary><div id="runGitDiffBody" class="meta">加载中…</div></details>` : ""}
+    ${env.length ? `<details><summary class="meta">${L(`运行环境（${env.length} 项）`, `Environment (${env.length})`)}</summary>${kvTable(env.map(([k, v]) => [k, fmtVal(v)]))}</details>` : ""}
+    ${run.has_git_diff ? `<details id="runGitDiff"><summary class="meta">${L("未提交的代码改动（git diff）", "Uncommitted code changes (git diff)")}</summary><div id="runGitDiffBody" class="meta">${L("加载中…", "Loading…")}</div></details>` : ""}
     <div class="modal-actions">
-      <button type="button" class="btn btn-xs" data-action="live-run" data-arg="${esc(run.id)}">在实况中查看曲线</button>
+      <button type="button" class="btn btn-xs" data-action="live-run" data-arg="${esc(run.id)}">${L("在实况中查看曲线", "View Curves in Live")}</button>
       ${terminalBtn(run.id, "run-send-terminal")}
     </div>`;
 }
@@ -970,7 +1017,10 @@ async function openRunDetail(id) {
   const res = await Utils.api(`/api/runs/${enc(id)}`);
   if (!res.ok) {
     Utils.toast(
-      `无法打开 run ${id}：${res.error || "未找到"}。它可能已被删除，或属于其他工作区。`,
+      L(
+        `无法打开 run ${id}：${res.error || "未找到"}。它可能已被删除，或属于其他工作区。`,
+        `Cannot open run ${id}: ${res.error || "not found"}. It may have been deleted or belong to another workspace.`,
+      ),
     );
     if (parseRoute().run) history.replaceState(null, "", routeHash(State.view));
     return;
@@ -997,10 +1047,10 @@ async function saveRunDetail(ev, id) {
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
-    Utils.toast(`保存失败：${res.error}`);
+    Utils.toast(L(`保存失败：${res.error}`, `Save failed: ${res.error}`));
     return;
   }
-  Utils.toast("已保存状态与结论");
+  Utils.toast(L("已保存状态与结论", "Saved status & summary"));
   refreshAll();
 }
 
@@ -1055,11 +1105,11 @@ function renderCurrentView() {
 function renderLiveView(root) {
   const cfg = State.liveConfig;
   const controls = State.runs.length
-    ? `<label class="field">X 轴 <select id="liveXAxis" data-testid="live-x-axis">${X_AXES.map(([v, l]) => opt(v, l, v === cfg.xAxis)).join("")}</select></label>
-       <label class="field">平滑 <input id="liveEma" type="range" min="0" max="0.95" step="0.05" value="${cfg.ema}" data-testid="live-ema" aria-describedby="liveEmaVal" /><output id="liveEmaVal">${cfg.ema.toFixed(2)}</output></label>
-       <label class="field"><input id="liveLogY" type="checkbox" ${cfg.logY ? "checked" : ""} data-testid="live-logy" /> 对数 Y</label>`
+    ? `<label class="field">${L("X 轴", "X Axis")} <select id="liveXAxis" data-testid="live-x-axis">${xAxes().map(([v, l]) => opt(v, l, v === cfg.xAxis)).join("")}</select></label>
+       <label class="field">${L("平滑", "Smooth")} <input id="liveEma" type="range" min="0" max="0.95" step="0.05" value="${cfg.ema}" data-testid="live-ema" aria-describedby="liveEmaVal" /><output id="liveEmaVal">${cfg.ema.toFixed(2)}</output></label>
+       <label class="field"><input id="liveLogY" type="checkbox" ${cfg.logY ? "checked" : ""} data-testid="live-logy" /> ${L("对数 Y", "Log Y")}</label>`
     : "";
-  root.innerHTML = `${viewHeader("实况", controls, State.runs.length ? runCountSummary(State.runs) : "")}<div id="liveBody"></div>`;
+  root.innerHTML = `${viewHeader(L("实况", "Live"), controls, State.runs.length ? runCountSummary(State.runs) : "")}<div id="liveBody"></div>`;
   $("liveXAxis")?.addEventListener("change", (ev) => {
     cfg.xAxis = ev.target.value;
     renderLiveBody();
@@ -1087,18 +1137,18 @@ function refreshLiveView() {
 function liveEmptyHtml() {
   const ws = esc(State.activeWorkspace);
   return `<div class="card empty-guide" data-testid="live-empty">
-    <h2 class="card-title">「${ws}」还没有实验</h2>
-    <p>在训练脚本里加几行，曲线就会实时出现在这里：</p>
+    <h2 class="card-title">${L(`「${ws}」还没有实验`, `No runs in "${ws}" yet`)}</h2>
+    <p>${L("在训练脚本里加几行，曲线就会实时出现在这里：", "Add a few lines to your training script and live curves appear here automatically:")}</p>
     <pre class="diff-block" id="sdkSnippet">import research_sdk as lab
 
 run = lab.init(project="${ws}", name="baseline-s0", group="baseline",
                config={"lr": 3e-4, "seed": 0})
 for step in range(num_steps):
     run.log({"train/loss": loss, "val/acc": acc}, step=step)
-run.finish(summary="一句话结论")</pre>
+run.finish(summary="${L("一句话结论", "One-line takeaway")}")</pre>
     <div class="controls-row">
-      <button type="button" class="btn btn-xs" data-action="copy-snippet">复制代码</button>
-      <button type="button" class="btn btn-ghost btn-xs" data-action="seed-demo" data-testid="seed-demo">载入演示数据</button>
+      <button type="button" class="btn btn-xs" data-action="copy-snippet">${L("复制代码", "Copy Snippet")}</button>
+      <button type="button" class="btn btn-ghost btn-xs" data-action="seed-demo" data-testid="seed-demo">${L("载入演示数据", "Load Demo Data")}</button>
     </div>
   </div>`;
 }
@@ -1132,17 +1182,17 @@ function telemetryStripHtml() {
     return `<div id="telemetryStrip" hidden></div>`;
   const stats = [
     ["GPU", [t.gpu_name, t.source].filter(Boolean).join(" · ") || "—"],
-    ["利用率", isNum(t.gpu_util) ? `${Math.round(t.gpu_util)}%` : "—"],
+    [L("利用率", "Util"), isNum(t.gpu_util) ? `${Math.round(t.gpu_util)}%` : "—"],
     [
-      "显存",
+      L("显存", "VRAM"),
       `${Utils.fmtNum(t.vram_used_gb, 1)} / ${Utils.fmtNum(t.vram_total_gb, 1)} GB`,
     ],
-    ["磁盘剩余", `${Utils.fmtNum(t.disk_free_gb, 1)} GB`],
+    [L("磁盘剩余", "Disk Free"), `${Utils.fmtNum(t.disk_free_gb, 1)} GB`],
   ];
   if (Number(t.cu_rate) > 0)
-    stats.push(["速率", `${Utils.fmtNum(t.cu_rate, 2)} CU/h`]);
+    stats.push([L("速率", "Burn Rate"), `${Utils.fmtNum(t.cu_rate, 2)} CU/h`]);
   if (Number(t.session_cu) > 0)
-    stats.push(["本次会话", `${Utils.fmtNum(t.session_cu, 2)} CU`]);
+    stats.push([L("本次会话", "Session"), `${Utils.fmtNum(t.session_cu, 2)} CU`]);
   const diag = State.telemetry.diagnosis;
   const diagHtml =
     diag && !["healthy", "ok"].includes(diag.status)
@@ -1150,7 +1200,7 @@ function telemetryStripHtml() {
       : "";
   const ageHtml =
     age > 90
-      ? `<span class="stale">遥测停在 ${Utils.fmtAgo(t.ts)}</span>`
+      ? `<span class="stale">${L(`遥测停在 ${Utils.fmtAgo(t.ts)}`, `Telemetry stalled ${Utils.fmtAgo(t.ts)}`)}</span>`
       : `<span class="meta">${Utils.fmtAgo(t.ts)}</span>`;
   const statHtml = stats
     .map(
@@ -1158,7 +1208,7 @@ function telemetryStripHtml() {
         `<span class="stat"><span class="meta">${k}</span><b>${esc(v)}</b></span>`,
     )
     .join("");
-  return `<div id="telemetryStrip" class="telemetry" role="group" aria-label="GPU 遥测" data-testid="telemetry">${statHtml}${diagHtml}${ageHtml}</div>`;
+  return `<div id="telemetryStrip" class="telemetry" role="group" aria-label="${L("GPU 遥测", "GPU Telemetry")}" data-testid="telemetry">${statHtml}${diagHtml}${ageHtml}</div>`;
 }
 
 function runChipsHtml() {
@@ -1172,7 +1222,9 @@ function runChipsHtml() {
     .map((r) => {
       const on = cfg.activeRuns.has(r.id);
       const status =
-        r.status === "running" ? `<span class="status-dot">运行中</span>` : "";
+        r.status === "running"
+          ? `<span class="status-dot">${L("运行中", "Running")}</span>`
+          : "";
       return `<button type="button" class="run-chip" aria-pressed="${on}" data-action="toggle-live-run" data-arg="${esc(r.id)}" title="${esc(`${r.name} · ${r.status}`)}"><span class="legend-swatch" style="background:${State.runColors[r.id]}"></span>${esc(r.name)}${status}</button>`;
     })
     .join("");
@@ -1181,10 +1233,10 @@ function runChipsHtml() {
     `<button type="button" class="btn btn-ghost btn-xs" data-action="pick-live-runs" data-arg="${arg}">${label}</button>`;
   return `<div class="card" data-testid="live-runs">
     <div class="card-header">
-      <h2 class="card-title">曲线中的 run <span class="meta">${cfg.activeRuns.size} / ${runs.length}</span></h2>
-      <div class="controls-row">${hasRunning ? pick("running", "只看运行中") : ""}${pick("all", "全选")}${pick("none", "清空")}</div>
+      <h2 class="card-title">${L("曲线中的 run", "Runs on Chart")} <span class="meta">${cfg.activeRuns.size} / ${runs.length}</span></h2>
+      <div class="controls-row">${hasRunning ? pick("running", L("只看运行中", "Running Only")) : ""}${pick("all", L("全选", "All"))}${pick("none", L("清空", "Clear"))}</div>
     </div>
-    <div class="run-chips" role="group" aria-label="选择要绘制的 run">${chips}</div>
+    <div class="run-chips" role="group" aria-label="${L("选择要绘制的 run", "Select runs to plot")}">${chips}</div>
   </div>`;
 }
 
@@ -1217,6 +1269,7 @@ function groupKeysBySection(keys) {
 
 function liveSectionHtml(name, keys) {
   const open = !State.liveConfig.collapsed.has(name);
+  const displayName = name === OTHER_SECTION ? L("其他", "Other") : name;
   const cards = keys
     .map(
       (key) => `<div class="card" data-testid="chart-${esc(key)}">
@@ -1226,14 +1279,16 @@ function liveSectionHtml(name, keys) {
     )
     .join("");
   return `<details class="metric-section" data-section="${esc(name)}"${open ? " open" : ""}>
-    <summary>${esc(name)} <span class="meta">${keys.length} 个指标</span></summary>
+    <summary>${esc(displayName)} <span class="meta">${L(`${keys.length} 个指标`, `${keys.length} ${keys.length === 1 ? "metric" : "metrics"}`)}</span></summary>
     <div class="chart-grid">${cards}</div>
   </details>`;
 }
 
 function renderLiveCharts(host, res) {
   if (!res) {
-    host.innerHTML = emptyCard("在上方选择至少一个 run 以绘制曲线。");
+    host.innerHTML = emptyCard(
+      L("在上方选择至少一个 run 以绘制曲线。", "Select at least one run above to plot curves."),
+    );
     return;
   }
   if (!res.ok) {
@@ -1243,7 +1298,10 @@ function renderLiveCharts(host, res) {
   const bySeries = groupBy(res.series || [], (s) => s.key);
   if (!bySeries.size) {
     host.innerHTML = emptyCard(
-      `所选 run 在「${esc(axisLabel(State.liveConfig.xAxis))}」上还没有数据点。换一个 X 轴，或等待训练脚本调用 <code>run.log()</code>。`,
+      L(
+        `所选 run 在「${esc(axisLabel(State.liveConfig.xAxis))}」上还没有数据点。换一个 X 轴，或等待训练脚本调用 <code>run.log()</code>。`,
+        `Selected runs have no points along "${esc(axisLabel(State.liveConfig.xAxis))}" yet. Switch X axis or wait for <code>run.log()</code>.`,
+      ),
     );
     return;
   }
@@ -1284,17 +1342,22 @@ function drawLiveChart(box, key, series) {
     ema: cfg.ema,
     logY: cfg.logY,
     xLabel: axisLabel(cfg.xAxis),
-    ariaLabel: `${key} 随 ${axisLabel(cfg.xAxis)} 变化`,
+    ariaLabel: L(
+      `${key} 随 ${axisLabel(cfg.xAxis)} 变化`,
+      `${key} vs ${axisLabel(cfg.xAxis)}`,
+    ),
   });
 }
 
 async function seedDemo() {
   const res = await Utils.api("/api/demo", { method: "POST", body: "{}" });
   if (!res.ok) {
-    Utils.toast(`载入演示数据失败：${res.error}`);
+    Utils.toast(
+      L(`载入演示数据失败：${res.error}`, `Failed to load demo data: ${res.error}`),
+    );
     return;
   }
-  Utils.toast("已载入演示数据");
+  Utils.toast(L("已载入演示数据", "Demo data loaded"));
   refreshAll();
 }
 
@@ -1340,9 +1403,17 @@ function statusOptionsHtml() {
     (s) => counts.has(s) || s === cfg.status,
   );
   return [
-    opt("", `全部状态（${State.runs.length}）`, !cfg.status),
+    opt(
+      "",
+      L(`全部状态（${State.runs.length}）`, `All Statuses (${State.runs.length})`),
+      !cfg.status,
+    ),
     ...statuses.map((s) =>
-      opt(s, `${s}（${counts.get(s)?.length || 0}）`, s === cfg.status),
+      opt(
+        s,
+        L(`${s}（${counts.get(s)?.length || 0}）`, `${s} (${counts.get(s)?.length || 0})`),
+        s === cfg.status,
+      ),
     ),
   ].join("");
 }
@@ -1352,29 +1423,29 @@ function runsToolbarHtml() {
   const domains = [...new Set(State.runs.map((r) => r.domain || "general"))];
   const domainSel =
     domains.length > 1
-      ? `<label class="field"><span class="sr-only">领域</span><select id="runsDomain" data-testid="runs-domain">${opt("", "全部领域", !cfg.domain)}${domains.map((d) => opt(d, d, d === cfg.domain)).join("")}</select></label>`
+      ? `<label class="field"><span class="sr-only">${L("领域", "Domain")}</span><select id="runsDomain" data-testid="runs-domain">${opt("", L("全部领域", "All Domains"), !cfg.domain)}${domains.map((d) => opt(d, d, d === cfg.domain)).join("")}</select></label>`
       : "";
   const groupToggle = hasMultiSeedGroups()
-    ? `<label class="field"><input id="runsGroup" type="checkbox" ${cfg.groupBy ? "checked" : ""} data-testid="runs-group" /> 按 group 合并 seed</label>`
+    ? `<label class="field"><input id="runsGroup" type="checkbox" ${cfg.groupBy ? "checked" : ""} data-testid="runs-group" /> ${L("按 group 合并 seed", "Group by seed")}</label>`
     : "";
-  return `<input id="runsQuery" type="search" placeholder="搜索名称、group、标签、结论" value="${esc(cfg.query)}" aria-label="搜索 run" data-testid="runs-search" />
+  return `<input id="runsQuery" type="search" placeholder="${L("搜索名称、group、标签、结论", "Search name, group, tags, summary")}" value="${esc(cfg.query)}" aria-label="${L("搜索 run", "Search runs")}" data-testid="runs-search" />
     ${domainSel}
-    <label class="field"><span class="sr-only">状态</span><select id="runsStatus" data-testid="runs-status">${statusOptionsHtml()}</select></label>
+    <label class="field"><span class="sr-only">${L("状态", "Status")}</span><select id="runsStatus" data-testid="runs-status">${statusOptionsHtml()}</select></label>
     ${groupToggle}
-    <details class="menu"><summary class="btn btn-xs" data-testid="runs-columns">指标列</summary><div class="menu-panel" id="runsColsPanel"></div></details>
-    <details class="menu"><summary class="btn btn-xs" data-testid="runs-export">导出</summary><div class="menu-panel">
-      <button type="button" class="btn btn-ghost btn-xs" data-action="export-latex" data-testid="export-latex">LaTeX 表格</button>
+    <details class="menu"><summary class="btn btn-xs" data-testid="runs-columns">${L("指标列", "Columns")}</summary><div class="menu-panel" id="runsColsPanel"></div></details>
+    <details class="menu"><summary class="btn btn-xs" data-testid="runs-export">${L("导出", "Export")}</summary><div class="menu-panel">
+      <button type="button" class="btn btn-ghost btn-xs" data-action="export-latex" data-testid="export-latex">${L("LaTeX 表格", "LaTeX Table")}</button>
       <button type="button" class="btn btn-ghost btn-xs" data-action="show-tsv" data-testid="export-tsv">results.tsv</button>
     </div></details>`;
 }
 
 function renderRunsView(root) {
   if (!State.runs.length) {
-    root.innerHTML = `${viewHeader("实验")}${emptyCard("这个工作区还没有 run。到「实况」查看接入 SDK 的示例代码，或用右上角「导入」载入历史日志。", "runs-empty")}`;
+    root.innerHTML = `${viewHeader(L("实验", "Runs"))}${emptyCard(L("这个工作区还没有 run。到「实况」查看接入 SDK 的示例代码，或用右上角「导入」载入历史日志。", 'No runs in this workspace yet. Check "Live" for an SDK snippet or click "Import" above to load existing logs.'), "runs-empty")}`;
     return;
   }
   const cfg = State.runsConfig;
-  root.innerHTML = `${viewHeader("实验", runsToolbarHtml(), runCountSummary(State.runs))}<div id="runsSelection"></div><div id="runsTable"></div>`;
+  root.innerHTML = `${viewHeader(L("实验", "Runs"), runsToolbarHtml(), runCountSummary(State.runs))}<div id="runsSelection"></div><div id="runsTable"></div>`;
   $("runsQuery").addEventListener("input", (ev) => {
     cfg.query = ev.target.value;
     drawRunsTable();
@@ -1510,14 +1581,14 @@ function runRowHtml(run, cols, best, layout, member = false) {
     ? `${esc(run.git_commit.slice(0, 7))}${run.git_dirty ? " *" : ""}`
     : "—";
   return `<tr data-run-id="${esc(run.id)}" class="${sel ? "selected" : ""}${member ? " member-row" : ""}">
-    <td><input type="checkbox" data-action="select-run" data-arg="${esc(run.id)}" ${sel ? "checked" : ""} aria-label="选择 ${esc(run.name)}" /></td>
+    <td><input type="checkbox" data-action="select-run" data-arg="${esc(run.id)}" ${sel ? "checked" : ""} aria-label="${L(`选择 ${esc(run.name)}`, `Select ${esc(run.name)}`)}" /></td>
     <td><button type="button" class="link-btn" data-action="open-run" data-arg="${esc(run.id)}">${esc(run.name)}</button>${sub ? `<span class="cell-sub">${sub}</span>` : ""}</td>
     <td>${Utils.statusPill(run.status)}</td>
     ${layout.showDomain ? `<td>${esc(run.domain || "general")}</td>` : ""}
     ${cols.map((k) => metricTd(metrics[k], best[k])).join("")}
     <td class="num" data-duration-run="${esc(run.id)}">${Utils.fmtDur(Utils.runDuration(run))}</td>
     ${layout.showCompute ? `<td>${computeCell(run)}</td>` : ""}
-    ${layout.showGit ? `<td class="mono" title="${run.git_dirty ? "有未提交修改" : ""}">${git}</td>` : ""}
+    ${layout.showGit ? `<td class="mono" title="${run.git_dirty ? L("有未提交修改", "Uncommitted changes") : ""}">${git}</td>` : ""}
     <td class="wrap">${esc(run.summary || "")}</td>
   </tr>`;
 }
@@ -1546,8 +1617,8 @@ function groupRowHtml(row, cols, best, layout) {
   const selCount = ids.filter((id) => State.selectedRunIds.has(id)).length;
   const expanded = State.runsConfig.expanded.has(row.id);
   const head = `<tr class="group-row">
-    <td><input type="checkbox" data-action="select-group" data-arg="${esc(row.id)}" ${selCount === ids.length ? "checked" : ""} data-indeterminate="${selCount > 0 && selCount < ids.length}" aria-label="选择 ${esc(row.id)} 的全部 seed" /></td>
-    <td><button type="button" class="link-btn" data-action="toggle-group" data-arg="${esc(row.id)}" aria-expanded="${expanded}">${expanded ? "▾" : "▸"} ${esc(row.id)}</button><span class="cell-sub">${ids.length} 个 seed · 均值 ± 标准差</span></td>
+    <td><input type="checkbox" data-action="select-group" data-arg="${esc(row.id)}" ${selCount === ids.length ? "checked" : ""} data-indeterminate="${selCount > 0 && selCount < ids.length}" aria-label="${L(`选择 ${esc(row.id)} 的全部 seed`, `Select all seeds in ${esc(row.id)}`)}" /></td>
+    <td><button type="button" class="link-btn" data-action="toggle-group" data-arg="${esc(row.id)}" aria-expanded="${expanded}">${expanded ? "▾" : "▸"} ${esc(row.id)}</button><span class="cell-sub">${L(`${ids.length} 个 seed · 均值 ± 标准差`, `${ids.length} seeds · Mean ± Std`)}</span></td>
     <td>${statusSummaryHtml(row.runs)}</td>
     ${layout.showDomain ? `<td>${esc(row.runs[0].domain || "general")}</td>` : ""}
     ${cols.map((k) => groupMetricTd(row.stats[k], best, k)).join("")}
@@ -1581,10 +1652,10 @@ function drawRunsTable() {
     runs.length > 0 && runs.every((r) => State.selectedRunIds.has(r.id));
   const someSel = runs.some((r) => State.selectedRunIds.has(r.id));
   const head = `<tr>
-    <th><input type="checkbox" data-action="select-all-runs" ${allSel ? "checked" : ""} data-indeterminate="${someSel && !allSel}" aria-label="全选当前筛选结果" /></th>
-    ${sortTh("名称", "name")}${sortTh("状态", "status")}${layout.showDomain ? "<th>领域</th>" : ""}
+    <th><input type="checkbox" data-action="select-all-runs" ${allSel ? "checked" : ""} data-indeterminate="${someSel && !allSel}" aria-label="${L("全选当前筛选结果", "Select all filtered runs")}" /></th>
+    ${sortTh(L("名称", "Name"), "name")}${sortTh(L("状态", "Status"), "status")}${layout.showDomain ? `<th>${L("领域", "Domain")}</th>` : ""}
     ${cols.map((k) => sortTh(k, `m:${k}`, true)).join("")}
-    ${sortTh("时长", "duration", true)}${layout.showCompute ? "<th>算力</th>" : ""}${layout.showGit ? "<th>Git</th>" : ""}<th>结论</th>
+    ${sortTh(L("时长", "Duration"), "duration", true)}${layout.showCompute ? `<th>${L("算力", "Compute")}</th>` : ""}${layout.showGit ? "<th>Git</th>" : ""}<th>${L("结论", "Summary")}</th>
   </tr>`;
   const body = rows
     .map((row) =>
@@ -1595,7 +1666,7 @@ function drawRunsTable() {
     .join("");
   host.innerHTML = runs.length
     ? `<div class="table-wrap"><table class="data-table" data-testid="runs-table"><thead>${head}</thead><tbody>${body}</tbody></table></div>`
-    : emptyCard("没有符合筛选条件的 run。");
+    : emptyCard(L("没有符合筛选条件的 run。", "No runs match the current filters."));
   host.querySelectorAll('[data-indeterminate="true"]').forEach((cb) => {
     cb.indeterminate = true;
   });
@@ -1614,7 +1685,7 @@ function drawColsPanel(runs, cols) {
             `<label><input type="checkbox" value="${esc(k)}" ${cols.includes(k) ? "checked" : ""} /> <span class="mono">${esc(k)}</span></label>`,
         )
         .join("")
-    : `<p class="meta">暂无数值指标</p>`;
+    : `<p class="meta">${L("暂无数值指标", "No numeric metrics")}</p>`;
   panel.onchange = () => {
     State.runsConfig.metricCols = [
       ...panel.querySelectorAll("input:checked"),
@@ -1632,12 +1703,12 @@ function drawSelectionBar() {
     return;
   }
   host.innerHTML = `<div class="selection-bar" data-testid="runs-selection">
-    <strong>已选 ${n} 个 run</strong>
-    <button type="button" class="btn btn-xs" data-action="diff-runs" ${n < 2 ? 'disabled title="至少选择 2 个 run"' : ""}>对比配置与代码</button>
-    <button type="button" class="btn btn-xs" data-action="live-selected">在实况中查看</button>
-    <label class="field">标记为 <select id="bulkStatus" data-testid="runs-bulk-status">${opt("", "选择状态…", true)}${Utils.RUN_STATUSES.map((s) => opt(s, s, false)).join("")}</select></label>
-    <button type="button" class="btn btn-danger btn-xs" data-action="delete-runs">删除</button>
-    <button type="button" class="btn btn-ghost btn-xs" data-action="clear-selection">取消选择</button>
+    <strong>${L(`已选 ${n} 个 run`, `${n} selected`)}</strong>
+    <button type="button" class="btn btn-xs" data-action="diff-runs" ${n < 2 ? `disabled title="${L("至少选择 2 个 run", "Select at least 2 runs")}"` : ""}>${L("对比配置与代码", "Compare Config & Code")}</button>
+    <button type="button" class="btn btn-xs" data-action="live-selected">${L("在实况中查看", "View in Live")}</button>
+    <label class="field">${L("标记为", "Set status")} <select id="bulkStatus" data-testid="runs-bulk-status">${opt("", L("选择状态…", "Select status…"), true)}${Utils.RUN_STATUSES.map((s) => opt(s, s, false)).join("")}</select></label>
+    <button type="button" class="btn btn-danger btn-xs" data-action="delete-runs">${L("删除", "Delete")}</button>
+    <button type="button" class="btn btn-ghost btn-xs" data-action="clear-selection">${L("取消选择", "Clear")}</button>
   </div>`;
   $("bulkStatus").addEventListener("change", (ev) =>
     bulkSetStatus(ev.target.value),
@@ -1663,8 +1734,14 @@ async function bulkSetStatus(status) {
   const failed = results.filter((r) => !r.ok).length;
   Utils.toast(
     failed
-      ? `${ids.length - failed} 个已更新，${failed} 个失败`
-      : `已将 ${ids.length} 个 run 标记为 ${status}`,
+      ? L(
+          `${ids.length - failed} 个已更新，${failed} 个失败`,
+          `Updated ${ids.length - failed}, failed ${failed}`,
+        )
+      : L(
+          `已将 ${ids.length} 个 run 标记为 ${status}`,
+          `Marked ${ids.length} run(s) as ${status}`,
+        ),
   );
   refreshAll();
 }
@@ -1672,16 +1749,19 @@ async function bulkSetStatus(status) {
 async function deleteSelectedRuns() {
   const ids = [...State.selectedRunIds];
   const ok = await confirmAction(
-    "删除 run",
-    `将永久删除 ${ids.length} 个 run 及其指标、样本和报告，无法恢复。`,
-    `删除 ${ids.length} 个 run`,
+    L("删除 run", "Delete Runs"),
+    L(
+      `将永久删除 ${ids.length} 个 run 及其指标、样本和报告，无法恢复。`,
+      `Permanently delete ${ids.length} run(s) along with their metrics, samples, and reports? This cannot be undone.`,
+    ),
+    L(`删除 ${ids.length} 个 run`, `Delete ${ids.length} Run(s)`),
   );
   if (!ok) return;
   await Promise.all(
     ids.map((id) => Utils.api(`/api/runs/${enc(id)}`, { method: "DELETE" })),
   );
   State.selectedRunIds.clear();
-  Utils.toast(`已删除 ${ids.length} 个 run`);
+  Utils.toast(L(`已删除 ${ids.length} 个 run`, `Deleted ${ids.length} run(s)`));
   refreshAll();
 }
 
@@ -1713,7 +1793,7 @@ async function openDiffModal() {
   const ids = [...State.selectedRunIds];
   const res = await Utils.api(`/api/diff?run_ids=${enc(ids.join(","))}`);
   if (!res.ok) {
-    Utils.toast(`对比失败：${res.error}`);
+    Utils.toast(L(`对比失败：${res.error}`, `Diff failed: ${res.error}`));
     return;
   }
   const runs = res.runs || [];
@@ -1722,7 +1802,7 @@ async function openDiffModal() {
   const commits = runs
     .map(
       (r) =>
-        `${esc(r.name)}：<code>${esc((r.git_commit || "无记录").slice(0, 10))}</code>`,
+        `${esc(r.name)}${L("：", ": ")}<code>${esc((r.git_commit || L("无记录", "none")).slice(0, 10))}</code>`,
     )
     .join(" · ");
   const diffs = runs.filter((r) => res.git_diffs?.[r.id]);
@@ -1733,14 +1813,14 @@ async function openDiffModal() {
       )
     : "";
   openModal(
-    `对比 ${runs.length} 个 run`,
-    `<h4>不同的配置（${changedCount} 项）</h4>
-    ${diffTableHtml(res.changed_config, runs, "参数") || `<p class="meta">所选 run 的配置完全一致。</p>`}
+    L(`对比 ${runs.length} 个 run`, `Compare ${runs.length} Runs`),
+    `<h4>${L(`不同的配置（${changedCount} 项）`, `Changed Config (${changedCount})`)}</h4>
+    ${diffTableHtml(res.changed_config, runs, L("参数", "Param")) || `<p class="meta">${L("所选 run 的配置完全一致。", "Selected runs have identical configs.")}</p>`}
     ${sendBtn ? `<div class="modal-actions">${sendBtn}</div>` : ""}
-    ${Object.keys(res.changed_env || {}).length ? `<h4>不同的运行环境</h4>${diffTableHtml(res.changed_env, runs, "环境")}` : ""}
-    ${common.length ? `<details><summary class="meta">相同的配置（${common.length} 项）</summary>${kvTable(common.map(([k, v]) => [k, fmtVal(v)]))}</details>` : ""}
-    <h4>代码版本</h4><p class="meta">${commits}</p>
-    ${diffs.length ? diffs.map((r) => `<h4>${esc(r.name)} 的未提交改动</h4>${Utils.renderGitDiff(res.git_diffs[r.id])}`).join("") : `<p class="meta">这些 run 都没有记录未提交的代码改动。</p>`}`,
+    ${Object.keys(res.changed_env || {}).length ? `<h4>${L("不同的运行环境", "Changed Environment")}</h4>${diffTableHtml(res.changed_env, runs, L("环境", "Env"))}` : ""}
+    ${common.length ? `<details><summary class="meta">${L(`相同的配置（${common.length} 项）`, `Shared Config (${common.length})`)}</summary>${kvTable(common.map(([k, v]) => [k, fmtVal(v)]))}</details>` : ""}
+    <h4>${L("代码版本", "Git Commits")}</h4><p class="meta">${commits}</p>
+    ${diffs.length ? diffs.map((r) => `<h4>${L(`${esc(r.name)} 的未提交改动`, `Uncommitted Diff — ${esc(r.name)}`)}</h4>${Utils.renderGitDiff(res.git_diffs[r.id])}`).join("") : `<p class="meta">${L("这些 run 都没有记录未提交的代码改动。", "No uncommitted git diffs recorded for these runs.")}</p>`}`,
     "diff",
   );
 }
@@ -1765,15 +1845,17 @@ async function exportLatex() {
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
-    Utils.toast(`导出失败：${res.error}`);
+    Utils.toast(L(`导出失败：${res.error}`, `Export failed: ${res.error}`));
     return;
   }
-  const scope = State.selectedRunIds.size ? "所选" : "当前筛选的";
+  const scope = State.selectedRunIds.size
+    ? L("所选", "Selected")
+    : L("当前筛选的", "Filtered");
   openModal(
-    "LaTeX 表格",
-    `<p class="meta">${scope} ${runs.length} 个 run × ${metrics.length} 个指标（与表格中的指标列一致）。booktabs 格式，按指标方向自动加粗最优、下划线次优${cfg.groupBy ? "；已按 group 输出均值 ± 标准差" : ""}。</p>
+    L("LaTeX 表格", "LaTeX Table"),
+    `<p class="meta">${L(`${scope} ${runs.length} 个 run × ${metrics.length} 个指标（与表格中的指标列一致）。booktabs 格式，按指标方向自动加粗最优、下划线次优${cfg.groupBy ? "；已按 group 输出均值 ± 标准差" : ""}。`, `${scope} ${runs.length} run(s) × ${metrics.length} metric(s) matching visible columns. booktabs format with bold best & underlined runner-up${cfg.groupBy ? "; aggregated by group (Mean ± Std)" : ""}.`)}</p>
     <textarea id="latexOut" rows="14" readonly data-testid="latex-output">${esc(res.latex)}</textarea>
-    <div class="modal-actions"><button type="button" class="btn btn-primary btn-xs" data-action="copy-field" data-arg="latexOut">复制</button></div>`,
+    <div class="modal-actions"><button type="button" class="btn btn-primary btn-xs" data-action="copy-field" data-arg="latexOut">${L("复制", "Copy")}</button></div>`,
     "latex",
   );
 }
@@ -1781,14 +1863,16 @@ async function exportLatex() {
 async function showResultsTsv() {
   const res = await Utils.api("/api/results_tsv");
   if (!res.ok) {
-    Utils.toast(`读取 results.tsv 失败：${res.error}`);
+    Utils.toast(
+      L(`读取 results.tsv 失败：${res.error}`, `Failed to load results.tsv: ${res.error}`),
+    );
     return;
   }
   openModal(
     "results.tsv",
     `<p class="meta mono">${esc(res.path)}</p>
     <pre class="diff-block" id="tsvOut">${esc(res.content)}</pre>
-    <div class="modal-actions"><button type="button" class="btn btn-primary btn-xs" data-action="copy-field" data-arg="tsvOut">复制</button></div>`,
+    <div class="modal-actions"><button type="button" class="btn btn-primary btn-xs" data-action="copy-field" data-arg="tsvOut">${L("复制", "Copy")}</button></div>`,
     "tsv",
   );
 }
@@ -1808,7 +1892,7 @@ function evidenceRuns(idea) {
 function ideaFilterSeg() {
   const counts = groupBy(State.ideas, (i) => i.status);
   const items = [
-    ["all", "全部", State.ideas.length],
+    ["all", L("全部", "All"), State.ideas.length],
     ...Utils.IDEA_STATUSES.map((s) => [s, s, counts.get(s)?.length || 0]),
   ];
   const buttons = items
@@ -1817,24 +1901,26 @@ function ideaFilterSeg() {
         `<button type="button" aria-pressed="${State.ideaFilter === v}" data-action="idea-filter" data-arg="${v}">${l}<span class="count">${n}</span></button>`,
     )
     .join("");
-  return `<div class="seg" role="group" aria-label="按状态筛选假设" data-testid="idea-filter">${buttons}</div>`;
+  return `<div class="seg" role="group" aria-label="${L("按状态筛选假设", "Filter ideas by status")}" data-testid="idea-filter">${buttons}</div>`;
 }
 
 function renderIdeasView(root) {
-  const controls = `${State.ideas.length ? ideaFilterSeg() : ""}<button type="button" class="btn btn-primary btn-xs" data-action="new-idea" data-testid="idea-new">新建假设</button>`;
+  const controls = `${State.ideas.length ? ideaFilterSeg() : ""}<button type="button" class="btn btn-primary btn-xs" data-action="new-idea" data-testid="idea-new">${L("新建假设", "New Idea")}</button>`;
   const header = viewHeader(
-    "假设",
+    L("假设", "Ideas"),
     controls,
-    State.ideas.length ? `${State.ideas.length} 个假设` : "",
+    State.ideas.length
+      ? L(`${State.ideas.length} 个假设`, `${State.ideas.length} ${State.ideas.length === 1 ? "idea" : "ideas"}`)
+      : "",
   );
   if (!State.ideas.length) {
-    root.innerHTML = `${header}${emptyCard("还没有假设。每个假设写清楚可被证伪的 kill test，训练时用 <code>idea_id</code> 关联 run，证据会自动汇总到这里。", "ideas-empty")}`;
+    root.innerHTML = `${header}${emptyCard(L("还没有假设。每个假设写清楚可被证伪的 kill test，训练时用 <code>idea_id</code> 关联 run，证据会自动汇总到这里。", "No hypotheses yet. Write a falsifiable kill test for each idea and pass <code>idea_id</code> when logging runs to collect evidence here."), "ideas-empty")}`;
     return;
   }
   if (!State.ideas.some((i) => i.id === State.selectedIdeaId))
     State.selectedIdeaId = State.ideas[0].id;
   root.innerHTML = `${header}<div class="split">
-    <nav aria-label="假设列表"><ul class="idea-list" id="ideaList"></ul></nav>
+    <nav aria-label="${L("假设列表", "Ideas list")}"><ul class="idea-list" id="ideaList"></ul></nav>
     <section id="ideaDetail"></section>
   </div>`;
   drawIdeaList();
@@ -1893,7 +1979,10 @@ async function mountIdeaEditor(idea, body) {
     editor = await MdEditor.create(host, {
       value: body,
       minHeight: 360,
-      placeholder: "笔记（Markdown）。输入 @ 可引用 run",
+      placeholder: L(
+        "笔记（Markdown）。输入 @ 可引用 run",
+        "Notes (Markdown). Type @ to link a run",
+      ),
       hints: [runHint()],
       onInput: () => {
         if (IdeaEditor.instance === editor) onIdeaInput(idea);
@@ -1901,7 +1990,7 @@ async function mountIdeaEditor(idea, body) {
     });
   } catch (err) {
     if (token === IdeaEditor.token)
-      host.innerHTML = `<p class="meta">笔记编辑器加载失败：${esc(err.message)}。刷新页面重试；已保存的笔记不受影响。</p>`;
+      host.innerHTML = `<p class="meta">${L(`笔记编辑器加载失败：${esc(err.message)}。刷新页面重试；已保存的笔记不受影响。`, `Failed to load note editor: ${esc(err.message)}. Reload to retry; saved notes are intact.`)}</p>`;
     return;
   }
   if (token !== IdeaEditor.token) {
@@ -1927,11 +2016,12 @@ function ideaBody(idea) {
 function ideaItemHtml(idea) {
   const current = idea.id === State.selectedIdeaId;
   const draft = State.ideaDrafts.has(draftKey(idea.id))
-    ? `<span class="pill pill-amber">未保存</span>`
+    ? `<span class="pill pill-amber">${L("未保存", "Unsaved")}</span>`
     : "";
+  const rc = evidenceRuns(idea).length;
   return `<li><button type="button" class="idea-item" aria-current="${current}" data-action="select-idea" data-arg="${esc(idea.id)}">
     <div class="title">${esc(idea.title || idea.id)}</div>
-    <div class="meta-row"><span class="meta mono">${esc(idea.id)}</span>${Utils.statusPill(idea.status)}<span class="meta">${evidenceRuns(idea).length} 个 run</span>${draft}</div>
+    <div class="meta-row"><span class="meta mono">${esc(idea.id)}</span>${Utils.statusPill(idea.status)}<span class="meta">${L(`${rc} 个 run`, `${rc} ${rc === 1 ? "run" : "runs"}`)}</span>${draft}</div>
   </button></li>`;
 }
 
@@ -1943,7 +2033,7 @@ function drawIdeaList() {
   );
   host.innerHTML = list.length
     ? list.map(ideaItemHtml).join("")
-    : `<li class="meta">没有状态为 ${esc(State.ideaFilter)} 的假设。</li>`;
+    : `<li class="meta">${L(`没有状态为 ${esc(State.ideaFilter)} 的假设。`, `No ideas with status "${esc(State.ideaFilter)}".`)}</li>`;
 }
 
 function papersHtml(papers) {
@@ -1953,34 +2043,34 @@ function papersHtml(papers) {
       (p) =>
         `<a href="${esc(p.url || "#")}" target="_blank" rel="noopener">${esc(p.title || p.url)}</a>`,
     )
-    .join("；");
-  return `<p class="meta">文献：${links}</p>`;
+    .join(L("；", "; "));
+  return `<p class="meta">${L("文献：", "Papers: ")}${links}</p>`;
 }
 
 function ideaFormHtml(idea, d) {
   const dirty = State.ideaDrafts.has(draftKey(idea.id));
   return `<form id="ideaForm" class="card" data-testid="idea-form" autocomplete="off">
     <div class="idea-fields">
-      <label><span class="sr-only">标题</span><input type="text" name="title" value="${esc(d.title || "")}" placeholder="一句话陈述一个可被证伪的假设" data-testid="idea-title" /></label>
-      <label class="field">状态 <select name="status" data-testid="idea-status">${Utils.IDEA_STATUSES.map((s) => opt(s, s, s === d.status)).join("")}</select></label>
-      <label class="field">领域 <select name="domain">${DOMAINS.map((x) => opt(x, x, x === d.domain)).join("")}</select></label>
+      <label><span class="sr-only">${L("标题", "Title")}</span><input type="text" name="title" value="${esc(d.title || "")}" placeholder="${L("一句话陈述一个可被证伪的假设", "State a falsifiable hypothesis in one sentence")}" data-testid="idea-title" /></label>
+      <label class="field">${L("状态", "Status")} <select name="status" data-testid="idea-status">${Utils.IDEA_STATUSES.map((s) => opt(s, s, s === d.status)).join("")}</select></label>
+      <label class="field">${L("领域", "Domain")} <select name="domain">${DOMAINS.map((x) => opt(x, x, x === d.domain)).join("")}</select></label>
     </div>
-    <label class="block-label">Kill test（满足即判定假设不成立）<input class="kill-test" type="text" name="kill_test" value="${esc(d.kill_test || "")}" placeholder="例如：3 个 seed 下 plain-56 的训练误差不高于 plain-20" data-testid="idea-kill-test" /></label>
+    <label class="block-label">${L("Kill test（满足即判定假设不成立）", "Kill test (falsification criterion)")}<input class="kill-test" type="text" name="kill_test" value="${esc(d.kill_test || "")}" placeholder="${L("例如：3 个 seed 下 plain-56 的训练误差不高于 plain-20", "e.g. Across 3 seeds, plain-56 train error is not higher than plain-20")}" data-testid="idea-kill-test" /></label>
     ${papersHtml(d.papers || idea.papers)}
-    <div class="card-header"><h2 class="card-title">证据</h2><span class="meta">关联到 ${esc(idea.id)} 的 run</span></div>
+    <div class="card-header"><h2 class="card-title">${L("证据", "Evidence")}</h2><span class="meta">${L(`关联到 ${esc(idea.id)} 的 run`, `Runs linked to ${esc(idea.id)}`)}</span></div>
     <div id="ideaEvidence" data-testid="idea-evidence"></div>
     <div class="card-header">
-      <h2 class="card-title">笔记</h2>
+      <h2 class="card-title">${L("笔记", "Notes")}</h2>
       <div class="controls-row">
-        <input type="text" id="arxivInput" placeholder="arXiv 编号或链接" aria-label="arXiv 编号或链接" />
-        <button type="button" class="btn btn-xs" data-action="insert-arxiv">插入引用</button>
+        <input type="text" id="arxivInput" placeholder="${L("arXiv 编号或链接", "arXiv ID or URL")}" aria-label="${L("arXiv 编号或链接", "arXiv ID or URL")}" />
+        <button type="button" class="btn btn-xs" data-action="insert-arxiv">${L("插入引用", "Insert Citation")}</button>
       </div>
     </div>
-    <div class="idea-body-editor" id="ideaBodyEditor" role="group" aria-label="笔记（Markdown，输入 @ 可引用 run）" data-testid="idea-body"></div>
+    <div class="idea-body-editor" id="ideaBodyEditor" role="group" aria-label="${L("笔记（Markdown，输入 @ 可引用 run）", "Notes (Markdown, type @ to link runs)")}" data-testid="idea-body"></div>
     <div class="modal-actions">
-      <span class="meta" id="ideaDirtyNote" role="status">${dirty ? "有未保存的修改" : ""}</span>
-      <button type="button" class="btn btn-danger btn-xs" data-action="delete-idea" data-arg="${esc(idea.id)}">删除</button>
-      <button type="submit" class="btn btn-primary btn-xs" data-testid="idea-save">保存</button>
+      <span class="meta" id="ideaDirtyNote" role="status">${dirty ? L("有未保存的修改", "Unsaved changes") : ""}</span>
+      <button type="button" class="btn btn-danger btn-xs" data-action="delete-idea" data-arg="${esc(idea.id)}">${L("删除", "Delete")}</button>
+      <button type="submit" class="btn btn-primary btn-xs" data-testid="idea-save">${L("保存", "Save")}</button>
     </div>
   </form>`;
 }
@@ -1991,7 +2081,7 @@ function drawIdeaDetail() {
   destroyIdeaEditor();
   const idea = State.ideas.find((i) => i.id === State.selectedIdeaId);
   if (!idea) {
-    host.innerHTML = emptyCard("在左侧选择一个假设。");
+    host.innerHTML = emptyCard(L("在左侧选择一个假设。", "Select an idea on the left."));
     return;
   }
   const draft = State.ideaDrafts.get(draftKey(idea.id));
@@ -2038,7 +2128,7 @@ function onIdeaInput(idea) {
   const key = draftKey(idea.id);
   const wasDirty = State.ideaDrafts.has(key);
   State.ideaDrafts.set(key, collectIdeaForm(idea));
-  $("ideaDirtyNote").textContent = "有未保存的修改";
+  $("ideaDirtyNote").textContent = L("有未保存的修改", "Unsaved changes");
   if (!wasDirty) drawIdeaList();
 }
 
@@ -2054,30 +2144,43 @@ async function saveIdea(idea) {
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
-    Utils.toast(`保存失败：${res.error}。修改仍保留在页面里，可稍后重试。`);
+    Utils.toast(
+      L(
+        `保存失败：${res.error}。修改仍保留在页面里，可稍后重试。`,
+        `Save failed: ${res.error}. Your edits remain on the page; retry shortly.`,
+      ),
+    );
     return;
   }
   State.ideaDrafts.delete(draftKey(idea.id));
   const note = $("ideaDirtyNote");
-  if (note) note.textContent = "已保存";
-  Utils.toast(`已保存 ${idea.id}`);
+  if (note) note.textContent = L("已保存", "Saved");
+  Utils.toast(L(`已保存 ${idea.id}`, `Saved ${idea.id}`));
   refreshAll();
 }
 
 async function createIdea() {
   const payload = {
-    title: "未命名假设",
+    title: L("未命名假设", "Untitled Hypothesis"),
     status: "backlog",
     domain: workspaceMeta().default_domain || "general",
     kill_test: "",
-    body: "## 动机\n\n## 方法\n\n## 预期结果\n\n## 实验记录\n- 引用 run：@run_id\n",
+    body: L(
+      "## 动机\n\n## 方法\n\n## 预期结果\n\n## 实验记录\n- 引用 run：@run_id\n",
+      "## Motivation\n\n## Method\n\n## Expected Outcome\n\n## Experiment Log\n- Link run: @run_id\n",
+    ),
   };
   const res = await Utils.api("/api/ideas", {
     method: "POST",
     body: JSON.stringify(payload),
   });
   if (!res.ok || !res.idea) {
-    Utils.toast(`新建失败：${res.error || "服务器未返回假设"}`);
+    Utils.toast(
+      L(
+        `新建失败：${res.error || "服务器未返回假设"}`,
+        `Create failed: ${res.error || "server returned no idea"}`,
+      ),
+    );
     return;
   }
   State.selectedIdeaId = res.idea.id;
@@ -2093,14 +2196,17 @@ async function createIdea() {
 
 async function deleteIdea(id) {
   const ok = await confirmAction(
-    "删除假设",
-    `将删除 ${id}.md，关联 run 不受影响。`,
-    "删除",
+    L("删除假设", "Delete Idea"),
+    L(
+      `将删除 ${id}.md，关联 run 不受影响。`,
+      `Delete ${id}.md? Linked runs will not be affected.`,
+    ),
+    L("删除", "Delete"),
   );
   if (!ok) return;
   const res = await Utils.api(`/api/ideas/${enc(id)}`, { method: "DELETE" });
   if (!res.ok) {
-    Utils.toast(`删除失败：${res.error}`);
+    Utils.toast(L(`删除失败：${res.error}`, `Delete failed: ${res.error}`));
     return;
   }
   State.ideaDrafts.delete(draftKey(id));
@@ -2119,11 +2225,13 @@ async function insertArxiv() {
     body: JSON.stringify({ url: value }),
   });
   if (!res.ok) {
-    Utils.toast(`获取文献失败：${res.error}`);
+    Utils.toast(
+      L(`获取文献失败：${res.error}`, `Failed to fetch arXiv paper: ${res.error}`),
+    );
     return;
   }
   const authors = res.authors || [];
-  const who = `${authors.slice(0, 3).join(", ")}${authors.length > 3 ? " 等" : ""}`;
+  const who = `${authors.slice(0, 3).join(", ")}${authors.length > 3 ? L(" 等", " et al.") : ""}`;
   const quote = `\n\n> **${res.title}** (${res.published}) — ${who}\n> ${res.url}\n`;
   const draft = collectIdeaForm(idea);
   draft.body += quote;
@@ -2136,7 +2244,9 @@ async function insertArxiv() {
     ...collectIdeaForm(idea),
     papers: draft.papers,
   });
-  Utils.toast(`已插入 ${res.arxiv_id}，保存后生效`);
+  Utils.toast(
+    L(`已插入 ${res.arxiv_id}，保存后生效`, `Inserted ${res.arxiv_id} — save to persist`),
+  );
 }
 
 function selectIdea(id) {
@@ -2148,7 +2258,7 @@ function selectIdea(id) {
 
 function evidenceRunTable(runs, cols) {
   const best = bestValues(runs, cols, (r, k) => runMetrics(r)[k]);
-  const head = `<tr><th>Run</th><th>状态</th>${cols.map((k) => `<th class="num">${esc(k)}</th>`).join("")}<th>结论</th></tr>`;
+  const head = `<tr><th>Run</th><th>${L("状态", "Status")}</th>${cols.map((k) => `<th class="num">${esc(k)}</th>`).join("")}<th>${L("结论", "Summary")}</th></tr>`;
   const body = runs
     .map((r) => {
       const m = runMetrics(r);
@@ -2180,7 +2290,7 @@ function evidenceGroupTable(groups, cols) {
         : `<span class="cell-sub">n=1</span>`;
     return `<td class="num${s.mean === best[k] ? " best" : ""}">${Utils.fmtNum(s.mean)}${ci}</td>`;
   };
-  const head = `<tr><th>Group</th><th class="num">n</th><th>状态</th>${cols.map((k) => `<th class="num">${esc(k)}</th>`).join("")}</tr>`;
+  const head = `<tr><th>Group</th><th class="num">n</th><th>${L("状态", "Status")}</th>${cols.map((k) => `<th class="num">${esc(k)}</th>`).join("")}</tr>`;
   const body = rows
     .map(
       (row) =>
@@ -2188,7 +2298,7 @@ function evidenceGroupTable(groups, cols) {
     )
     .join("");
   return `<div class="table-wrap"><table class="data-table"><thead>${head}</thead><tbody>${body}</tbody></table></div>
-    <p class="meta">每格为均值，下方为 95% 置信区间（t 分布，按 seed 数计算）。</p>`;
+    <p class="meta">${L("每格为均值，下方为 95% 置信区间（t 分布，按 seed 数计算）。", "Each cell shows mean with 95% confidence interval (t-distribution across seeds) below.")}</p>`;
 }
 
 function drawEvidence(idea) {
@@ -2196,7 +2306,7 @@ function drawEvidence(idea) {
   if (!host) return;
   const runs = evidenceRuns(idea);
   if (!runs.length) {
-    host.innerHTML = `<p class="meta">还没有关联的 run。训练时传入 <code>lab.init(..., idea_id="${esc(idea.id)}")</code>，run 会自动出现在这里。</p>`;
+    host.innerHTML = `<p class="meta">${L(`还没有关联的 run。训练时传入 <code>lab.init(..., idea_id="${esc(idea.id)}")</code>，run 会自动出现在这里。`, `No linked runs yet. Pass <code>lab.init(..., idea_id="${esc(idea.id)}")</code> in training to link runs here.`)}</p>`;
     return;
   }
   const cols = distinctMetricKeys(
@@ -2221,7 +2331,7 @@ function renderLlmView(root) {
     (r) => r.domain === "llm" || sampleRuns.has(r.id),
   );
   if (!runs.length) {
-    root.innerHTML = `${viewHeader("LLM")}${emptyCard('这个工作区没有 LLM run。用 <code>lab.init(domain="llm")</code> 记录微调或评测实验。')}`;
+    root.innerHTML = `${viewHeader("LLM")}${emptyCard(L('这个工作区没有 LLM run。用 <code>lab.init(domain="llm")</code> 记录微调或评测实验。', 'No LLM runs in this workspace. Log fine-tuning or eval runs with <code>lab.init(domain="llm")</code>.'))}`;
     return;
   }
   root.innerHTML = `${viewHeader("LLM", "", runCountSummary(runs))}
@@ -2261,7 +2371,7 @@ function drawBenchMatrix(runs) {
     ),
   ].sort();
   if (!cols.length) {
-    host.innerHTML = `<h2 class="card-title">评测榜单</h2><p class="meta">还没有评测结果。用 <code>run.log_benchmark("gsm8k", {"acc": 0.42})</code> 上报后会形成对比矩阵。</p>`;
+    host.innerHTML = `<h2 class="card-title">${L("评测榜单", "Benchmark Matrix")}</h2><p class="meta">${L('还没有评测结果。用 <code>run.log_benchmark("gsm8k", {"acc": 0.42})</code> 上报后会形成对比矩阵。', 'No benchmark scores yet. Log results via <code>run.log_benchmark("gsm8k", {"acc": 0.42})</code> to build the comparison matrix.')}</p>`;
     return;
   }
   const baseId = ensureBaseline(runs);
@@ -2271,7 +2381,9 @@ function drawBenchMatrix(runs) {
     .map((r) => {
       const m = runMetrics(r);
       const tag =
-        r.id === baseId ? ` <span class="pill pill-outline">基线</span>` : "";
+        r.id === baseId
+          ? ` <span class="pill pill-outline">${L("基线", "Baseline")}</span>`
+          : "";
       const cells = cols
         .map((k) => {
           const v = m[k];
@@ -2283,11 +2395,11 @@ function drawBenchMatrix(runs) {
     })
     .join("");
   host.innerHTML = `<div class="card-header">
-      <h2 class="card-title">评测榜单</h2>
-      <label class="field">基线 <select id="llmBaseline" data-testid="llm-baseline">${runs.map((r) => opt(r.id, r.name, r.id === baseId)).join("")}</select></label>
+      <h2 class="card-title">${L("评测榜单", "Benchmark Matrix")}</h2>
+      <label class="field">${L("基线", "Baseline")} <select id="llmBaseline" data-testid="llm-baseline">${runs.map((r) => opt(r.id, r.name, r.id === baseId)).join("")}</select></label>
     </div>
-    <div class="table-wrap"><table class="data-table"><thead><tr><th>Run</th><th>状态</th>${cols.map((k) => `<th class="num">${esc(k)}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table></div>
-    <p class="meta">小字为相对基线的差值，绿色表示更好（按指标方向判断）。</p>`;
+    <div class="table-wrap"><table class="data-table"><thead><tr><th>Run</th><th>${L("状态", "Status")}</th>${cols.map((k) => `<th class="num">${esc(k)}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table></div>
+    <p class="meta">${L("小字为相对基线的差值，绿色表示更好（按指标方向判断）。", "Subscript shows delta vs. baseline; green indicates improvement according to metric direction.")}</p>`;
   $("llmBaseline").addEventListener("change", (ev) => {
     State.llmConfig.baselineId = ev.target.value;
     drawBenchMatrix(runs);
@@ -2319,24 +2431,26 @@ function ensureSamplePair(runIds) {
 
 function scorePill(sample) {
   if (!sample || !isNum(sample.score)) return "";
-  if (sample.score === 1) return `<span class="pill pill-green">正确</span>`;
-  if (sample.score === 0) return `<span class="pill pill-red">错误</span>`;
+  if (sample.score === 1)
+    return `<span class="pill pill-green">${L("正确", "Pass")}</span>`;
+  if (sample.score === 0)
+    return `<span class="pill pill-red">${L("错误", "Fail")}</span>`;
   return `<span class="pill pill-outline">score ${Utils.fmtNum(sample.score, 3)}</span>`;
 }
 
 function sampleSideHtml(side, run, sample, diffText) {
   if (!sample)
-    return `<div class="card"><div class="card-header"><strong>${esc(run?.name || "—")}</strong></div><p class="meta">这个 run 没有该样本。</p></div>`;
+    return `<div class="card"><div class="card-header"><strong>${esc(run?.name || "—")}</strong></div><p class="meta">${L("这个 run 没有该样本。", "No output logged for this sample.")}</p></div>`;
   const tags = (sample.tags || []).length
-    ? `<div class="meta">标签：${sample.tags.map(esc).join(", ")}</div>`
+    ? `<div class="meta">${L("标签：", "Tags: ")}${sample.tags.map(esc).join(", ")}</div>`
     : "";
   return `<div class="card" data-testid="sample-${side}">
     <div class="card-header"><strong>${esc(run?.name || sample.run_id)}</strong><span class="controls-row"><span class="meta">step ${esc(sample.step)}</span>${scorePill(sample)}</span></div>
     <div class="sample-output">${diffText}</div>
     ${tags}
     <div class="controls-row sample-note">
-      <input type="text" id="sampleNote-${side}" value="${esc(sample.note || "")}" placeholder="标注（例如：算术错误）" aria-label="${esc(run?.name || "")} 的样本标注" />
-      <button type="button" class="btn btn-xs" data-action="save-sample-note" data-arg="${esc(sample.id)}|${side}">保存标注</button>
+      <input type="text" id="sampleNote-${side}" value="${esc(sample.note || "")}" placeholder="${L("标注（例如：算术错误）", "Annotation (e.g. arithmetic slip)")}" aria-label="${L(`${esc(run?.name || "")} 的样本标注`, `Note for ${esc(run?.name || "")}`)}" />
+      <button type="button" class="btn btn-xs" data-action="save-sample-note" data-arg="${esc(sample.id)}|${side}">${L("保存标注", "Save Note")}</button>
     </div>
   </div>`;
 }
@@ -2354,7 +2468,7 @@ function sampleKeysFor(samples, index) {
 function drawSampleCompare(samples) {
   const host = $("llmSamples");
   if (!samples.length) {
-    host.innerHTML = `<h2 class="card-title">生成样本对比</h2><p class="meta">还没有文本样本。用 <code>run.log_sample(sample_key="q_001", modality="text", prompt=..., output=..., score=1)</code> 记录逐题生成结果。</p>`;
+    host.innerHTML = `<h2 class="card-title">${L("生成样本对比", "Generation Diff")}</h2><p class="meta">${L('还没有文本样本。用 <code>run.log_sample(sample_key="q_001", modality="text", prompt=..., output=..., score=1)</code> 记录逐题生成结果。', 'No text samples yet. Log per-item generations with <code>run.log_sample(sample_key="q_001", modality="text", prompt=..., output=..., score=1)</code>.')}</p>`;
     return;
   }
   const cfg = State.llmConfig;
@@ -2368,11 +2482,11 @@ function drawSampleCompare(samples) {
       .map((id) => opt(id, runById(id)?.name || id, id === selected))
       .join("");
   host.innerHTML = `<div class="card-header">
-      <h2 class="card-title">生成样本对比</h2>
+      <h2 class="card-title">${L("生成样本对比", "Generation Diff")}</h2>
       <div class="controls-row">
-        <label class="field">左 <select id="llmLeft" data-testid="llm-left">${runOpts(cfg.leftId)}</select></label>
-        <label class="field">右 <select id="llmRight" data-testid="llm-right">${runOpts(cfg.rightId)}</select></label>
-        <label class="field"><input type="checkbox" id="llmDiffOnly" ${cfg.diffOnly ? "checked" : ""} /> 只看得分不同（${diffCount}）</label>
+        <label class="field">${L("左", "Left")} <select id="llmLeft" data-testid="llm-left">${runOpts(cfg.leftId)}</select></label>
+        <label class="field">${L("右", "Right")} <select id="llmRight" data-testid="llm-right">${runOpts(cfg.rightId)}</select></label>
+        <label class="field"><input type="checkbox" id="llmDiffOnly" ${cfg.diffOnly ? "checked" : ""} /> ${L(`只看得分不同（${diffCount}）`, `Score diffs only (${diffCount})`)}</label>
       </div>
     </div>
     <div id="llmSampleBody"></div>`;
@@ -2396,7 +2510,7 @@ function drawSampleBody(keys, index, rerender) {
   const host = $("llmSampleBody");
   const cfg = State.llmConfig;
   if (!keys.length) {
-    host.innerHTML = `<p class="meta">两个 run 在所有样本上得分相同。</p>`;
+    host.innerHTML = `<p class="meta">${L("两个 run 在所有样本上得分相同。", "Both runs scored identically across all samples.")}</p>`;
     return;
   }
   const i = keys.indexOf(cfg.sampleKey);
@@ -2411,10 +2525,10 @@ function drawSampleBody(keys, index, rerender) {
         };
   const prompt = (left || right)?.prompt || "";
   host.innerHTML = `<div class="controls-row sample-nav">
-      <button type="button" class="btn btn-xs" data-action="sample-step" data-arg="-1" ${i <= 0 ? "disabled" : ""}>上一个</button>
-      <select id="llmSampleKey" aria-label="样本" data-testid="llm-sample-key">${keys.map((k) => opt(k, k, k === cfg.sampleKey)).join("")}</select>
+      <button type="button" class="btn btn-xs" data-action="sample-step" data-arg="-1" ${i <= 0 ? "disabled" : ""}>${L("上一个", "Prev")}</button>
+      <select id="llmSampleKey" aria-label="${L("样本", "Sample")}" data-testid="llm-sample-key">${keys.map((k) => opt(k, k, k === cfg.sampleKey)).join("")}</select>
       <span class="meta">${i + 1} / ${keys.length}</span>
-      <button type="button" class="btn btn-xs" data-action="sample-step" data-arg="1" ${i >= keys.length - 1 ? "disabled" : ""}>下一个</button>
+      <button type="button" class="btn btn-xs" data-action="sample-step" data-arg="1" ${i >= keys.length - 1 ? "disabled" : ""}>${L("下一个", "Next")}</button>
     </div>
     ${prompt ? `<div class="prompt-block"><div class="meta">Prompt</div>${esc(prompt)}</div>` : ""}
     <div class="grid-2">
@@ -2439,7 +2553,14 @@ async function saveSampleNote(arg) {
     method: "PATCH",
     body: JSON.stringify({ note }),
   });
-  Utils.toast(res.ok ? "已保存标注" : `保存失败：${res.error || "样本不存在"}`);
+  Utils.toast(
+    res.ok
+      ? L("已保存标注", "Saved note")
+      : L(
+          `保存失败：${res.error || "样本不存在"}`,
+          `Save failed: ${res.error || "sample not found"}`,
+        ),
+  );
   if (res.ok) {
     const sample = State.samples.find((s) => s.id === id);
     if (sample) sample.note = note;
@@ -2456,7 +2577,7 @@ async function renderCvView(root) {
     (s) => s.modality === "image" && s.file_url,
   );
   if (!runs.length && !images.length) {
-    root.innerHTML = `${viewHeader("CV")}${emptyCard('这个工作区没有 CV run。用 <code>lab.init(domain="cv")</code> 记录视觉实验。')}`;
+    root.innerHTML = `${viewHeader("CV")}${emptyCard(L('这个工作区没有 CV run。用 <code>lab.init(domain="cv")</code> 记录视觉实验。', 'No CV runs in this workspace. Log vision runs with <code>lab.init(domain="cv")</code>.'))}`;
     return;
   }
   const cfg = State.cvConfig;
@@ -2472,22 +2593,23 @@ async function renderCvView(root) {
   const trainKey = pairedTrainKey(cfg.metric, keys);
   const overlay = trainKey && cfg.overlayTrain;
   const controls = keys.length
-    ? `<label class="field">指标 <select id="cvMetric" data-testid="cv-metric">${[
+    ? `<label class="field">${L("指标", "Metric")} <select id="cvMetric" data-testid="cv-metric">${[
         ...keys,
       ]
         .sort(byMetricRank)
         .map((k) => opt(k, k, k === cfg.metric))
         .join("")}</select></label>
-       <label class="field">X 轴 <select id="cvXAxis">${X_AXES.slice(0, 4)
+       <label class="field">${L("X 轴", "X Axis")} <select id="cvXAxis">${xAxes()
+         .slice(0, 4)
          .map(([v, l]) => opt(v, l, v === cfg.xAxis))
          .join("")}</select></label>
-       ${trainKey ? `<label class="field"><input id="cvOverlayTrain" type="checkbox" ${cfg.overlayTrain ? "checked" : ""} data-testid="cv-overlay-train" /> 叠加 ${esc(trainKey)}</label>` : ""}`
+       ${trainKey ? `<label class="field"><input id="cvOverlayTrain" type="checkbox" ${cfg.overlayTrain ? "checked" : ""} data-testid="cv-overlay-train" /> ${L(`叠加 ${esc(trainKey)}`, `Overlay ${esc(trainKey)}`)}</label>` : ""}`
     : "";
   const legendNote = overlay
-    ? `<span class="meta">实线 val · 虚线 train</span>`
+    ? `<span class="meta">${L("实线 val · 虚线 train", "solid: val · dashed: train")}</span>`
     : "";
   root.innerHTML = `${viewHeader("CV", controls, runCountSummary(runs))}
-    ${keys.length ? `<div class="card"><div class="card-header"><h2 class="card-title">${esc(cfg.metric)} ${legendNote}</h2>${svgButton(`cv_${cfg.metric}`)}</div><div class="chart-box" id="cvChart"></div>${images.length ? `<p class="meta">点击曲线可按 step 筛选下方图像样本。</p>` : ""}</div>` : ""}
+    ${keys.length ? `<div class="card"><div class="card-header"><h2 class="card-title">${esc(cfg.metric)} ${legendNote}</h2>${svgButton(`cv_${cfg.metric}`)}</div><div class="chart-box" id="cvChart"></div>${images.length ? `<p class="meta">${L("点击曲线可按 step 筛选下方图像样本。", "Click the curve to filter image samples below by step.")}</p>` : ""}</div>` : ""}
     ${cvReportsHtml(runs)}
     <div id="cvImages"></div>`;
   $("cvMetric")?.addEventListener("change", (ev) => {
@@ -2546,7 +2668,10 @@ function drawCvChart(res, images, trainKey) {
   Charts.renderLineChart($("cvChart"), [...series, ...trainSeries], {
     metricKey: cfg.metric,
     xLabel: axisLabel(cfg.xAxis),
-    ariaLabel: `${cfg.metric} 随 ${axisLabel(cfg.xAxis)} 变化`,
+    ariaLabel: L(
+      `${cfg.metric} 随 ${axisLabel(cfg.xAxis)} 变化`,
+      `${cfg.metric} vs ${axisLabel(cfg.xAxis)}`,
+    ),
     onPointClick,
   });
 }
@@ -2561,7 +2686,7 @@ function cvReportsHtml(runs) {
         `<button type="button" class="btn btn-xs" data-action="open-report" data-arg="${esc(rep.url)}">${esc(rep.title || rep.filename)}</button>`,
     )
     .join("");
-  return `<div class="card"><div class="card-header"><h2 class="card-title">报告</h2><span class="meta">在「报告」中打开</span></div><div class="controls-row">${items}</div></div>`;
+  return `<div class="card"><div class="card-header"><h2 class="card-title">${L("报告", "Reports")}</h2><span class="meta">${L("在「报告」中打开", 'Opens in "Reports"')}</span></div><div class="controls-row">${items}</div></div>`;
 }
 
 function drawCvImages(images) {
@@ -2585,10 +2710,10 @@ function drawCvImages(images) {
   const filter =
     cfg.filterStep === null
       ? ""
-      : `<button type="button" class="btn btn-ghost btn-xs" data-action="cv-clear-step">清除 step ${esc(cfg.filterStep)} 筛选</button>`;
+      : `<button type="button" class="btn btn-ghost btn-xs" data-action="cv-clear-step">${L(`清除 step ${esc(cfg.filterStep)} 筛选`, `Clear step ${esc(cfg.filterStep)} filter`)}</button>`;
   host.innerHTML = `<div class="grid-2">
-      <div class="card"><div class="card-header"><h2 class="card-title">前后对比</h2><select id="cvSliderKey" aria-label="样本">${keys.map((k) => opt(k, k, k === cfg.sliderKey)).join("")}</select></div><div id="cvSlider"></div></div>
-      <div class="card"><div class="card-header"><h2 class="card-title">图像样本（${shown.length}）</h2>${filter}</div><div class="sample-grid">${tiles}</div></div>
+      <div class="card"><div class="card-header"><h2 class="card-title">${L("前后对比", "Before / After")}</h2><select id="cvSliderKey" aria-label="${L("样本", "Sample")}">${keys.map((k) => opt(k, k, k === cfg.sliderKey)).join("")}</select></div><div id="cvSlider"></div></div>
+      <div class="card"><div class="card-header"><h2 class="card-title">${L(`图像样本（${shown.length}）`, `Image Samples (${shown.length})`)}</h2>${filter}</div><div class="sample-grid">${tiles}</div></div>
     </div>`;
   $("cvSliderKey").addEventListener("change", (ev) => {
     cfg.sliderKey = ev.target.value;
@@ -2603,7 +2728,7 @@ function drawCvSlider(images) {
     .filter((s) => s.sample_key === State.cvConfig.sliderKey)
     .sort((a, b) => Number(a.step) - Number(b.step));
   if (list.length < 2) {
-    host.innerHTML = `<p class="meta">同一个样本至少需要两个不同 step 的图像才能对比。</p>`;
+    host.innerHTML = `<p class="meta">${L("同一个样本至少需要两个不同 step 的图像才能对比。", "At least two steps of the same sample are needed for before/after comparison.")}</p>`;
     return;
   }
   const first = list[0];
@@ -2613,7 +2738,7 @@ function drawCvSlider(images) {
       <div class="slider-overlay" id="sliderOverlay" style="width:50%"><img src="${esc(first.file_url)}" alt="step ${esc(first.step)}" /></div>
       <div class="slider-divider" id="sliderDivider" style="left:50%"></div>
     </div>
-    <div class="controls-row"><span class="meta">step ${esc(first.step)}</span><input type="range" id="sliderRange" min="0" max="100" value="50" aria-label="对比分隔位置" /><span class="meta">step ${esc(last.step)}</span></div>`;
+    <div class="controls-row"><span class="meta">step ${esc(first.step)}</span><input type="range" id="sliderRange" min="0" max="100" value="50" aria-label="${L("对比分隔位置", "Comparison split position")}" /><span class="meta">step ${esc(last.step)}</span></div>`;
   const box = $("sliderBox");
   const overlayImg = $("sliderOverlay").querySelector("img");
   overlayImg.style.width = `${box.clientWidth || 520}px`;
@@ -2679,11 +2804,12 @@ function ensureRefGroup(finals) {
 }
 
 function diffCell(diff, lower) {
-  if (!diff) return `<span class="meta">需每组 ≥2 个 seed</span>`;
+  if (!diff)
+    return `<span class="meta">${L("需每组 ≥2 个 seed", "Needs ≥2 seeds/group")}</span>`;
   const good = lower ? diff.diff < 0 : diff.diff > 0;
   const cls = diff.significant ? `delta ${good ? "pos" : "neg"}` : "";
   const sign = diff.diff > 0 ? "+" : "";
-  return `<span class="${cls}">${sign}${Utils.fmtNum(diff.diff, 2)}</span><span class="cell-sub">[${Utils.fmtNum(diff.low, 2)}, ${Utils.fmtNum(diff.high, 2)}] · ${diff.significant ? "显著" : "不显著"}</span>`;
+  return `<span class="${cls}">${sign}${Utils.fmtNum(diff.diff, 2)}</span><span class="cell-sub">[${Utils.fmtNum(diff.low, 2)}, ${Utils.fmtNum(diff.high, 2)}] · ${diff.significant ? L("显著", "sig.") : L("不显著", "n.s.")}</span>`;
 }
 
 function finalTableHtml(finals, refGroup, metric) {
@@ -2698,10 +2824,10 @@ function finalTableHtml(finals, refGroup, metric) {
           ? `[${Utils.fmtNum(d.mean - d.ci, 2)}, ${Utils.fmtNum(d.mean + d.ci, 2)}]`
           : "—";
       const iqmCell = d.iqm_fallback
-        ? `${Utils.fmtNum(d.iqm, 2)}<span class="cell-sub" title="样本数 < 4 时无法去尾，IQM 退回均值">均值 (n&lt;4)</span>`
+        ? `${Utils.fmtNum(d.iqm, 2)}<span class="cell-sub" title="${L("样本数 < 4 时无法去尾，IQM 退回均值", "IQM requires ≥4 samples to trim quartiles; falling back to mean")}">${L("均值 (n&lt;4)", "Mean (n&lt;4)")}</span>`
         : Utils.fmtNum(d.iqm, 2);
       return `<tr>
-        <td><span class="legend-swatch" style="background:${groupColor(g)}"></span> ${esc(g)}${isRef ? ` <span class="pill pill-outline">对照</span>` : ""}</td>
+        <td><span class="legend-swatch" style="background:${groupColor(g)}"></span> ${esc(g)}${isRef ? ` <span class="pill pill-outline">${L("对照", "Ref")}</span>` : ""}</td>
         <td class="num">${d.n}</td>
         <td class="num">${Utils.fmtNum(d.mean, 2)}<span class="cell-sub">± ${Utils.fmtNum(d.std, 2)}</span></td>
         <td class="num">${ci}</td>
@@ -2711,27 +2837,27 @@ function finalTableHtml(finals, refGroup, metric) {
     })
     .join("");
   return `<div class="table-wrap"><table class="data-table" data-testid="rl-final-table">
-    <thead><tr><th>Group</th><th class="num">seed 数</th><th class="num">均值 ± 标准差</th><th class="num">95% CI</th><th class="num">IQM</th><th class="num">相对对照 Δ</th></tr></thead>
+    <thead><tr><th>Group</th><th class="num">${L("seed 数", "Seeds")}</th><th class="num">${L("均值 ± 标准差", "Mean ± Std")}</th><th class="num">95% CI</th><th class="num">IQM</th><th class="num">${L("相对对照 Δ", "Δ vs Ref")}</th></tr></thead>
     <tbody>${rows}</tbody></table></div>
-    <p class="meta">最终值 = 每个 seed 最后 10% 数据点的均值。95% CI 基于 t 分布；Δ 为相对对照组的差值及 Welch 95% CI，区间不含 0 记为显著。seed 数少时结论仅供参考。</p>`;
+    <p class="meta">${L("最终值 = 每个 seed 最后 10% 数据点的均值。95% CI 基于 t 分布；Δ 为相对对照组的差值及 Welch 95% CI，区间不含 0 记为显著。seed 数少时结论仅供参考。", "Final score = mean over the last 10% points per seed. 95% CI uses t-distribution; Δ shows Welch 95% CI vs. reference (sig. if 0 is excluded). Interpret small-n results cautiously.")}</p>`;
 }
 
 function rlControlsHtml(keys) {
   const cfg = State.rlConfig;
-  return `<label class="field">指标 <select id="rlMetric" data-testid="rl-metric">${[
+  return `<label class="field">${L("指标", "Metric")} <select id="rlMetric" data-testid="rl-metric">${[
     ...keys,
   ]
     .sort(byMetricRank)
     .map((k) => opt(k, k, k === cfg.metric))
     .join("")}</select></label>
-    <label class="field">聚合 <select id="rlMode" data-testid="rl-mode">${AGG_MODES.map(([v, l]) => opt(v, l, v === cfg.mode)).join("")}</select></label>
-    <label class="field">X 轴 <select id="rlXAxis">${X_AXES.map(([v, l]) => opt(v, l, v === cfg.xAxis)).join("")}</select></label>`;
+    <label class="field">${L("聚合", "Aggregate")} <select id="rlMode" data-testid="rl-mode">${aggModes().map(([v, l]) => opt(v, l, v === cfg.mode)).join("")}</select></label>
+    <label class="field">${L("X 轴", "X Axis")} <select id="rlXAxis">${xAxes().map(([v, l]) => opt(v, l, v === cfg.xAxis)).join("")}</select></label>`;
 }
 
 async function renderRlView(root) {
   const runs = State.runs.filter((r) => r.domain === "rl");
   if (!runs.length) {
-    root.innerHTML = `${viewHeader("RL")}${emptyCard('这个工作区没有 RL run。用 <code>lab.init(domain="rl", group="ppo-clip0.2")</code> 记录，并为每个 seed 单独开一个 run。')}`;
+    root.innerHTML = `${viewHeader("RL")}${emptyCard(L('这个工作区没有 RL run。用 <code>lab.init(domain="rl", group="ppo-clip0.2")</code> 记录，并为每个 seed 单独开一个 run。', 'No RL runs in this workspace. Log each seed as a separate run with <code>lab.init(domain="rl", group="ppo-clip0.2")</code>.'))}`;
     return;
   }
   const cfg = State.rlConfig;
@@ -2749,15 +2875,15 @@ async function renderRlView(root) {
     (res.series || []).filter((s) => s.key === cfg.metric),
   );
   const refGroup = ensureRefGroup(finals);
-  const modeLabel = AGG_MODES.find(([v]) => v === cfg.mode)?.[1] || cfg.mode;
+  const modeLabel = aggModes().find(([v]) => v === cfg.mode)?.[1] || cfg.mode;
   const iqmFallbackNote =
     cfg.mode === "iqm" &&
     grouped.some((g) => (g.points || []).some((pt) => pt.iqm_fallback))
-      ? "（n < 4 区间已退回均值）"
+      ? L("（n < 4 区间已退回均值）", " (n < 4 bins fall back to mean)")
       : "";
-  root.innerHTML = `${viewHeader("RL", rlControlsHtml(keys), `${runCountSummary(runs)} · ${finals.size} 个 group`)}
-    <div class="card"><div class="card-header"><h2 class="card-title">${esc(cfg.metric)} <span class="meta">实线 + 阴影：${esc(modeLabel)}${iqmFallbackNote}</span></h2>${svgButton(`rl_${cfg.metric}`)}</div><div class="chart-box" id="rlBand"></div></div>
-    <div class="card"><div class="card-header"><h2 class="card-title">最终性能</h2><label class="field">对照组 <select id="rlRef" data-testid="rl-ref">${[
+  root.innerHTML = `${viewHeader("RL", rlControlsHtml(keys), `${runCountSummary(runs)} · ${L(`${finals.size} 个 group`, `${finals.size} ${finals.size === 1 ? "group" : "groups"}`)}`)}
+    <div class="card"><div class="card-header"><h2 class="card-title">${esc(cfg.metric)} <span class="meta">${L(`实线 + 阴影：${esc(modeLabel)}${iqmFallbackNote}`, `Line + band: ${esc(modeLabel)}${iqmFallbackNote}`)}</span></h2>${svgButton(`rl_${cfg.metric}`)}</div><div class="chart-box" id="rlBand"></div></div>
+    <div class="card"><div class="card-header"><h2 class="card-title">${L("最终性能", "Final Performance")}</h2><label class="field">${L("对照组", "Reference")} <select id="rlRef" data-testid="rl-ref">${[
       ...finals.keys(),
     ]
       .sort()
@@ -2772,7 +2898,10 @@ async function renderRlView(root) {
     grouped.map((g) => ({ ...g, color: groupColor(g.group_id) })),
     {
       xLabel: axisLabel(cfg.xAxis),
-      ariaLabel: `${cfg.metric} 多 seed 聚合曲线`,
+      ariaLabel: L(
+        `${cfg.metric} 多 seed 聚合曲线`,
+        `${cfg.metric} multi-seed aggregated curve`,
+      ),
     },
   );
   drawRlBreakdown(res, keys);
@@ -2808,7 +2937,7 @@ function drawRlBreakdown(res, keys) {
       color: Charts.PALETTE[i % Charts.PALETTE.length],
       points: g.band.map((b) => [b.x, b.center]),
     }));
-  host.innerHTML = `<div class="card"><div class="card-header"><h2 class="card-title">奖励分解</h2>
+  host.innerHTML = `<div class="card"><div class="card-header"><h2 class="card-title">${L("奖励分解", "Reward Breakdown")}</h2>
     <label class="field">Group <select id="rlBreakdownGroup">${groups.map((g) => opt(g, g, g === cfg.breakdownGroup)).join("")}</select></label></div>
     <div class="chart-box" id="rlBreakdownChart"></div></div>`;
   $("rlBreakdownGroup").addEventListener("change", (ev) => {
@@ -2817,7 +2946,7 @@ function drawRlBreakdown(res, keys) {
   });
   Charts.renderLineChart($("rlBreakdownChart"), series, {
     xLabel: axisLabel(cfg.xAxis),
-    ariaLabel: "奖励分项曲线",
+    ariaLabel: L("奖励分项曲线", "Reward component curves"),
   });
 }
 
@@ -2856,7 +2985,9 @@ function varyingConfigKeys(runs) {
 }
 
 function directionLabel(key) {
-  return Utils.lowerIsBetter(key) ? "越低越好" : "越高越好";
+  return Utils.lowerIsBetter(key)
+    ? L("越低越好", "lower is better")
+    : L("越高越好", "higher is better");
 }
 
 function ensureSysKeys(keys, scaleKeys) {
@@ -2908,7 +3039,7 @@ function paretoAtSelect(values) {
   const cfg = State.sysConfig;
   if (!values.length) return "";
   const options = [
-    opt("all", "全部", cfg.paretoAt === "all"),
+    opt("all", L("全部", "All"), cfg.paretoAt === "all"),
     ...values.map((v) => opt(String(v), String(v), String(v) === cfg.paretoAt)),
   ].join("");
   return `<label class="field">${esc(cfg.scaleKey)} = <select id="sysParetoAt" data-testid="sys-pareto-at">${options}</select></label>`;
@@ -2928,11 +3059,20 @@ function drawParetoChart(runs) {
       label: r.name,
     })),
     {
-      xLabel: `${cfg.xKey}（${directionLabel(cfg.xKey)}）`,
-      yLabel: `${cfg.yKey}（${directionLabel(cfg.yKey)}）`,
+      xLabel: L(
+        `${cfg.xKey}（${directionLabel(cfg.xKey)}）`,
+        `${cfg.xKey} (${directionLabel(cfg.xKey)})`,
+      ),
+      yLabel: L(
+        `${cfg.yKey}（${directionLabel(cfg.yKey)}）`,
+        `${cfg.yKey} (${directionLabel(cfg.yKey)})`,
+      ),
       xLowerBetter: Utils.lowerIsBetter(cfg.xKey),
       yHigherBetter: !Utils.lowerIsBetter(cfg.yKey),
-      ariaLabel: `${cfg.xKey} 与 ${cfg.yKey} 的 Pareto 前沿`,
+      ariaLabel: L(
+        `${cfg.xKey} 与 ${cfg.yKey} 的 Pareto 前沿`,
+        `Pareto frontier for ${cfg.xKey} vs ${cfg.yKey}`,
+      ),
     },
   );
 }
@@ -2940,7 +3080,7 @@ function drawParetoChart(runs) {
 function renderSysView(root) {
   const runs = State.runs.filter((r) => r.domain === "sys");
   if (!runs.length) {
-    root.innerHTML = `${viewHeader("系统")}${emptyCard('这个工作区没有系统性能 run。用 <code>lab.init(domain="sys")</code> 记录延迟、吞吐和显存。')}`;
+    root.innerHTML = `${viewHeader(L("系统", "Systems"))}${emptyCard(L('这个工作区没有系统性能 run。用 <code>lab.init(domain="sys")</code> 记录延迟、吞吐和显存。', 'No Systems runs in this workspace. Log latency, throughput, and VRAM with <code>lab.init(domain="sys")</code>.'))}`;
     return;
   }
   const keys = metricKeysOf(runs).sort(byMetricRank);
@@ -2950,14 +3090,14 @@ function renderSysView(root) {
   const cfg = State.sysConfig;
   const keySelect = (id, value) =>
     `<select id="${id}">${keys.map((k) => opt(k, k, k === value)).join("")}</select>`;
-  root.innerHTML = `${viewHeader("系统", "", runCountSummary(runs))}
+  root.innerHTML = `${viewHeader(L("系统", "Systems"), "", runCountSummary(runs))}
     <div class="grid-2">
-      <div class="card"><div class="card-header"><h2 class="card-title">Pareto 前沿</h2>
+      <div class="card"><div class="card-header"><h2 class="card-title">${L("Pareto 前沿", "Pareto Frontier")}</h2>
         <div class="controls-row">${paretoAtSelect(paretoValues)}<label class="field">X ${keySelect("sysX", cfg.xKey)}</label><label class="field">Y ${keySelect("sysY", cfg.yKey)}</label>${svgButton("pareto")}</div></div>
         <div class="chart-box" id="sysPareto"></div></div>
       ${scaleKeys.length ? sysScalingCardHtml(scaleKeys, keySelect) : ""}
     </div>
-    <div class="card"><div class="card-header"><h2 class="card-title">全部结果</h2></div>${sysTableHtml(runs, keys)}</div>`;
+    <div class="card"><div class="card-header"><h2 class="card-title">${L("全部结果", "All Results")}</h2></div>${sysTableHtml(runs, keys)}</div>`;
   bindSysControls();
   drawParetoChart(runs);
   if (scaleKeys.length) drawScalingChart(runs);
@@ -2965,16 +3105,16 @@ function renderSysView(root) {
 
 function sysScalingCardHtml(scaleKeys, keySelect) {
   const cfg = State.sysConfig;
-  return `<div class="card"><div class="card-header"><h2 class="card-title">扩展曲线</h2>
+  return `<div class="card"><div class="card-header"><h2 class="card-title">${L("扩展曲线", "Scaling Curves")}</h2>
     <div class="controls-row">
       <label class="field">X <select id="sysScaleKey">${scaleKeys.map((k) => opt(k, k, k === cfg.scaleKey)).join("")}</select></label>
       <label class="field">Y ${keySelect("sysScaleMetric", cfg.scaleMetric)}</label>
       <label class="field"><input type="checkbox" id="sysLogX" ${cfg.scaleLogX ? "checked" : ""} /> log₂ X</label>
-      <label class="field"><input type="checkbox" id="sysLogY" ${cfg.scaleLogY ? "checked" : ""} /> 对数 Y</label>
+      <label class="field"><input type="checkbox" id="sysLogY" ${cfg.scaleLogY ? "checked" : ""} /> ${L("对数 Y", "Log Y")}</label>
       ${svgButton("scaling")}
     </div></div>
     <div class="chart-box" id="sysScaling"></div>
-    <p class="meta">每条线是一个 group；缺失的点通常表示该配置 OOM 或未完成。</p></div>`;
+    <p class="meta">${L("每条线是一个 group；缺失的点通常表示该配置 OOM 或未完成。", "Each line is a group; missing points typically indicate OOM or incomplete runs.")}</p></div>`;
 }
 
 function bindSysControls() {
@@ -3021,7 +3161,10 @@ function drawScalingChart(runs) {
     metricKey: cfg.scaleMetric,
     logY: cfg.scaleLogY,
     xLabel: cfg.scaleLogX ? `log₂(${cfg.scaleKey})` : cfg.scaleKey,
-    ariaLabel: `${cfg.scaleMetric} 随 ${cfg.scaleKey} 的扩展曲线`,
+    ariaLabel: L(
+      `${cfg.scaleMetric} 随 ${cfg.scaleKey} 的扩展曲线`,
+      `${cfg.scaleMetric} scaling over ${cfg.scaleKey}`,
+    ),
   });
 }
 
@@ -3030,7 +3173,7 @@ function sysTableHtml(runs, keys) {
   const cfgCols = varyingConfigKeys(runs);
   const best = bestValues(runs, cols, (r, k) => runMetrics(r)[k]);
   const showGpu = !sharedCompute(runs);
-  const head = `<tr><th>Run</th><th>状态</th>${cfgCols.map((k) => `<th>${esc(k)}</th>`).join("")}${cols.map((k) => `<th class="num">${esc(k)}</th>`).join("")}${showGpu ? "<th>GPU</th>" : ""}<th>结论</th></tr>`;
+  const head = `<tr><th>Run</th><th>${L("状态", "Status")}</th>${cfgCols.map((k) => `<th>${esc(k)}</th>`).join("")}${cols.map((k) => `<th class="num">${esc(k)}</th>`).join("")}${showGpu ? "<th>GPU</th>" : ""}<th>${L("结论", "Summary")}</th></tr>`;
   const body = [...runs]
     .sort(byCreatedDesc)
     .map((r) => {
@@ -3052,13 +3195,15 @@ function openExternal(title, url) {
 }
 
 function toolsMenuHtml() {
-  const presets = TOOL_PRESETS.map(
-    ([name, url, desc]) =>
-      `<button type="button" class="btn btn-ghost btn-xs" data-action="open-tool" data-arg="${esc(url)}" data-title="${esc(name)}" title="${esc(desc)}">${esc(name)} <span class="meta">${esc(url.replace("http://127.0.0.1", ""))}</span></button>`,
-  ).join("");
-  return `<details class="menu"><summary class="btn btn-xs" data-testid="tools-menu">打开外部工具</summary><div class="menu-panel">
+  const presets = toolPresets()
+    .map(
+      ([name, url, desc]) =>
+        `<button type="button" class="btn btn-ghost btn-xs" data-action="open-tool" data-arg="${esc(url)}" data-title="${esc(name)}" title="${esc(desc)}">${esc(name)} <span class="meta">${esc(url.replace("http://127.0.0.1", ""))}</span></button>`,
+    )
+    .join("");
+  return `<details class="menu"><summary class="btn btn-xs" data-testid="tools-menu">${L("打开外部工具", "External Tools")}</summary><div class="menu-panel">
     ${presets}
-    <form id="customToolForm" class="controls-row"><input type="url" name="url" placeholder="http://127.0.0.1:端口" aria-label="自定义工具地址" required /><button type="submit" class="btn btn-xs">打开</button></form>
+    <form id="customToolForm" class="controls-row"><input type="url" name="url" placeholder="${L("http://127.0.0.1:端口", "http://127.0.0.1:port")}" aria-label="${L("自定义工具地址", "Custom tool URL")}" required /><button type="submit" class="btn btn-xs">${L("打开", "Open")}</button></form>
   </div></details>`;
 }
 
@@ -3067,7 +3212,7 @@ function reportItemHtml(rep) {
   const run = runById(rep.run_id);
   return `<li><button type="button" class="idea-item" aria-current="${current}" data-action="select-report" data-arg="${esc(rep.url)}">
     <div class="title">${esc(rep.title || rep.filename)}</div>
-    <div class="meta-row"><span class="meta">${esc(run?.name || rep.run_id || "全局")} · ${Utils.fmtAgo(rep.created_at)}</span></div>
+    <div class="meta-row"><span class="meta">${esc(run?.name || rep.run_id || L("全局", "Global"))} · ${Utils.fmtAgo(rep.created_at)}</span></div>
   </button></li>`;
 }
 
@@ -3078,17 +3223,20 @@ function renderReportsView(root) {
   const active = reps.find((r) => r.url === State.activeReportUrl);
   const body = active
     ? `<div class="split">
-        <nav aria-label="报告列表"><ul class="report-list" id="reportList">${reps.map(reportItemHtml).join("")}</ul></nav>
+        <nav aria-label="${L("报告列表", "Reports list")}"><ul class="report-list" id="reportList">${reps.map(reportItemHtml).join("")}</ul></nav>
         <section class="card">
-          <div class="card-header"><h2 class="card-title">${esc(active.title || active.filename)}</h2><button type="button" class="btn btn-xs" data-action="pop-report">在新窗口打开</button></div>
+          <div class="card-header"><h2 class="card-title">${esc(active.title || active.filename)}</h2><button type="button" class="btn btn-xs" data-action="pop-report">${L("在新窗口打开", "Open in New Tab")}</button></div>
           <iframe class="report-frame" src="${esc(active.url)}" title="${esc(active.title || active.filename)}" data-testid="report-frame"></iframe>
         </section>
       </div>`
     : emptyCard(
-        '还没有 HTML 报告。用 <code>run.log_html("confusion.html", html)</code> 或 MCP 工具 <code>research_publish_html</code> 推送。',
+        L(
+          '还没有 HTML 报告。用 <code>run.log_html("confusion.html", html)</code> 或 MCP 工具 <code>research_publish_html</code> 推送。',
+          'No HTML reports yet. Publish interactive plots with <code>run.log_html("confusion.html", html)</code> or MCP tool <code>research_publish_html</code>.',
+        ),
         "reports-empty",
       );
-  root.innerHTML = `${viewHeader("报告", toolsMenuHtml(), reps.length ? `${reps.length} 份报告` : "")}${body}`;
+  root.innerHTML = `${viewHeader(L("报告", "Reports"), toolsMenuHtml(), reps.length ? L(`${reps.length} 份报告`, `${reps.length} ${reps.length === 1 ? "report" : "reports"}`) : "")}${body}`;
   $("customToolForm").addEventListener("submit", (ev) => {
     ev.preventDefault();
     const url = new FormData(ev.target).get("url");
@@ -3143,23 +3291,23 @@ function fileToBase64(file) {
 function openImportModal() {
   const domain = workspaceMeta().default_domain || "general";
   openModal(
-    "导入实验日志",
+    L("导入实验日志", "Import Experiment Logs"),
     `<form id="importForm" autocomplete="off">
-      ${filePickField({ label: "文件", button: "选择文件", attrs: 'name="file" aria-label="选择日志文件" data-testid="import-file"' })}
-      ${filePickField({ label: "或 TensorBoard 日志目录（每个子目录导入为一个 run，目录名即 run 名称）", button: "选择目录", attrs: 'name="logdir" webkitdirectory multiple aria-label="选择 TensorBoard 日志目录" data-testid="import-logdir"' })}
-      <label class="block-label">或粘贴文本<textarea name="content" rows="5" placeholder="CSV / TSV / JSONL 内容"></textarea></label>
+      ${filePickField({ label: L("文件", "File"), button: L("选择文件", "Choose File"), attrs: `name="file" aria-label="${L("选择日志文件", "Choose log file")}" data-testid="import-file"` })}
+      ${filePickField({ label: L("或 TensorBoard 日志目录（每个子目录导入为一个 run，目录名即 run 名称）", "Or TensorBoard logdir (each subdirectory becomes one run)"), button: L("选择目录", "Choose Folder"), attrs: `name="logdir" webkitdirectory multiple aria-label="${L("选择 TensorBoard 日志目录", "Choose TensorBoard logdir")}" data-testid="import-logdir"` })}
+      <label class="block-label">${L("或粘贴文本", "Or paste text")}<textarea name="content" rows="5" placeholder="${L("CSV / TSV / JSONL 内容", "CSV / TSV / JSONL content")}"></textarea></label>
       <div class="controls-row">
-        <label class="field">格式 <select name="format">${opt("auto", "自动识别", true)}${["csv", "tsv", "jsonl", "tfevents"].map((f) => opt(f, f, false)).join("")}</select></label>
-        <label class="field">领域 <select name="domain">${DOMAINS.map((d) => opt(d, d, d === domain)).join("")}</select></label>
+        <label class="field">${L("格式", "Format")} <select name="format">${opt("auto", L("自动识别", "Auto-detect"), true)}${["csv", "tsv", "jsonl", "tfevents"].map((f) => opt(f, f, false)).join("")}</select></label>
+        <label class="field">${L("领域", "Domain")} <select name="domain">${DOMAINS.map((d) => opt(d, d, d === domain)).join("")}</select></label>
       </div>
       <div class="controls-row">
-        <label class="field field-grow">Run 名称 <input type="text" name="run_name" placeholder="默认使用文件名" data-testid="import-run-name" /></label>
-        <label class="field field-grow">Group <input type="text" name="group_id" placeholder="留空时从 _s1 / _seed1 后缀推断" data-testid="import-group" /></label>
+        <label class="field field-grow">${L("Run 名称", "Run Name")} <input type="text" name="run_name" placeholder="${L("默认使用文件名", "Defaults to filename")}" data-testid="import-run-name" /></label>
+        <label class="field field-grow">Group <input type="text" name="group_id" placeholder="${L("留空时从 _s1 / _seed1 后缀推断", "Auto-inferred from _s1 / _seed1 suffix if blank")}" data-testid="import-group" /></label>
       </div>
-      <p class="meta">导入到工作区「${esc(State.activeWorkspace)}」。已用 SDK 记录过的 run 不要再导入，否则多 seed 聚合会重复计数。</p>
+      <p class="meta">${L(`导入到工作区「${esc(State.activeWorkspace)}」。已用 SDK 记录过的 run 不要再导入，否则多 seed 聚合会重复计数。`, `Imports into workspace "${esc(State.activeWorkspace)}". Avoid re-importing runs already logged via SDK to prevent duplicate seed counts.`)}</p>
       <div class="modal-actions">
-        <button type="button" class="btn" data-action="close-modal">取消</button>
-        <button type="submit" class="btn btn-primary" data-testid="import-submit">导入</button>
+        <button type="button" class="btn" data-action="close-modal">${L("取消", "Cancel")}</button>
+        <button type="submit" class="btn btn-primary" data-testid="import-submit">${L("导入", "Import")}</button>
       </div>
     </form>`,
     "import",
@@ -3171,7 +3319,7 @@ function openImportModal() {
 // The app's WKWebView draws native file buttons in English ("Choose File"), so the visible button is ours.
 function filePickField({ label, button, attrs }) {
   return `<div class="block-label"><span>${label}</span>
-    <label class="file-pick"><input type="file" class="sr-only" ${attrs} /><span class="btn" aria-hidden="true">${button}</span><span class="file-pick-name">未选择</span></label>
+    <label class="file-pick"><input type="file" class="sr-only" ${attrs} /><span class="btn" aria-hidden="true">${button}</span><span class="file-pick-name">${L("未选择", "No file chosen")}</span></label>
   </div>`;
 }
 
@@ -3180,9 +3328,12 @@ function showPickedFiles(ev) {
   if (input.type !== "file") return;
   const files = [...input.files];
   const out = input.parentElement.querySelector(".file-pick-name");
-  if (!files.length) out.textContent = "未选择";
+  if (!files.length) out.textContent = L("未选择", "No file chosen");
   else if (input.webkitdirectory)
-    out.textContent = `${files[0].webkitRelativePath.split("/")[0]} · ${files.length} 个文件`;
+    out.textContent = L(
+      `${files[0].webkitRelativePath.split("/")[0]} · ${files.length} 个文件`,
+      `${files[0].webkitRelativePath.split("/")[0]} · ${files.length} files`,
+    );
   else out.textContent = files.map((f) => f.name).join(", ");
 }
 
@@ -3198,7 +3349,12 @@ async function buildImportPayload(form) {
   const hasFile = file && file.size > 0;
   const text = String(fd.get("content") || "");
   if (!hasFile && !text.trim())
-    return { error: "请选择文件或 TensorBoard 目录，或粘贴日志内容" };
+    return {
+      error: L(
+        "请选择文件或 TensorBoard 目录，或粘贴日志内容",
+        "Choose a file or TensorBoard folder, or paste log text",
+      ),
+    };
   const format =
     fd.get("format") === "auto"
       ? detectFormat(hasFile ? file.name : "", text)
@@ -3206,8 +3362,10 @@ async function buildImportPayload(form) {
   const runName = String(fd.get("run_name") || "").trim();
   if (format === "tfevents" && !runName)
     return {
-      error:
+      error: L(
         "TensorBoard 事件文件名里没有 run 名称：请填写 Run 名称（通常是文件所在目录名），或改选整个日志目录",
+        "TensorBoard event filenames do not include a run name: enter a Run Name or select the logdir folder instead",
+      ),
     };
   const payload = {
     format,
@@ -3223,7 +3381,7 @@ async function buildImportPayload(form) {
 function setImportBusy(form, label) {
   const submit = form.querySelector('[type="submit"]');
   submit.disabled = Boolean(label);
-  submit.textContent = label || "导入";
+  submit.textContent = label || L("导入", "Import");
 }
 
 async function submitImport(ev) {
@@ -3236,18 +3394,28 @@ async function submitImport(ev) {
     Utils.toast(built.error);
     return;
   }
-  setImportBusy(form, "导入中…");
+  setImportBusy(form, L("导入中…", "Importing…"));
   const res = await Utils.api("/api/import", {
     method: "POST",
     body: JSON.stringify(built.payload),
   });
   if (!res.ok) {
     setImportBusy(form, "");
-    Utils.toast(`导入失败：${res.error}。请确认格式选择正确。`);
+    Utils.toast(
+      L(
+        `导入失败：${res.error}。请确认格式选择正确。`,
+        `Import failed: ${res.error}. Check the selected format.`,
+      ),
+    );
     return;
   }
   closeModal();
-  Utils.toast(`已导入 ${res.ingested_points ?? 0} 个指标点`);
+  Utils.toast(
+    L(
+      `已导入 ${res.ingested_points ?? 0} 个指标点`,
+      `Imported ${res.ingested_points ?? 0} metric points`,
+    ),
+  );
   await refreshAll();
   if (res.run?.id) openRun(res.run.id);
 }
@@ -3280,7 +3448,7 @@ async function importTbEntries(form, entries) {
         content_base64: await fileToBase64(file),
       }),
     });
-    if (!res.ok) failed.push(`${name}：${res.error}`);
+    if (!res.ok) failed.push(`${name}: ${res.error}`);
   }
   return { imported: entries.length - failed.length, failed };
 }
@@ -3288,22 +3456,31 @@ async function importTbEntries(form, entries) {
 async function submitDirImport(form, entries) {
   if (!entries.length) {
     Utils.toast(
-      "所选目录里没有 events.out.tfevents.* 文件。请选择 TensorBoard 的 logdir，或其中某个 run 目录。",
+      L(
+        "所选目录里没有 events.out.tfevents.* 文件。请选择 TensorBoard 的 logdir，或其中某个 run 目录。",
+        "No events.out.tfevents.* files found in the selected folder. Pick a TensorBoard logdir or run directory.",
+      ),
     );
     return;
   }
-  setImportBusy(form, `导入中…（${entries.length} 个 run）`);
+  setImportBusy(
+    form,
+    L(`导入中…（${entries.length} 个 run）`, `Importing… (${entries.length} runs)`),
+  );
   const { imported, failed } = await importTbEntries(form, entries);
   if (!imported) {
     setImportBusy(form, "");
-    Utils.toast(`导入失败：${failed[0]}`);
+    Utils.toast(L(`导入失败：${failed[0]}`, `Import failed: ${failed[0]}`));
     return;
   }
   closeModal();
   Utils.toast(
     failed.length
-      ? `已导入 ${imported} 个 run，${failed.length} 个失败（${failed[0]}）`
-      : `已导入 ${imported} 个 run`,
+      ? L(
+          `已导入 ${imported} 个 run，${failed.length} 个失败（${failed[0]}）`,
+          `Imported ${imported} run(s), ${failed.length} failed (${failed[0]})`,
+        )
+      : L(`已导入 ${imported} 个 run`, `Imported ${imported} run(s)`),
   );
   await refreshAll();
   navigate("runs");
@@ -3335,7 +3512,10 @@ const ACTIONS = {
   "copy-field": (id) =>
     Utils.copyText($(id)?.value || $(id)?.textContent || ""),
   "copy-snippet": () =>
-    Utils.copyText($("sdkSnippet")?.textContent || "", "已复制示例代码"),
+    Utils.copyText(
+      $("sdkSnippet")?.textContent || "",
+      L("已复制示例代码", "Copied snippet"),
+    ),
   "seed-demo": () => seedDemo(),
   "export-svg": (name, el) =>
     Charts.exportSvg(el.closest(".card")?.querySelector(".chart-box"), name),
@@ -3408,7 +3588,7 @@ const ACTIONS = {
   },
   "pop-report": () => {
     const rep = State.reports.find((r) => r.url === State.activeReportUrl);
-    openExternal(rep?.title || "HTML 报告", State.activeReportUrl);
+    openExternal(rep?.title || L("HTML 报告", "HTML Report"), State.activeReportUrl);
   },
   "open-tool": (url, el) => openExternal(el.dataset.title, url),
   ...READER_ACTIONS,
@@ -3426,6 +3606,42 @@ function onDocumentClick(ev) {
 // Init
 // ---------------------------------------------------------------------------
 
+function syncRevealButtonLabel() {
+  const btn = $("btnRevealWs");
+  if (!btn) return;
+  if (!hasNativeHost()) {
+    btn.textContent = L("复制路径", "Copy Path");
+    btn.title = L("复制工作区目录路径", "Copy workspace folder path");
+  } else {
+    btn.textContent = L("打开目录", "Reveal");
+    btn.title = L("在 Finder 中打开工作区目录", "Reveal workspace folder in Finder");
+  }
+}
+
+function initLanguage() {
+  const btn = $("btnLangToggle");
+  if (btn) {
+    if (hasNativeHost()) {
+      btn.hidden = true;
+    } else {
+      btn.addEventListener("click", () => I18n.toggle());
+    }
+  }
+  I18n.applyDom();
+  syncRevealButtonLabel();
+  document.addEventListener("epochdesk-lang", () => {
+    syncRevealButtonLabel();
+    refreshConnLabel();
+    renderWorkspacePicker();
+    renderAlertBanner();
+    if (!State.needsReload) renderCurrentView();
+    if ($("modal")?.open) {
+      if (Modal.kind === "run" && Modal.arg) openRunDetail(Modal.arg);
+      else if (Modal.kind === "sync") openSyncModal();
+    }
+  });
+}
+
 function initEvents() {
   document.addEventListener("click", onDocumentClick);
   document.addEventListener("visibilitychange", onVisibilityChange);
@@ -3442,15 +3658,13 @@ function initEvents() {
     if (ev.target === $("modal")) closeModal();
   });
   $("modal").addEventListener("close", onModalClosed);
-  if (!hasNativeHost()) {
-    $("btnRevealWs").textContent = "复制路径";
-    $("btnRevealWs").title = "复制工作区目录路径";
-  }
+  syncRevealButtonLabel();
   setInterval(tickClock, 15000);
 }
 
 async function init() {
   initTheme();
+  initLanguage();
   initEvents();
   const route = parseRoute();
   State.activeWorkspace = route.ws;

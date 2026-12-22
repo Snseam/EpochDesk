@@ -3,6 +3,15 @@
 All notable changes to **EpochDesk** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/) while in `0.x` Technical Preview.
 
+## [Unreleased]
+
+### Added
+- **Full Bilingual Research Cockpit (`zh` / `en`)**:
+  - Added `research_ui/i18n.js` and complete English + Simplified Chinese localization across all 8 Research Cockpit views (`Live`, `Runs`, `Ideas`, `Papers`, `LLM`, `CV`, `RL`, `Systems`, `Reports`) and modals (`Diff`, `LaTeX`, `Import`, `Sync`, `Workspace`, `Run Detail`).
+  - Wired macOS `LanguageManager` (`⌘⇧L` / Settings) directly to embedded `WKWebView` tabs via `window.setEpochDeskLang`, and synced the pinned `Research Cockpit` tab title on language switch.
+  - Added an `EN / 中` toggle button and `?lang=en|zh` query support for standalone browser usage.
+- **GitHub Community Templates**: Added structured Issue forms (`.github/ISSUE_TEMPLATE/bug_report.yml`, `feature_request.yml`, `config.yml`) and a PR verification checklist (`.github/PULL_REQUEST_TEMPLATE.md`).
+
 ## [0.1.1] - 2026-12-21
 
 ### Added

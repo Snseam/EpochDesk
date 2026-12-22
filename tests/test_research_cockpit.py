@@ -216,6 +216,14 @@ def test_full_http_server_sdk_demo_and_wrap(tmp_path):
         assert len(runs) == 1
         assert runs[0]["status"] == "done"
         assert abs(runs[0]["summary_metrics"]["loss"] - 0.41) < 1e-5
+        # 10. Verify bilingual i18n assets are served cleanly
+        index_html = urllib.request.urlopen(f"{base_url}/", timeout=5).read().decode("utf-8")
+        assert '<script src="/i18n.js"></script>' in index_html
+        assert 'data-i18n-en="Live"' in index_html
+        assert 'data-i18n-en="Runs"' in index_html
+        assert 'data-i18n-en="Papers"' in index_html
+        i18n_js = urllib.request.urlopen(f"{base_url}/i18n.js", timeout=5).read().decode("utf-8")
+        assert "window.setEpochDeskLang" in i18n_js
     finally:
         httpd.shutdown()
         httpd.server_close()

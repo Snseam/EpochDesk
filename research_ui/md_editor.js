@@ -46,7 +46,10 @@ const MdEditor = (() => {
         script.remove();
         reject(
           new Error(
-            `无法加载 ${script.src}，请确认 research_ui/vendor/vditor 随 Research Server 一起部署`,
+            L(
+              `无法加载 ${script.src}，请确认 research_ui/vendor/vditor 随 Research Server 一起部署`,
+              `Failed to load ${script.src}. Ensure research_ui/vendor/vditor is deployed with Research Server.`,
+            ),
           ),
         );
       };

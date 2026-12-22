@@ -1,27 +1,34 @@
 /* EpochDesk Research Cockpit: Reader view (PDF + paired Markdown note, highlights, arXiv) */
 
-const READER_DIRS = [
-  ["papers", "论文"],
-  ["notes", "笔记"],
-  ["ideas", "假设"],
-];
+const READER_DIR_KEYS = ["papers", "notes", "ideas"];
+function readerDirs() {
+  return [
+    ["papers", L("论文", "Papers")],
+    ["notes", L("笔记", "Notes")],
+    ["ideas", L("假设", "Ideas")],
+  ];
+}
 const PDFJS_BASE = "/vendor/pdfjs/";
 const READER_MODE_KEY = "epochdesk.reader.mode";
 const READER_INVERT_KEY = "epochdesk.reader.invert";
 const NOTE_SAVE_DELAY = 1200;
 const HIGHLIGHT_COLOR = "#fde047";
-const ARXIV_BUTTON_LABEL = "下载到 papers/";
+const arxivButtonLabel = () => L("下载到 papers/", "Download to papers/");
 
-const NOTE_STATUS = {
-  loading: "读取笔记…",
-  new: "新笔记，输入后自动保存到",
-  saved: "已保存",
-  dirty: "有未保存的修改",
-  saving: "保存中…",
-};
+function noteStatusLabel(kind) {
+  const map = {
+    loading: L("读取笔记…", "Loading note…"),
+    new: L("新笔记，输入后自动保存到", "New note — autosaves to"),
+    saved: L("已保存", "Saved"),
+    dirty: L("有未保存的修改", "Unsaved changes"),
+    saving: L("保存中…", "Saving…"),
+  };
+  return map[kind] || "";
+}
 
 const RD = {
   ws: "",
+  lang: "",
   dir: "papers",
   entries: [],
   treeError: "",
@@ -97,8 +104,8 @@ function resolveNoteLink(notePath, rel) {
 function readerBarHtml() {
   const modes = [
     ["pdf", "PDF"],
-    ["split", "分屏"],
-    ["note", "笔记"],
+    ["split", L("分屏", "Split")],
+    ["note", L("笔记", "Note")],
   ]
     .map(
       ([v, l]) =>
@@ -106,51 +113,53 @@ function readerBarHtml() {
     )
     .join("");
   return `<span class="reader-title mono" id="readerTitle"></span>
-    <div class="seg" role="group" aria-label="布局" id="readerModeSeg" data-testid="reader-mode">${modes}</div>
+    <div class="seg" role="group" aria-label="${L("布局", "Layout")}" id="readerModeSeg" data-testid="reader-mode">${modes}</div>
     <div class="reader-pdf-tools controls-row">
-      <button type="button" class="btn btn-ghost btn-xs" data-action="reader-page" data-arg="-1" aria-label="上一页">‹</button>
-      <label class="field"><span class="sr-only">页码</span><input type="text" inputmode="numeric" id="readerPageInput" size="3" data-testid="reader-page" /> / <span id="readerPageCount">–</span></label>
-      <button type="button" class="btn btn-ghost btn-xs" data-action="reader-page" data-arg="1" aria-label="下一页">›</button>
-      <button type="button" class="btn btn-ghost btn-xs" data-action="reader-zoom" data-arg="out" aria-label="缩小">−</button>
+      <button type="button" class="btn btn-ghost btn-xs" data-action="reader-page" data-arg="-1" aria-label="${L("上一页", "Previous page")}">‹</button>
+      <label class="field"><span class="sr-only">${L("页码", "Page")}</span><input type="text" inputmode="numeric" id="readerPageInput" size="3" data-testid="reader-page" /> / <span id="readerPageCount">–</span></label>
+      <button type="button" class="btn btn-ghost btn-xs" data-action="reader-page" data-arg="1" aria-label="${L("下一页", "Next page")}">›</button>
+      <button type="button" class="btn btn-ghost btn-xs" data-action="reader-zoom" data-arg="out" aria-label="${L("缩小", "Zoom out")}">−</button>
       <span class="meta" id="readerZoom">–</span>
-      <button type="button" class="btn btn-ghost btn-xs" data-action="reader-zoom" data-arg="in" aria-label="放大">+</button>
-      <button type="button" class="btn btn-ghost btn-xs" data-action="reader-zoom" data-arg="fit">适合宽度</button>
-      <button type="button" class="btn btn-ghost btn-xs reader-invert" data-action="reader-invert" aria-pressed="false" title="深色模式下反转 PDF 颜色" data-testid="reader-invert">反色</button>
+      <button type="button" class="btn btn-ghost btn-xs" data-action="reader-zoom" data-arg="in" aria-label="${L("放大", "Zoom in")}">+</button>
+      <button type="button" class="btn btn-ghost btn-xs" data-action="reader-zoom" data-arg="fit">${L("适合宽度", "Fit Width")}</button>
+      <button type="button" class="btn btn-ghost btn-xs reader-invert" data-action="reader-invert" aria-pressed="false" title="${L("深色模式下反转 PDF 颜色", "Invert PDF colors in dark mode")}" data-testid="reader-invert">${L("反色", "Invert")}</button>
     </div>`;
 }
 
 function readerShellHtml() {
-  const tabs = READER_DIRS.map(
-    ([d, label]) =>
-      `<button type="button" aria-pressed="${RD.dir === d}" data-action="reader-dir" data-arg="${d}">${label}</button>`,
-  ).join("");
+  const tabs = readerDirs()
+    .map(
+      ([d, label]) =>
+        `<button type="button" aria-pressed="${RD.dir === d}" data-action="reader-dir" data-arg="${d}">${label}</button>`,
+    )
+    .join("");
   const controls = `<form id="readerArxivForm" class="controls-row" autocomplete="off">
-      <input type="text" id="readerArxivInput" placeholder="arXiv 编号或链接，如 2402.03300" aria-label="arXiv 编号或链接" data-testid="reader-arxiv-input" />
-      <button type="submit" class="btn btn-primary btn-xs" id="readerArxivBtn" data-testid="reader-arxiv-download">${ARXIV_BUTTON_LABEL}</button>
+      <input type="text" id="readerArxivInput" placeholder="${L("arXiv 编号或链接，如 2402.03300", "arXiv ID or URL, e.g. 2402.03300")}" aria-label="${L("arXiv 编号或链接", "arXiv ID or URL")}" data-testid="reader-arxiv-input" />
+      <button type="submit" class="btn btn-primary btn-xs" id="readerArxivBtn" data-testid="reader-arxiv-download">${arxivButtonLabel()}</button>
     </form>`;
   // lang="" on the PDF scroll box: under <html lang="zh-CN"> WebKit resolves
   // the text layer's generic sans-serif to PingFang, while PDF.js sizes each
   // span by measuring Helvetica on a canvas, so selectable text runs ~6% wider
   // than the glyphs. PDF.js clears lang on its own viewer div on load.
-  return `${viewHeader("文献", controls)}
+  return `${viewHeader(L("文献", "Papers"), controls)}
   <div class="reader" id="readerShell" data-mode="empty" data-invert="${readStore(READER_INVERT_KEY, "false") === "true"}" data-testid="reader">
-    <aside class="reader-side card" aria-label="工作区文件">
+    <aside class="reader-side card" aria-label="${L("工作区文件", "Workspace files")}">
       <div class="reader-side-head">
-        <div class="seg" role="group" aria-label="目录" id="readerDirSeg">${tabs}</div>
-        <button type="button" class="btn btn-ghost btn-xs" data-action="reader-reload-tree" title="重新扫描目录" aria-label="重新扫描目录">↻</button>
+        <div class="seg" role="group" aria-label="${L("目录", "Directory")}" id="readerDirSeg">${tabs}</div>
+        <button type="button" class="btn btn-ghost btn-xs" data-action="reader-reload-tree" title="${L("重新扫描目录", "Rescan directory")}" aria-label="${L("重新扫描目录", "Rescan directory")}">↻</button>
       </div>
       <ul class="reader-tree" id="readerTree" data-testid="reader-tree"></ul>
     </aside>
     <section class="reader-main card">
       <div class="reader-bar">${readerBarHtml()}</div>
       <div class="reader-panes">
-        <div class="reader-pdf"><div class="reader-pdf-scroll" id="readerPdfScroll" lang="" tabindex="0" aria-label="PDF 页面"><div class="pdfViewer" id="readerPdfViewer"></div></div></div>
+        <div class="reader-pdf"><div class="reader-pdf-scroll" id="readerPdfScroll" lang="" tabindex="0" aria-label="${L("PDF 页面", "PDF pages")}"><div class="pdfViewer" id="readerPdfViewer"></div></div></div>
         <div class="reader-note">
           <div class="reader-note-status" id="readerNoteStatus" role="status"></div>
           <div class="reader-note-editor" id="readerNoteEditor" data-testid="reader-note"></div>
         </div>
       </div>
-      <div class="reader-empty empty">在左侧选择 PDF 或 Markdown。PDF 旁边同名的 .md 就是它的笔记。<br />在 PDF 上选中文字，可以高亮，或引用到笔记；引用带页码，点击页码能跳回原文。</div>
+      <div class="reader-empty empty">${L("在左侧选择 PDF 或 Markdown。PDF 旁边同名的 .md 就是它的笔记。<br />在 PDF 上选中文字，可以高亮，或引用到笔记；引用带页码，点击页码能跳回原文。", "Select a PDF or Markdown file on the left. A sibling .md file with the same name serves as its linked note.<br />Select text in a PDF to highlight or quote into your note with clickable page anchors.")}</div>
     </section>
     <div class="reader-selbar" id="readerSelBar" hidden></div>
   </div>`;
@@ -191,7 +200,10 @@ function bindReaderShell() {
 function renderReaderView(root) {
   State.viewRefresh = () => {};
   State.viewCleanup = teardownReader;
-  const intact = $("readerShell") && RD.ws === State.activeWorkspace;
+  const intact =
+    $("readerShell") &&
+    RD.ws === State.activeWorkspace &&
+    RD.lang === I18n.getLang();
   if (intact && (!State.readerFile || RD.file === State.readerFile)) return;
   if (intact) {
     openReaderFile(State.readerFile);
@@ -199,8 +211,9 @@ function renderReaderView(root) {
   }
   teardownReader();
   RD.ws = State.activeWorkspace;
+  RD.lang = I18n.getLang();
   const dir = topDir(State.readerFile || "");
-  RD.dir = READER_DIRS.some(([d]) => d === dir) ? dir : "papers";
+  RD.dir = READER_DIR_KEYS.includes(dir) ? dir : "papers";
   root.innerHTML = readerShellHtml();
   bindReaderShell();
   applyReaderMode();
@@ -274,7 +287,9 @@ function treeRowHtml(entry, files) {
   const hasNote = pdf && files.has(notePathFor(entry.path));
   const current =
     entry.path === RD.file || (pdf && notePathFor(entry.path) === RD.file);
-  const badge = hasNote ? `<span class="pill pill-muted">笔记</span>` : "";
+  const badge = hasNote
+    ? `<span class="pill pill-muted">${L("笔记", "Note")}</span>`
+    : "";
   return `<li ${pad}><button type="button" class="reader-file" aria-current="${current}" data-action="reader-open" data-arg="${esc(entry.path)}" title="${esc(entry.path)}"><span class="reader-file-kind">${pdf ? "PDF" : "MD"}</span><span class="reader-file-name">${esc(entry.name)}</span>${badge}</button></li>`;
 }
 
@@ -282,7 +297,7 @@ function drawReaderTree() {
   const host = $("readerTree");
   if (!host) return;
   if (RD.treeError) {
-    host.innerHTML = `<li class="meta">读取目录失败：${esc(RD.treeError)}。点 ↻ 重试。</li>`;
+    host.innerHTML = `<li class="meta">${L(`读取目录失败：${esc(RD.treeError)}。点 ↻ 重试。`, `Failed to scan directory: ${esc(RD.treeError)}. Click ↻ to retry.`)}</li>`;
     return;
   }
   const files = new Set(
@@ -295,11 +310,14 @@ function drawReaderTree() {
     .map((e) => treeRowHtml(e, files));
   const hint =
     RD.dir === "papers"
-      ? "在上方输入 arXiv 编号下载，或把 PDF 放进工作区的 papers 目录。"
+      ? L(
+          "在上方输入 arXiv 编号下载，或把 PDF 放进工作区的 papers 目录。",
+          " Enter an arXiv ID above to download, or drop PDFs into the workspace's papers/ folder.",
+        )
       : "";
   host.innerHTML = rows.length
     ? rows.join("")
-    : `<li class="meta reader-tree-empty">${esc(RD.dir)}/ 里还没有 PDF 或 Markdown。${hint}</li>`;
+    : `<li class="meta reader-tree-empty">${L(`${esc(RD.dir)}/ 里还没有 PDF 或 Markdown。`, `No PDFs or Markdown files in ${esc(RD.dir)}/ yet.`)}${hint}</li>`;
 }
 
 function siblingPdf(mdPath) {
@@ -311,7 +329,7 @@ async function openReaderFile(path, page = 0) {
   if (!path || !$("readerShell")) return;
   hideSelBar();
   const dir = topDir(path);
-  if (dir !== RD.dir && READER_DIRS.some(([d]) => d === dir)) {
+  if (dir !== RD.dir && READER_DIR_KEYS.includes(dir)) {
     RD.dir = dir;
     syncDirTabs();
     await loadReaderTree();
@@ -445,7 +463,12 @@ async function openPdf(path) {
     mods = await loadPdfjs();
   } catch (err) {
     if (RD.pdfToken === token)
-      showPdfError(`PDF 组件加载失败：${err.message}。刷新页面重试。`);
+      showPdfError(
+        L(
+          `PDF 组件加载失败：${err.message}。刷新页面重试。`,
+          `Failed to load PDF.js: ${err.message}. Reload to retry.`,
+        ),
+      );
     return;
   }
   if (RD.pdfToken !== token) return;
@@ -461,7 +484,10 @@ async function openPdf(path) {
   } catch (err) {
     if (RD.pdfToken === token)
       showPdfError(
-        `无法打开 ${path}：${err.message}。确认它是完整的 PDF；刚下载的文件可点 ↻ 后重试。`,
+        L(
+          `无法打开 ${path}：${err.message}。确认它是完整的 PDF；刚下载的文件可点 ↻ 后重试。`,
+          `Cannot open ${path}: ${err.message}. Ensure it is a valid PDF; click ↻ to retry newly downloaded files.`,
+        ),
       );
   }
 }
@@ -664,8 +690,8 @@ function captureSelection() {
   };
   const box = range.getBoundingClientRect();
   showSelBar(
-    `<button type="button" class="btn btn-xs" data-action="reader-highlight" data-testid="reader-highlight">高亮</button>
-     <button type="button" class="btn btn-primary btn-xs" data-action="reader-quote" data-testid="reader-quote">引用到笔记</button>`,
+    `<button type="button" class="btn btn-xs" data-action="reader-highlight" data-testid="reader-highlight">${L("高亮", "Highlight")}</button>
+     <button type="button" class="btn btn-primary btn-xs" data-action="reader-quote" data-testid="reader-quote">${L("引用到笔记", "Quote to Note")}</button>`,
     box.left + box.width / 2,
     box.top,
   );
@@ -694,8 +720,8 @@ function onPdfClick(ev) {
     return;
   }
   showSelBar(
-    `<button type="button" class="btn btn-primary btn-xs" data-action="reader-quote-ann" data-arg="${esc(ann.id)}">引用到笔记</button>
-     <button type="button" class="btn btn-danger btn-xs" data-action="reader-unhighlight" data-arg="${esc(ann.id)}" data-testid="reader-unhighlight">删除高亮</button>`,
+    `<button type="button" class="btn btn-primary btn-xs" data-action="reader-quote-ann" data-arg="${esc(ann.id)}">${L("引用到笔记", "Quote to Note")}</button>
+     <button type="button" class="btn btn-danger btn-xs" data-action="reader-unhighlight" data-arg="${esc(ann.id)}" data-testid="reader-unhighlight">${L("删除高亮", "Remove Highlight")}</button>`,
     ev.clientX,
     ev.clientY,
   );
@@ -757,7 +783,8 @@ async function loadAnnotations(pdf, token) {
     `/api/papers/annotations?path=${enc(pdf)}`,
   );
   if (RD.pdfToken !== token) return;
-  if (!res.ok) Utils.toast(`读取高亮失败：${res.error}`);
+  if (!res.ok)
+    Utils.toast(L(`读取高亮失败：${res.error}`, `Failed to load highlights: ${res.error}`));
   RD.annotations = res.ok ? res.items || [] : [];
   for (let n = 1; n <= RD.doc.numPages; n += 1) drawPageHighlights(n);
 }
@@ -772,13 +799,20 @@ function saveAnnotations() {
       { method: "PUT", body: JSON.stringify({ items }) },
     );
     if (!res.ok)
-      Utils.toast(`高亮保存失败：${res.error}。再操作一次会重新保存。`);
+      Utils.toast(
+        L(
+          `高亮保存失败：${res.error}。再操作一次会重新保存。`,
+          `Failed to save highlights: ${res.error}. Try again to retry.`,
+        ),
+      );
   });
 }
 
 function addHighlight(sel) {
   if (!sel?.rects?.length || !RD.pdf) {
-    Utils.toast("没有取到选区位置，请重新选中文字");
+    Utils.toast(
+      L("没有取到选区位置，请重新选中文字", "Could not capture selection bounds; please reselect text"),
+    );
     return;
   }
   RD.annotations.push({
@@ -814,15 +848,15 @@ function setNoteStatus(kind, detail = "") {
   if (!host) return;
   host.dataset.kind = kind;
   if (kind === "conflict") {
-    host.innerHTML = `<span>磁盘上的这份笔记被其他程序改过了。</span>
-      <button type="button" class="btn btn-xs" data-action="reader-note-reload">载入磁盘版本</button>
-      <button type="button" class="btn btn-danger btn-xs" data-action="reader-note-overwrite">用我的版本覆盖</button>`;
+    host.innerHTML = `<span>${L("磁盘上的这份笔记被其他程序改过了。", "This note was modified on disk by another process.")}</span>
+      <button type="button" class="btn btn-xs" data-action="reader-note-reload">${L("载入磁盘版本", "Reload Disk Version")}</button>
+      <button type="button" class="btn btn-danger btn-xs" data-action="reader-note-overwrite">${L("用我的版本覆盖", "Overwrite with Mine")}</button>`;
     return;
   }
   const text =
     kind === "error"
       ? detail
-      : `${NOTE_STATUS[kind] || ""} ${RD.note?.path || ""}`;
+      : `${noteStatusLabel(kind)} ${RD.note?.path || ""}`;
   host.innerHTML = `<span>${esc(text)}</span>`;
 }
 
@@ -830,7 +864,10 @@ function closeNoteEditor() {
   clearTimeout(RD.saveTimer);
   if (RD.dirty && RD.conflict !== null)
     Utils.toast(
-      `${RD.note?.path} 与磁盘版本冲突，这次未保存的修改已放弃。需要保留时先点「用我的版本覆盖」。`,
+      L(
+        `${RD.note?.path} 与磁盘版本冲突，这次未保存的修改已放弃。需要保留时先点「用我的版本覆盖」。`,
+        `${RD.note?.path} conflicted with disk; unsaved edits were discarded. Click "Overwrite with Mine" to keep them next time.`,
+      ),
     );
   MdEditor.destroy(RD.editor);
   Object.assign(RD, {
@@ -854,7 +891,10 @@ async function openNote(path) {
   if (!res.ok && !/not found/i.test(res.error || "")) {
     setNoteStatus(
       "error",
-      `读取笔记失败：${res.error}。切换文件后再打开可重试。`,
+      L(
+        `读取笔记失败：${res.error}。切换文件后再打开可重试。`,
+        `Failed to load note: ${res.error}. Switch files and reopen to retry.`,
+      ),
     );
     return;
   }
@@ -872,7 +912,10 @@ async function mountNoteEditor(note, content) {
       value: content,
       height: "100%",
       minHeight: 0,
-      placeholder: `在这里记笔记，自动保存到 ${note.path}`,
+      placeholder: L(
+        `在这里记笔记，自动保存到 ${note.path}`,
+        `Write notes here — autosaves to ${note.path}`,
+      ),
       onInput: () => {
         if (RD.editor === editor) onNoteInput();
       },
@@ -884,7 +927,10 @@ async function mountNoteEditor(note, content) {
     });
   } catch (err) {
     if (RD.note === note)
-      setNoteStatus("error", `编辑器加载失败：${err.message}`);
+      setNoteStatus(
+        "error",
+        L(`编辑器加载失败：${err.message}`, `Failed to load editor: ${err.message}`),
+      );
     return;
   }
   if (RD.note !== note) {
@@ -931,7 +977,13 @@ async function putNote(note, content) {
   });
   if (res.ok) Object.assign(note, { exists: true, mtime: res.mtime });
   if (note === RD.note) afterNoteSave(res, created);
-  else if (!res.ok) Utils.toast(`笔记 ${note.path} 保存失败：${res.error}`);
+  else if (!res.ok)
+    Utils.toast(
+      L(
+        `笔记 ${note.path} 保存失败：${res.error}`,
+        `Failed to save ${note.path}: ${res.error}`,
+      ),
+    );
 }
 
 function afterNoteSave(res, created) {
@@ -948,7 +1000,10 @@ function afterNoteSave(res, created) {
   }
   setNoteStatus(
     "error",
-    `保存失败：${res.error}。修改还在编辑器里，按 ⌘S 重试。`,
+    L(
+      `保存失败：${res.error}。修改还在编辑器里，按 ⌘S 重试。`,
+      `Save failed: ${res.error}. Edits remain in the editor; press ⌘S to retry.`,
+    ),
   );
 }
 
@@ -958,7 +1013,7 @@ async function reloadNoteFromDisk() {
   const res = await readerApi(note.ws, `/api/files/md?path=${enc(note.path)}`);
   if (note !== RD.note) return;
   if (!res.ok) {
-    Utils.toast(`读取笔记失败：${res.error}`);
+    Utils.toast(L(`读取笔记失败：${res.error}`, `Failed to load note: ${res.error}`));
     return;
   }
   Object.assign(note, { exists: true, mtime: res.mtime });
@@ -1003,7 +1058,9 @@ function quoteMarkdown(sel) {
 function quoteSelection(sel) {
   if (!sel || !RD.pdf) return;
   if (!RD.editor) {
-    Utils.toast("笔记编辑器还没准备好，稍后再试");
+    Utils.toast(
+      L("笔记编辑器还没准备好，稍后再试", "Note editor is still loading; try again in a moment"),
+    );
     return;
   }
   const md = quoteMarkdown(sel);
@@ -1017,7 +1074,9 @@ function quoteSelection(sel) {
   }
   clearPdfSelection();
   onNoteInput();
-  Utils.toast(`已把第 ${sel.page} 页的引用加入笔记`);
+  Utils.toast(
+    L(`已把第 ${sel.page} 页的引用加入笔记`, `Quoted p. ${sel.page} into note`),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -1030,12 +1089,17 @@ async function downloadArxivPaper() {
   const value = input.value.trim();
   if (!value) {
     input.focus();
-    Utils.toast("先输入 arXiv 编号（如 2402.03300）或 arxiv.org 链接");
+    Utils.toast(
+      L(
+        "先输入 arXiv 编号（如 2402.03300）或 arxiv.org 链接",
+        "Enter an arXiv ID (e.g. 2402.03300) or arxiv.org URL first",
+      ),
+    );
     return;
   }
   const ws = RD.ws;
   btn.disabled = true;
-  btn.textContent = "下载中…";
+  btn.textContent = L("下载中…", "Downloading…");
   const body = /^https?:\/\//i.test(value) ? { url: value } : { id: value };
   const res = await readerApi(ws, "/api/papers/download_arxiv", {
     method: "POST",
@@ -1043,9 +1107,9 @@ async function downloadArxivPaper() {
   });
   if (ws !== RD.ws || !$("readerShell")) return;
   btn.disabled = false;
-  btn.textContent = ARXIV_BUTTON_LABEL;
+  btn.textContent = arxivButtonLabel();
   if (!res.ok) {
-    Utils.toast(`下载失败：${res.error}`);
+    Utils.toast(L(`下载失败：${res.error}`, `Download failed: ${res.error}`));
     return;
   }
   input.value = "";
@@ -1053,7 +1117,7 @@ async function downloadArxivPaper() {
   syncDirTabs();
   await loadReaderTree();
   openReaderFile(res.path);
-  Utils.toast(`已下载：${res.title || res.path}`);
+  Utils.toast(L(`已下载：${res.title || res.path}`, `Downloaded: ${res.title || res.path}`));
 }
 
 const READER_ACTIONS = {

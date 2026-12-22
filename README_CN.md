@@ -257,7 +257,7 @@ EpochDesk 面向**使用 macOS 的个人 ML/CS 研究者与本地优先小课题
 
 - **macOS 签名与公证**：v0.1.x 预编译包采用 ad-hoc 签名（`codesign --sign -`），尚未经 Apple Developer ID 公证，首次打开需执行 `xattr -cr /Applications/EpochDesk.app`。
 - **结果同步仍属实验性（Experimental）**：Overleaf / 飞书多维表格 / Notion 同步（`research_sync.py`、`research_sync_*` MCP 工具）已通过 49 项离线单测与本地 bare-repo 验证，但**尚未在真实第三方平台 API 环境完成端到端联调**，推送前请务必核对预览差异。
-- **驾驶舱网页端语言**：原生 macOS SwiftUI 界面完整支持简体中文与英文（`⌘⇧L` 随时切换）；内嵌科研驾驶舱网页端（`research_ui/`）当前以中文为主，完整英文驾驶舱本地化计划在 v0.2 补齐。
+- **驾驶舱网页端语言**：原生 macOS SwiftUI 外壳（`⌘⇧L`）与内嵌科研驾驶舱网页端（`research_ui/`，另附浏览器 `EN / 中` 切换与 `?lang=en|zh`）的完整中英双语均已在 `main` 上线，将随下一个预编译版本打包发布；现有 `v0.1.1` 预编译包内嵌驾驶舱仍为中文优先。
 - **RL IQM 样本数门槛（`n < 4`）**：四分位截尾均值需至少 4 个样本；样本数 `< 4` 时会自动退回算术均值，并在接口（`iqm_fallback: true`）与界面显式标注。
 - **Colab CLI 单次 `exec` 延迟**：`colab_bridge.py exec` 每次均为无状态冷连接（通常数秒至十余秒），高频交互建议使用内嵌终端或 SSH `ControlMaster`。
 - **源码编译与集群覆盖范围**：源码编译需 Xcode 26+ / Swift 6.2+；SSH 目前主要在单节点 GPU 机器上实测，大规模多节点 SLURM/ProxyJump/MFA 压测计划在 v0.2 补齐。
@@ -270,7 +270,7 @@ EpochDesk 面向**使用 macOS 的个人 ML/CS 研究者与本地优先小课题
 
 - [x] **v0.1.0** — 双引擎算力（自有 Colab + 无代理 SSH）、本地优先科研驾驶舱（4 大 CS 视图、仅变项 Diff、`booktabs` LaTeX、LTTB、`tfevents` 导入）、离线 PDF.js + Vditor 阅读器、Metal `libghostty` 终端、初代 18 工具 MCP。
 - [x] **v0.1.1（当前技术预览）** — Activity Rail（`⌘1–⌘5`）、HF/魔搭模型中心、远端环境探测器、机器监控与订阅（**24 工具 MCP**）、点阵收敛 E 品牌、Experimental 离线验证结果同步、RL IQM `n < 4` 透明退回提示、Universal macOS 发布包与全绿 GitHub CI。
-- [ ] **v0.2.0** — 内嵌科研驾驶舱网页端完整英文化、Overleaf / 飞书 / Notion 真实平台 API 端到端联调、低延迟 `colab_exec` 长连接会话复用、多节点 SSH/SLURM 压测、Apple Developer ID 公证。
+- [ ] **v0.2.0** — 将已落地 `main` 的驾驶舱全量双语打包进下一版预编译发布、Overleaf / 飞书 / Notion 真实平台 API 端到端联调、低延迟 `colab_exec` 长连接会话复用、多节点 SSH/SLURM 压测、Apple Developer ID 公证。
 
 ---
 

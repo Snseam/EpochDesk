@@ -1,0 +1,32 @@
+name: Feature Request
+description: Suggest a new domain view, compute/SSH workflow, MCP tool, or UX improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Research Workflow / Problem
+      description: What part of your ML/CS research workflow is painful or missing today?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: How would you like EpochDesk to solve it while staying local-first and agentless?
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Target Area
+      options:
+        - Research Cockpit (Charts / Runs / Domain Views)
+        - Paper Reader (PDF.js / Vditor)
+        - SSH / SLURM / Tunnels / Machine Monitor
+        - Google Colab / Model Hub
+        - MCP Server & AI Agents
+        - macOS Native UI / Ghostty Terminal

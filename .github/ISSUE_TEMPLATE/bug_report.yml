@@ -1,0 +1,59 @@
+name: Bug Report
+description: Report a bug in EpochDesk (macOS app, Research Cockpit, SSH/Colab bridge, or MCP server)
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve **EpochDesk**! Please redact any personal paths, hostnames, API tokens, or private experiment data before submitting.
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Area
+      options:
+        - macOS App (SwiftUI / Ghostty Terminal)
+        - Research Cockpit (UI / SQLite / LaTeX / Reader)
+        - SSH Bridge / Tunnels / Machine Monitor
+        - Google Colab Bridge / Cost Guard / Model Hub
+        - MCP Server (Claude Code / Codex / Cursor)
+        - Result Sync (Experimental)
+        - Packaging / Build / Documentation
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: macOS version, chip (Apple Silicon / Intel), Python version, and install method (Release zip vs source build)
+      placeholder: "macOS 15.x (M3 Pro), Python 3.12, EpochDesk v0.1.1 Release zip"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What Happened?
+      description: Clear description of the bug and what you expected to happen instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open EpochDesk...
+        2. Switch to...
+        3. Click...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs or Screenshots (Sanitized)
+      description: Paste any error messages or console output (please remove private hostnames/paths/tokens).
+      render: shell

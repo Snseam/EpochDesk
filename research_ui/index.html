@@ -19,17 +19,27 @@
             width="20"
             height="20"
           />
-          <label for="workspaceSelect" class="sr-only">工作区</label>
+          <label
+            for="workspaceSelect"
+            class="sr-only"
+            data-i18n-zh="工作区"
+            data-i18n-en="Workspace"
+            >工作区</label
+          >
           <select
             id="workspaceSelect"
             data-testid="workspace-select"
             title="切换工作区（每个科研项目一个）"
+            data-i18n-title-zh="切换工作区（每个科研项目一个）"
+            data-i18n-title-en="Switch workspace (one per research project)"
           ></select>
           <button
             id="btnNewWorkspace"
             type="button"
             class="btn btn-ghost btn-xs"
             data-testid="workspace-new"
+            data-i18n-zh="新建"
+            data-i18n-en="New"
           >
             新建
           </button>
@@ -43,12 +53,20 @@
             打开目录
           </button>
         </div>
-        <nav class="nav-tabs" id="mainNav" aria-label="视图">
+        <nav
+          class="nav-tabs"
+          id="mainNav"
+          aria-label="视图"
+          data-i18n-aria-zh="视图"
+          data-i18n-aria-en="Views"
+        >
           <a
             class="nav-tab"
             href="#/live"
             data-view="live"
             data-testid="nav-live"
+            data-i18n-zh="实况"
+            data-i18n-en="Live"
             >实况</a
           >
           <a
@@ -56,6 +74,8 @@
             href="#/runs"
             data-view="runs"
             data-testid="nav-runs"
+            data-i18n-zh="实验"
+            data-i18n-en="Runs"
             >实验</a
           >
           <a
@@ -63,6 +83,8 @@
             href="#/ideas"
             data-view="ideas"
             data-testid="nav-ideas"
+            data-i18n-zh="假设"
+            data-i18n-en="Ideas"
             >假设</a
           >
           <a
@@ -70,6 +92,8 @@
             href="#/reader"
             data-view="reader"
             data-testid="nav-reader"
+            data-i18n-zh="文献"
+            data-i18n-en="Papers"
             >文献</a
           >
           <span class="nav-sep" aria-hidden="true"></span>
@@ -82,7 +106,13 @@
           <a class="nav-tab" href="#/rl" data-view="rl" data-testid="nav-rl"
             >RL</a
           >
-          <a class="nav-tab" href="#/sys" data-view="sys" data-testid="nav-sys"
+          <a
+            class="nav-tab"
+            href="#/sys"
+            data-view="sys"
+            data-testid="nav-sys"
+            data-i18n-zh="系统"
+            data-i18n-en="Systems"
             >系统</a
           >
           <span class="nav-sep" aria-hidden="true"></span>
@@ -91,6 +121,8 @@
             href="#/reports"
             data-view="reports"
             data-testid="nav-reports"
+            data-i18n-zh="报告"
+            data-i18n-en="Reports"
             >报告</a
           >
         </nav>
@@ -101,6 +133,8 @@
             role="status"
             data-testid="sse-state"
             data-state="connecting"
+            data-i18n-zh="连接中"
+            data-i18n-en="Connecting"
             >连接中</span
           >
           <button
@@ -109,6 +143,10 @@
             class="btn btn-ghost btn-xs"
             data-testid="import-open"
             title="导入 tfevents / CSV / TSV / JSONL"
+            data-i18n-zh="导入"
+            data-i18n-en="Import"
+            data-i18n-title-zh="导入 tfevents / CSV / TSV / JSONL"
+            data-i18n-title-en="Import tfevents / CSV / TSV / JSONL logs"
           >
             导入
           </button>
@@ -118,8 +156,21 @@
             class="btn btn-ghost btn-xs"
             data-testid="sync-open"
             title="实验性：把实验结果单向同步到 Overleaf / 飞书多维表格 / Notion（尚未在真实平台完成联调）"
+            data-i18n-zh="同步"
+            data-i18n-en="Sync"
+            data-i18n-title-zh="实验性：把实验结果单向同步到 Overleaf / 飞书多维表格 / Notion（尚未在真实平台完成联调）"
+            data-i18n-title-en="Experimental: one-way sync to Overleaf / Feishu Bitable / Notion (not yet live-verified)"
           >
             同步
+          </button>
+          <button
+            id="btnLangToggle"
+            type="button"
+            class="btn btn-ghost btn-xs"
+            data-testid="lang-toggle"
+            aria-label="Switch UI to English"
+          >
+            EN
           </button>
           <button
             id="btnThemeToggle"
@@ -127,6 +178,8 @@
             class="btn btn-ghost btn-xs btn-icon"
             data-testid="theme-toggle"
             aria-label="切换浅色/深色主题"
+            data-i18n-aria-zh="切换浅色/深色主题"
+            data-i18n-aria-en="Toggle light/dark theme"
           >
             ◐
           </button>
@@ -156,6 +209,8 @@
           type="button"
           class="btn btn-ghost btn-xs btn-icon"
           aria-label="关闭"
+          data-i18n-aria-zh="关闭"
+          data-i18n-aria-en="Close"
           data-testid="modal-close"
         >
           ×
@@ -171,6 +226,7 @@
       aria-live="polite"
     ></div>
 
+    <script src="/i18n.js"></script>
     <script src="/utils.js"></script>
     <script src="/charts.js"></script>
     <script src="/md_editor.js"></script>
