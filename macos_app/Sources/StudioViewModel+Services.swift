@@ -602,8 +602,12 @@ extension StudioViewModel {
                 await checkColabStatus(silent: true)
             }
             var tick = 0
+            var elapsedSec: Double = 0
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                let isOfflineIdle = !isConnected && normalizedBaseURL.isEmpty
+                let sleepSec: Double = isOfflineIdle ? 10.0 : 2.5
+                try? await Task.sleep(nanoseconds: UInt64(sleepSec * 1_000_000_000))
+                elapsedSec += sleepSec
                 tick += 1
                 if isConnected {
                     // 生成任务进行中由 pollColabJob 附带 telemetry 实时更新图表，仅每 15s 低频同步一次全局状态，避免争抢 Gradio 隧道
@@ -623,7 +627,8 @@ extension StudioViewModel {
                 }
 
                 // 未连接云端实例时每 ~40s 低频刷新一次官方 CU 余额与活跃分配数；已连接时由常驻 keepalive_daemon 实时回传
-                if tick % 16 == 0 && cliLoggedIn && !isWakingColab && !isConnected {
+                if elapsedSec >= 40.0 && cliLoggedIn && !isWakingColab && !isConnected {
+                    elapsedSec = 0
                     await refreshOfficialColabAccountUsage()
                 } else if tick % 24 == 0 && cliLoggedIn && !isWakingColab && isConnected && keepaliveDaemonProcess?.isRunning != true {
                     await keepaliveColabRuntime()

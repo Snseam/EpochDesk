@@ -652,8 +652,32 @@ function forActiveWorkspace(data, fn) {
   }
 }
 
+function scheduleLiveMetricsRefresh(delay = 2000) {
+  if (State.liveRefreshTimer || State.refreshTimer) return;
+  State.liveRefreshTimer = setTimeout(async () => {
+    State.liveRefreshTimer = null;
+    if (document.hidden) {
+      State.refreshDeferred = true;
+      return;
+    }
+    if (State.view !== "live") {
+      State.staleData = true;
+      return;
+    }
+    const ws = State.activeWorkspace;
+    const res = await Utils.api("/api/runs");
+    if (!res.ok || ws !== State.activeWorkspace) return;
+    State.runs = res.runs || [];
+    assignColors();
+    syncRunSelections();
+    updateNav();
+    refreshLiveView();
+  }, delay);
+}
+
 function onMetricEvent() {
-  if (State.view === "live" || State.view === "runs") scheduleRefresh(2000);
+  if (State.view === "live") scheduleLiveMetricsRefresh(2000);
+  else if (State.view === "runs") scheduleRefresh(2000);
   else State.staleData = true;
 }
 
@@ -705,8 +729,9 @@ function onAlert(alert) {
 }
 
 function tickClock() {
+  if (document.hidden) return;
   const strip = $("telemetryStrip");
-  if (strip) strip.outerHTML = telemetryStripHtml();
+  if (strip && !strip.hidden) strip.outerHTML = telemetryStripHtml();
   document.querySelectorAll("[data-duration-run]").forEach((el) => {
     const run = runById(el.dataset.durationRun);
     if (run) el.textContent = Utils.fmtDur(Utils.runDuration(run));

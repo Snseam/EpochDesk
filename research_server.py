@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import base64
 import csv
+import gzip
 import io
 import json
 import math
@@ -108,34 +109,43 @@ def downsample_lttb(points: list[tuple[float, float]], threshold: int) -> list[t
     sampled: list[tuple[float, float]] = [points[0]]
     bucket_size = (n - 2) / float(threshold - 2)
     a = 0
+    limit = threshold - 2
+    n_minus_1 = n - 1
 
-    for i in range(threshold - 2):
-        avg_range_start = int(math.floor((i + 1) * bucket_size)) + 1
-        avg_range_end = int(math.floor((i + 2) * bucket_size)) + 1
-        avg_range_end = min(avg_range_end, n)
+    for i in range(limit):
+        avg_range_start = int((i + 1) * bucket_size) + 1
+        avg_range_end = int((i + 2) * bucket_size) + 1
+        if avg_range_end > n:
+            avg_range_end = n
 
         avg_x = 0.0
         avg_y = 0.0
-        avg_len = max(1, avg_range_end - avg_range_start)
-        for j in range(avg_range_start, avg_range_end):
-            avg_x += points[j][0]
-            avg_y += points[j][1]
-        avg_x /= avg_len
-        avg_y /= avg_len
+        avg_len = avg_range_end - avg_range_start
+        if avg_len > 0:
+            for j in range(avg_range_start, avg_range_end):
+                px, py = points[j]
+                avg_x += px
+                avg_y += py
+            inv_len = 1.0 / avg_len
+            avg_x *= inv_len
+            avg_y *= inv_len
 
-        range_offs = int(math.floor(i * bucket_size)) + 1
-        range_to = int(math.floor((i + 1) * bucket_size)) + 1
-        range_to = min(range_to, n - 1)
+        range_offs = int(i * bucket_size) + 1
+        range_to = avg_range_start
+        if range_to > n_minus_1:
+            range_to = n_minus_1
 
         point_ax, point_ay = points[a]
+        ax_minus_avg_x = point_ax - avg_x
+        avg_y_minus_ay = avg_y - point_ay
         max_area = -1.0
         next_a = range_offs
 
         for j in range(range_offs, range_to):
-            area = abs(
-                (point_ax - avg_x) * (points[j][1] - point_ay)
-                - (point_ax - points[j][0]) * (avg_y - point_ay)
-            ) * 0.5
+            px, py = points[j]
+            area = ax_minus_avg_x * (py - point_ay) - (point_ax - px) * avg_y_minus_ay
+            if area < 0.0:
+                area = -area
             if area > max_area:
                 max_area = area
                 next_a = j
@@ -143,47 +153,71 @@ def downsample_lttb(points: list[tuple[float, float]], threshold: int) -> list[t
         sampled.append(points[next_a])
         a = next_a
 
-    sampled.append(points[-1])
+    sampled.append(points[n_minus_1])
     return sampled
 
 
-def _interp_series(pts: list[tuple[float, float]], grid_x: list[float]) -> list[float | None]:
+def _is_sorted_x(pts: list[tuple[float, float]]) -> bool:
+    for i in range(1, len(pts)):
+        if pts[i][0] < pts[i - 1][0]:
+            return False
+    return True
+
+
+def _interp_series(
+    pts: list[tuple[float, float]],
+    grid_x: list[float],
+    *,
+    presorted: bool = False,
+) -> list[float | None]:
     if not pts:
         return [None] * len(grid_x)
-    pts_sorted = sorted(pts, key=lambda p: p[0])
-    xs = [p[0] for p in pts_sorted]
-    ys = [p[1] for p in pts_sorted]
+    pts_sorted = pts if (presorted or _is_sorted_x(pts)) else sorted(pts, key=lambda p: p[0])
+    n = len(pts_sorted)
+    x_first = pts_sorted[0][0]
+    x_last = pts_sorted[n - 1][0]
     out: list[float | None] = []
+    append = out.append
     idx = 0
-    n = len(xs)
     for gx in grid_x:
-        if gx < xs[0] or gx > xs[-1]:
-            out.append(None)
+        if gx < x_first or gx > x_last:
+            append(None)
             continue
-        while idx + 1 < n and xs[idx + 1] < gx:
+        while idx + 1 < n and pts_sorted[idx + 1][0] < gx:
             idx += 1
-        if xs[idx] == gx or idx + 1 >= n:
-            out.append(ys[idx])
+        x0, y0 = pts_sorted[idx]
+        if x0 == gx or idx + 1 >= n:
+            append(y0)
         else:
-            x0, x1 = xs[idx], xs[idx + 1]
-            y0, y1 = ys[idx], ys[idx + 1]
+            x1, y1 = pts_sorted[idx + 1]
             if x1 == x0:
-                out.append(y0)
+                append(y0)
             else:
-                t = (gx - x0) / (x1 - x0)
-                out.append(y0 + t * (y1 - y0))
+                append(y0 + ((gx - x0) / (x1 - x0)) * (y1 - y0))
     return out
 
 
-def _iqm(values: list[float]) -> float:
-    if not values:
+def _fast_mean(values: list[float]) -> float:
+    return sum(values) / len(values) if values else 0.0
+
+
+def _fast_stdev(values: list[float], mean_v: float) -> float:
+    n = len(values)
+    if n <= 1:
         return 0.0
-    if len(values) < 4:
-        return statistics.mean(values)
+    return math.sqrt(sum((v - mean_v) ** 2 for v in values) / (n - 1))
+
+
+def _iqm(values: list[float]) -> float:
+    n = len(values)
+    if not n:
+        return 0.0
+    if n < 4:
+        return sum(values) / n
     s = sorted(values)
-    k = max(1, len(s) // 4)
+    k = max(1, n // 4)
     trimmed = s[k:-k]
-    return statistics.mean(trimmed) if trimmed else statistics.mean(s)
+    return (sum(trimmed) / len(trimmed)) if trimmed else (sum(s) / n)
 
 
 API_INDEX: dict[str, Any] = {
@@ -249,60 +283,70 @@ def aggregate_multiseed(
     *,
     num_points: int = 200,
     mode: str = "mean_std",
+    presorted: bool = False,
 ) -> list[dict[str, Any]]:
     valid = [s for s in seed_series if s]
     if not valid:
         return []
-    min_x = min(min(p[0] for p in s) for s in valid)
-    max_x = max(max(p[0] for p in s) for s in valid)
+    prepared = [s if (presorted or _is_sorted_x(s)) else sorted(s, key=lambda p: p[0]) for s in valid]
+    min_x = min(s[0][0] for s in prepared)
+    max_x = max(s[-1][0] for s in prepared)
     if max_x <= min_x:
-        vals = [s[0][1] for s in valid]
-        center = _iqm(vals) if mode == "iqm" else statistics.mean(vals)
-        std = statistics.pstdev(vals) if len(vals) > 1 else 0.0
+        vals = [s[0][1] for s in prepared]
+        n_vals = len(vals)
+        mean_v = _fast_mean(vals)
+        iqm_v = _iqm(vals)
+        center = iqm_v if mode == "iqm" else mean_v
+        std = math.sqrt(sum((v - mean_v) ** 2 for v in vals) / n_vals) if n_vals > 1 else 0.0
         return [
             {
                 "x": min_x,
                 "center": center,
-                "mean": statistics.mean(vals),
-                "iqm": _iqm(vals),
-                "iqm_fallback": len(vals) < 4,
+                "mean": mean_v,
+                "iqm": iqm_v,
+                "iqm_fallback": n_vals < 4,
                 "std": std,
                 "low": center - std,
                 "high": center + std,
                 "min": min(vals),
                 "max": max(vals),
-                "n": len(vals),
+                "n": n_vals,
             }
         ]
 
     steps = max(10, min(num_points, 400))
-    grid_x = [min_x + (max_x - min_x) * i / (steps - 1) for i in range(steps)]
-    interpolated = [_interp_series(s, grid_x) for s in valid]
+    span = max_x - min_x
+    denom = float(steps - 1)
+    grid_x = [min_x + span * i / denom for i in range(steps)]
+    interpolated = [_interp_series(s, grid_x, presorted=True) for s in prepared]
 
     result: list[dict[str, Any]] = []
     for i, gx in enumerate(grid_x):
         vals = [row[i] for row in interpolated if row[i] is not None]
-        if not vals:
+        n_vals = len(vals)
+        if not n_vals:
             continue
-        mean_v = statistics.mean(vals)
+        mean_v = sum(vals) / n_vals
         iqm_v = _iqm(vals)
-        std_v = statistics.stdev(vals) if len(vals) > 1 else 0.0
+        std_v = _fast_stdev(vals, mean_v)
         center = iqm_v if mode == "iqm" else mean_v
-        ci = t_crit_95(len(vals) - 1) * std_v / math.sqrt(len(vals)) if len(vals) > 1 else 0.0
-        spread = ci if mode == "ci95" else std_v
+        if mode == "ci95":
+            spread = (t_crit_95(n_vals - 1) * std_v / math.sqrt(n_vals)) if n_vals > 1 else 0.0
+        else:
+            spread = std_v
         result.append(
             {
                 "x": round(gx, 4),
                 "center": round(center, 6),
                 "mean": round(mean_v, 6),
                 "iqm": round(iqm_v, 6),
-                "iqm_fallback": len(vals) < 4,
+                "iqm_fallback": n_vals < 4,
                 "std": round(std_v, 6),
                 "low": round(center - spread, 6),
                 "high": round(center + spread, 6),
                 "min": round(min(vals), 6),
                 "max": round(max(vals), 6),
-                "n": len(vals),
+                "n": n_vals,
             }
         )
     return result
@@ -834,6 +878,9 @@ class ResearchStore:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.execute("PRAGMA cache_size=-16384;")
+        conn.execute("PRAGMA temp_store=MEMORY;")
+        conn.execute("PRAGMA mmap_size=67108864;")
         conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS runs (
@@ -922,6 +969,7 @@ class ResearchStore:
                 currency TEXT DEFAULT 'CU',
                 ts REAL NOT NULL
             );
+            CREATE INDEX IF NOT EXISTS idx_hardware_ticks_ts ON hardware_ticks(ts DESC);
             CREATE TABLE IF NOT EXISTS alerts (
                 id TEXT PRIMARY KEY,
                 level TEXT DEFAULT 'warning',
@@ -1333,34 +1381,60 @@ class ResearchStore:
                 clauses.append(f"key IN ({placeholders})")
                 params.extend(keys)
             where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-
-            rows = conn.execute(
-                f"SELECT run_id, key, {x_col} as x_val, value FROM metrics {where} ORDER BY {x_col} ASC, id ASC",
+            # Ordering by (run_id, key, step) always reuses idx_metrics_run_key_step with zero SQLite temp B-Tree.
+            # For non-step axes (epoch/env_step/wall_time/cu_spent), we verify monotonicity per series and sort only if needed.
+            cur = conn.cursor()
+            cur.row_factory = None
+            cur.execute(
+                f"SELECT run_id, key, {x_col}, value FROM metrics {where} ORDER BY run_id ASC, key ASC, step ASC",
                 params,
-            ).fetchall()
-
-            # Collect all available keys
-            all_keys_rows = conn.execute(
-                f"SELECT DISTINCT key FROM metrics {where} ORDER BY key ASC", params
-            ).fetchall()
-            available_keys = [r["key"] for r in all_keys_rows]
+            )
 
             by_run_key: dict[tuple[str, str], list[tuple[float, float]]] = {}
-            for r in rows:
-                by_run_key.setdefault((r["run_id"], r["key"]), []).append((float(r["x_val"]), float(r["value"])))
+            prev_pair: tuple[str, str] | None = None
+            cur_pts: list[tuple[float, float]] = []
+            for rid, mkey, x_val, val in cur:
+                pair = (rid, mkey)
+                if pair != prev_pair:
+                    prev_pair = pair
+                    cur_pts = by_run_key.get(pair)
+                    if cur_pts is None:
+                        cur_pts = []
+                        by_run_key[pair] = cur_pts
+                cur_pts.append((float(x_val), float(val)))
 
-            # Map run metadata
-            run_map = {r["id"]: r for r in self.list_runs(ws_name=ws)}
+            if x_col != "step":
+                for pts_list in by_run_key.values():
+                    if not _is_sorted_x(pts_list):
+                        pts_list.sort(key=lambda p: p[0])
+
+            # Collect all available keys without a second scan when keys filter wasn't applied
+            if keys:
+                key_clauses: list[str] = []
+                key_params: list[Any] = []
+                if run_ids:
+                    placeholders = ",".join("?" for _ in run_ids)
+                    key_clauses.append(f"run_id IN ({placeholders})")
+                    key_params.extend(run_ids)
+                key_where = f"WHERE {' AND '.join(key_clauses)}" if key_clauses else ""
+                cur.execute(f"SELECT DISTINCT key FROM metrics {key_where} ORDER BY key ASC", key_params)
+                available_keys = [row[0] for row in cur.fetchall()]
+            else:
+                available_keys = sorted({mkey for _, mkey in by_run_key})
+
+            # Lightweight run metadata lookup (skips JSON deserialization of configs/envs)
+            cur.execute("SELECT id, name, group_id FROM runs")
+            run_map = {r_id: (r_name, r_gid) for r_id, r_name, r_gid in cur.fetchall()}
 
             series: list[dict[str, Any]] = []
             for (rid, mkey), pts in by_run_key.items():
                 ds = downsample_lttb(pts, max_points)
-                rmeta = run_map.get(rid, {})
+                rmeta = run_map.get(rid)
                 series.append(
                     {
                         "run_id": rid,
-                        "run_name": rmeta.get("name", rid),
-                        "group_id": rmeta.get("group_id", ""),
+                        "run_name": rmeta[0] if rmeta else rid,
+                        "group_id": rmeta[1] if rmeta else "",
                         "key": mkey,
                         "total_points": len(pts),
                         "points": [[p[0], p[1]] for p in ds],
@@ -1371,10 +1445,16 @@ class ResearchStore:
             if group_by == "group_id":
                 bucket: dict[tuple[str, str], list[list[tuple[float, float]]]] = {}
                 for (rid, mkey), pts in by_run_key.items():
-                    gid = (run_map.get(rid) or {}).get("group_id") or rid
+                    rmeta = run_map.get(rid)
+                    gid = (rmeta[1] if rmeta else "") or rid
                     bucket.setdefault((gid, mkey), []).append(pts)
                 for (gid, mkey), seed_lists in sorted(bucket.items()):
-                    band = aggregate_multiseed(seed_lists, num_points=min(max_points, 250), mode=agg)
+                    band = aggregate_multiseed(
+                        seed_lists,
+                        num_points=min(max_points, 250),
+                        mode=agg,
+                        presorted=True,
+                    )
                     grouped.append(
                         {
                             "group_id": gid,
@@ -1835,6 +1915,18 @@ class ResearchStore:
                 ),
             )
             conn.commit()
+            # Keep hardware_ticks bounded (~2000 latest rows per workspace) to prevent unbounded DB bloat
+            counts = getattr(self, "_telemetry_inserts", None)
+            if counts is None:
+                counts = {}
+                self._telemetry_inserts = counts
+            counts[ws] = counts.get(ws, 0) + 1
+            if counts[ws] >= 200:
+                counts[ws] = 0
+                conn.execute(
+                    "DELETE FROM hardware_ticks WHERE id NOT IN (SELECT id FROM hardware_ticks ORDER BY ts DESC LIMIT 2000)"
+                )
+                conn.commit()
 
             self._telemetry_window.append(tick)
             if len(self._telemetry_window) > 60:
@@ -2557,18 +2649,32 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
                 return False
             return True
 
+        def _accepts_gzip(self) -> bool:
+            enc = self.headers.get("Accept-Encoding", "")
+            return "gzip" in enc.lower()
+
         def _send_json(self, obj: Any, status: int = 200) -> None:
-            body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            body = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            use_gzip = len(body) >= 2048 and self._accepts_gzip()
+            if use_gzip:
+                body = gzip.compress(body, compresslevel=5)
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
+            if use_gzip:
+                self.send_header("Content-Encoding", "gzip")
+            vary_parts: list[str] = []
             if self._is_local_only_path():
                 origin = self.headers.get("Origin", "").strip()
                 if _is_loopback_origin(origin):
                     self.send_header("Access-Control-Allow-Origin", origin)
-                self.send_header("Vary", "Origin")
+                vary_parts.append("Origin")
             else:
                 self.send_header("Access-Control-Allow-Origin", "*")
+            if use_gzip:
+                vary_parts.append("Accept-Encoding")
+            if vary_parts:
+                self.send_header("Vary", ", ".join(vary_parts))
             self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-EpochDesk-Workspace")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
             self.send_header("Cache-Control", "no-store")
@@ -2581,12 +2687,23 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
                 return
             ctype, _ = mimetypes.guess_type(str(path))
             ctype = ctype or "application/octet-stream"
+            is_text = ctype.startswith("text/") or ctype in (
+                "application/javascript",
+                "application/json",
+                "image/svg+xml",
+            )
             if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
                 ctype += "; charset=utf-8"
             data = path.read_bytes()
+            use_gzip = is_text and len(data) >= 2048 and self._accepts_gzip()
+            if use_gzip:
+                data = gzip.compress(data, compresslevel=5)
             self.send_response(200)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
+            if use_gzip:
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Cache-Control", "no-cache")
             self.end_headers()

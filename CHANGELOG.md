@@ -12,6 +12,12 @@ Versioning follows [Semantic Versioning](https://semver.org/) while in `0.x` Tec
   - Added an `EN / 中` toggle button and `?lang=en|zh` query support for standalone browser usage.
 - **GitHub Community Templates**: Added structured Issue forms (`.github/ISSUE_TEMPLATE/bug_report.yml`, `feature_request.yml`, `config.yml`) and a PR verification checklist (`.github/PULL_REQUEST_TEMPLATE.md`).
 
+### Performance
+- **Research Cockpit SQLite & Metrics Engine** (`research_server.py`): Eliminated SQLite temp B-Tree sorts on `query_metrics` (`step` and `env_step`/non-step axes), switched high-volume reads to raw tuple cursors, replaced `statistics`/`Fraction` inner-loop calls with direct float math in `aggregate_multiseed`/`_iqm`, optimized `downsample_lttb` (**~2.9–3.0× faster** on 400k-row scale queries, **~2.6× faster** on live `ppo-clip` RL views), indexed & bounded `hardware_ticks` to 2,000 rows/workspace, and added transparent HTTP `gzip` compression (**3.4–6.5× smaller** wire payloads).
+- **MCP Server Cold Start** (`epochdesk_mcp.py`): Replaced eager top-level `requests` import with stdlib `urllib.request` for local loopback calls, cutting cold import latency from ~70–537 ms to **~20 ms**.
+- **Frontend Chart Hover & Live SSE Refresh** (`research_ui/charts.js`, `app.js`): Replaced O(N) hover scan with O(log N) binary search, cached SVG bounding rect on `pointerenter`, coalesced `pointermove` via `requestAnimationFrame`, avoided full 8-endpoint reload on live metric SSE ticks, and paused clock DOM updates while tab is hidden.
+- **macOS Background Polling** (`StudioViewModel+PowerFeatures.swift`, `StudioViewModel+Services.swift`): Added `isPollingSSHStatus` overlap guard, adaptive SSH polling (10s active / 30s backgrounded), and 4× fewer offline idle heartbeat wakeups.
+
 ## [0.1.1] - 2026-12-21
 
 ### Added

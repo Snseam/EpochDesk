@@ -26,9 +26,10 @@ import os
 import secrets
 import subprocess
 import sys
+import urllib.error
+import urllib.parse
+import urllib.request
 from typing import Any
-
-import requests
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 BRIDGE_SCRIPT = os.environ.get("EPOCHDESK_BRIDGE_SCRIPT", os.path.join(SCRIPT_DIR, "colab_bridge.py"))
@@ -664,25 +665,59 @@ def _parse_ssh_target(target: str) -> str | None:
     return None
 
 
+def _http_json_local(
+    method: str,
+    url: str,
+    *,
+    params: dict[str, Any] | None = None,
+    payload: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: float = 20.0,
+) -> tuple[int, Any, str]:
+    """Zero-overhead stdlib HTTP client for local loopback endpoints (avoids eager `requests` import)."""
+    if params:
+        clean_params = {k: v for k, v in params.items() if v is not None}
+        if clean_params:
+            sep = "&" if "?" in url else "?"
+            url = f"{url}{sep}{urllib.parse.urlencode(clean_params, doseq=True)}"
+    req_headers = dict(headers or {})
+    body: bytes | None = None
+    if payload is not None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req_headers.setdefault("Content-Type", "application/json")
+    req = urllib.request.Request(url, data=body, headers=req_headers, method=method.upper())
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status = int(resp.status)
+            raw_text = resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as e:
+        status = int(e.code)
+        raw_text = e.read().decode("utf-8", errors="replace")
+    try:
+        parsed = json.loads(raw_text) if raw_text else {}
+    except json.JSONDecodeError:
+        parsed = None
+    return status, parsed, raw_text
+
+
 def _check_local_gateway() -> dict[str, Any]:
     try:
-        r = requests.get(f"{GATEWAY_URL}/gateway/status", timeout=2.0)
-        if r.status_code == 200:
-            return r.json()
-    except requests.exceptions.RequestException:
+        status, data, _ = _http_json_local("GET", f"{GATEWAY_URL}/gateway/status", timeout=2.0)
+        if status == 200 and isinstance(data, dict):
+            return data
+    except (urllib.error.URLError, TimeoutError, OSError):
         return {"running": False, "url": GATEWAY_URL}
     return {"running": False, "url": GATEWAY_URL}
 
 
 def _check_research_server() -> dict[str, Any]:
     try:
-        r = requests.get(f"{RESEARCH_URL}/health", timeout=2.0)
-        if r.status_code == 200:
-            data = r.json()
+        status, data, _ = _http_json_local("GET", f"{RESEARCH_URL}/health", timeout=2.0)
+        if status == 200 and isinstance(data, dict):
             data.setdefault("running", True)
             data.setdefault("url", RESEARCH_URL)
             return data
-    except requests.exceptions.RequestException:
+    except (urllib.error.URLError, TimeoutError, OSError):
         return {"running": False, "url": RESEARCH_URL}
     return {"running": False, "url": RESEARCH_URL}
 
@@ -699,21 +734,22 @@ def _research_request(
     url = f"{RESEARCH_URL}{path}"
     headers = {"X-EpochDesk-Workspace": workspace} if workspace else None
     try:
-        resp = requests.request(method, url, params=params, json=payload, headers=headers, timeout=timeout)
-    except requests.exceptions.RequestException as e:
+        status, data, raw_text = _http_json_local(
+            method, url, params=params, payload=payload, headers=headers, timeout=timeout
+        )
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
         return {
             "ok": False,
             "error": f"Unable to reach Research Cockpit server at {RESEARCH_URL}: {e}",
         }
-    try:
-        data = resp.json()
-    except requests.exceptions.JSONDecodeError:
-        data = {"ok": resp.ok, "status_code": resp.status_code, "text": resp.text}
+    ok = 200 <= status < 300
+    if data is None:
+        data = {"ok": ok, "status_code": status, "text": raw_text}
     if isinstance(data, dict):
-        data.setdefault("ok", resp.ok)
-        data.setdefault("status_code", resp.status_code)
+        data.setdefault("ok", ok)
+        data.setdefault("status_code", status)
         return data
-    return {"ok": resp.ok, "status_code": resp.status_code, "data": data}
+    return {"ok": ok, "status_code": status, "data": data}
 
 
 def _unknown_workspace_error(workspace: str) -> dict[str, Any] | None:
@@ -1236,12 +1272,13 @@ def call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
 
         if url:
             try:
-                requests.post(
+                _http_json_local(
+                    "POST",
                     f"{GATEWAY_URL}/gateway/config",
-                    json={"upstream_url": url, "admin_password": password},
+                    payload={"upstream_url": url, "admin_password": password},
                     timeout=2.0,
                 )
-            except requests.exceptions.RequestException as e:
+            except (urllib.error.URLError, TimeoutError, OSError) as e:
                 logs.append(f"Local gateway at {GATEWAY_URL} did not accept the new upstream URL: {e}")
 
         return {

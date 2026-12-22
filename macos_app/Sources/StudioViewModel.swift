@@ -593,6 +593,8 @@ class StudioViewModel: ObservableObject {
     @Published var sshUptimeSeconds: Int = 0
     var sshConnectedAt: Date? = nil
     var sshPollTimer: Timer? = nil
+    var isPollingSSHStatus: Bool = false
+    var sshBackgroundTickCount: Int = 0
 
     // 自动监控与机器订阅状态 (machine_monitor.py)
     @Published var monitorConfig: MonitorConfig = .default

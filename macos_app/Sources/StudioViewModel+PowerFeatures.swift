@@ -1171,11 +1171,21 @@ extension StudioViewModel {
 
     func startSSHStatusPolling() {
         stopSSHStatusPolling()
-        sshPollTimer = Timer.scheduledTimer(withTimeInterval: 8.0, repeats: true) { [weak self] _ in
+        sshBackgroundTickCount = 0
+        sshPollTimer = Timer.scheduledTimer(withTimeInterval: 10.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.sshConnected else { return }
                 if let connectedAt = self.sshConnectedAt {
                     self.sshUptimeSeconds = Int(Date().timeIntervalSince(connectedAt))
+                }
+                // Adaptive polling: 10s while active in foreground, 30s while backgrounded.
+                if !NSApp.isActive {
+                    self.sshBackgroundTickCount += 1
+                    if self.sshBackgroundTickCount % 3 != 0 {
+                        return
+                    }
+                } else {
+                    self.sshBackgroundTickCount = 0
                 }
                 await self.pollSSHHostStatus()
             }
@@ -1188,6 +1198,10 @@ extension StudioViewModel {
     }
 
     func pollSSHHostStatus() async {
+        guard !isPollingSSHStatus else { return }
+        isPollingSSHStatus = true
+        defer { isPollingSSHStatus = false }
+
         let host = selectedSSHHostAlias.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !host.isEmpty else { return }
         let out = await runSSHBridgeCommand(["status", "--host", host])

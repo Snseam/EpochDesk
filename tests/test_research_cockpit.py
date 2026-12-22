@@ -224,6 +224,14 @@ def test_full_http_server_sdk_demo_and_wrap(tmp_path):
         assert 'data-i18n-en="Papers"' in index_html
         i18n_js = urllib.request.urlopen(f"{base_url}/i18n.js", timeout=5).read().decode("utf-8")
         assert "window.setEpochDeskLang" in i18n_js
+
+        # 11. Verify transparent HTTP gzip compression on large responses when requested
+        import gzip as _gzip
+        req = urllib.request.Request(f"{base_url}/app.js", headers={"Accept-Encoding": "gzip"})
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            assert resp.headers.get("Content-Encoding") == "gzip"
+            raw_js = _gzip.decompress(resp.read()).decode("utf-8")
+            assert "renderLiveView" in raw_js
     finally:
         httpd.shutdown()
         httpd.server_close()

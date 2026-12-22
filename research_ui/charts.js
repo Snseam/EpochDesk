@@ -152,21 +152,27 @@ const Charts = (() => {
     `<div class="tip-row"><span class="legend-swatch" style="background:${color}"></span><span class="tip-label">${Utils.esc(label)}</span><span class="tip-val">${value}</span></div>`;
 
   function nearest(points, xVal, getX = (p) => p[0]) {
-    let best = points[0];
-    let bestD = Infinity;
-    for (const p of points) {
-      const d = Math.abs(getX(p) - xVal);
-      if (d < bestD) {
-        bestD = d;
-        best = p;
-      }
+    const n = points.length;
+    if (n <= 1) return points[0];
+    if (xVal <= getX(points[0])) return points[0];
+    if (xVal >= getX(points[n - 1])) return points[n - 1];
+    let lo = 0;
+    let hi = n - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (getX(points[mid]) < xVal) lo = mid + 1;
+      else hi = mid;
     }
-    return best;
+    const prev = points[lo - 1];
+    const curr = points[lo];
+    return Math.abs(getX(prev) - xVal) <= Math.abs(getX(curr) - xVal)
+      ? prev
+      : curr;
   }
 
-  function xFromEvent(ev, svg, geo) {
-    const rect = svg.getBoundingClientRect();
-    const mx = ((ev.clientX - rect.left) / rect.width) * geo.W;
+  function xFromEvent(ev, svg, geo, cachedRect = null) {
+    const rect = cachedRect || svg.getBoundingClientRect();
+    const mx = ((ev.clientX - rect.left) / (rect.width || 1)) * geo.W;
     return {
       mx,
       xVal:
@@ -179,12 +185,25 @@ const Charts = (() => {
     const svg = container.querySelector("svg");
     const tip = container.querySelector(".chart-tooltip");
     const cross = svg.querySelector(".crosshair");
+    let rect = null;
+    let rafId = 0;
+    let pendingEv = null;
     const hide = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      pendingEv = null;
+      rect = null;
       tip.classList.add("hidden");
       cross.setAttribute("stroke-opacity", "0");
     };
-    svg.addEventListener("pointermove", (ev) => {
-      const { mx, xVal } = xFromEvent(ev, svg, geo);
+    const update = () => {
+      rafId = 0;
+      const ev = pendingEv;
+      if (!ev) return;
+      if (!rect) rect = svg.getBoundingClientRect();
+      const { mx, xVal } = xFromEvent(ev, svg, geo, rect);
       if (mx < geo.pad.left || mx > geo.W - geo.pad.right) return hide();
       cross.setAttribute("x1", mx.toFixed(1));
       cross.setAttribute("x2", mx.toFixed(1));
@@ -194,6 +213,13 @@ const Charts = (() => {
       const leftPct = (mx / geo.W) * 100;
       tip.style.left = leftPct > 60 ? "auto" : `${leftPct + 2}%`;
       tip.style.right = leftPct > 60 ? `${100 - leftPct + 2}%` : "auto";
+    };
+    svg.addEventListener("pointerenter", () => {
+      rect = svg.getBoundingClientRect();
+    });
+    svg.addEventListener("pointermove", (ev) => {
+      pendingEv = ev;
+      if (!rafId) rafId = requestAnimationFrame(update);
     });
     svg.addEventListener("pointerleave", hide);
   }
