@@ -43,7 +43,7 @@ RESOURCES_DIR="${CONTENTS_DIR}/Resources"
 mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 
 # Bundle backend services, bridges, local gateway, MCP, Research Cockpit UI, and configs
-for res_file in "VERSION" "app.py" "runtime_auth.py" "model_hub.py" "colab_bridge.py" "local_gateway.py" "epochdesk_mcp.py" "research_server.py" "research_sync.py" "research_sdk.py" "ssh_bridge.py" "machine_monitor.py" "requirements.txt" "GETTING_STARTED.md" "GETTING_STARTED_CN.md"; do
+for res_file in "VERSION" "app.py" "runtime_auth.py" "model_hub.py" "colab_bridge.py" "local_gateway.py" "epochdesk_mcp.py" "research_server.py" "research_sync.py" "live_probe.py" "research_sdk.py" "ssh_bridge.py" "machine_monitor.py" "requirements.txt" "GETTING_STARTED.md" "GETTING_STARTED_CN.md"; do
     if [ -f "${PROJECT_ROOT}/${res_file}" ]; then
         cp -f "${PROJECT_ROOT}/${res_file}" "${RESOURCES_DIR}/${res_file}"
     fi

@@ -261,6 +261,13 @@ API_INDEX: dict[str, Any] = {
         "POST   /api/monitor/subscribe {kind: colab_gpu|ssh_host|watch_process|unwatch_process, ...}",
         "POST   /api/monitor/alerts/ack {id?, clear?}",
         "POST   /api/monitor/webhook/test {url?, channel?}",
+        "GET    /api/probe/status  (discovered remote GPU jobs + active zero-code watchers)",
+        "POST   /api/probe/scan {host?}  (actively probe connected SSH hosts for training logs)",
+        "POST   /api/probe/attach {host, pid?, remote_path?, artifact_kind?, run_name?}",
+        "POST   /api/probe/detach {watcher_id, mark_done?}",
+        "POST   /api/probe/poll {watcher_id}",
+        "POST   /api/probe/ignore {host, pid?, remote_path?, unignore?}",
+        "POST   /api/probe/config {auto_track?, poll_interval_sec?}",
     ],
 }
 
@@ -759,9 +766,23 @@ class ResearchStore:
         self._stdout_step_counter: dict[str, int] = {}
         self.sse = SSEHub()
         self.webhook_url = os.environ.get("EPOCHDESK_ALERT_WEBHOOK", "").strip()
+        self.probe_manager: Any = None
 
         self.active_workspace = _safe_name(active_workspace, "default")
         self.ensure_workspace(self.active_workspace)
+
+    def get_probe_manager(self) -> Any:
+        with self._lock:
+            if self.probe_manager is None:
+                import live_probe
+
+                self.probe_manager = live_probe.LiveProbeManager(self, auto_start=False)
+            return self.probe_manager
+
+    def stop_probe(self) -> None:
+        mgr = self.probe_manager
+        if mgr is not None:
+            mgr.stop()
 
     def _load_registry(self) -> dict[str, dict[str, Any]]:
         if not self.registry_file.is_file():
@@ -967,6 +988,8 @@ class ResearchStore:
                 session_cu REAL DEFAULT 0.0,
                 hourly_cost REAL DEFAULT 0.0,
                 currency TEXT DEFAULT 'CU',
+                temp_c REAL DEFAULT 0.0,
+                power_w REAL DEFAULT 0.0,
                 ts REAL NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_hardware_ticks_ts ON hardware_ticks(ts DESC);
@@ -982,6 +1005,12 @@ class ResearchStore:
             );
             """
         )
+        # Idempotent schema migration for pre-existing workspaces missing temp_c / power_w
+        hw_cols = {r[1] for r in conn.execute("PRAGMA table_info(hardware_ticks)").fetchall()}
+        if "temp_c" not in hw_cols:
+            conn.execute("ALTER TABLE hardware_ticks ADD COLUMN temp_c REAL DEFAULT 0.0")
+        if "power_w" not in hw_cols:
+            conn.execute("ALTER TABLE hardware_ticks ADD COLUMN power_w REAL DEFAULT 0.0")
         conn.commit()
         self._conns[ws] = conn
         return conn
@@ -1888,14 +1917,17 @@ class ResearchStore:
                 "session_cu": float(payload.get("session_cu") or 0.0),
                 "hourly_cost": float(payload.get("hourly_cost") or 0.0),
                 "currency": str(payload.get("currency") or "CU"),
+                "temp_c": float(payload.get("temp_c") or 0.0),
+                "power_w": float(payload.get("power_w") or 0.0),
                 "ts": now,
             }
             conn.execute(
                 """
                 INSERT INTO hardware_ticks (
                     run_id, source, host, gpu_name, gpu_util, vram_used_gb, vram_total_gb,
-                    ram_used_gb, disk_free_gb, cu_rate, session_cu, hourly_cost, currency, ts
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ram_used_gb, disk_free_gb, cu_rate, session_cu, hourly_cost, currency,
+                    temp_c, power_w, ts
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     tick["run_id"],
@@ -1911,6 +1943,8 @@ class ResearchStore:
                     tick["session_cu"],
                     tick["hourly_cost"],
                     tick["currency"],
+                    tick["temp_c"],
+                    tick["power_w"],
                     tick["ts"],
                 ),
             )
@@ -1935,6 +1969,8 @@ class ResearchStore:
             diagnosis = self._diagnose_bottleneck()
             tick["diagnosis"] = diagnosis
             self._emit("telemetry", tick, ws)
+            if tick["source"] == "ssh" and tick["host"] and self.probe_manager is not None:
+                self.probe_manager.note_active_host(tick["host"], ws)
             return tick
 
     def _diagnose_bottleneck(self) -> dict[str, Any]:
@@ -2636,8 +2672,12 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
             raw = path if path is not None else urllib.parse.unquote(urllib.parse.urlparse(self.path).path)
             return raw == "/api/monitor" or raw.startswith("/api/monitor/")
 
+        def _is_probe_path(self, path: str | None = None) -> bool:
+            raw = path if path is not None else urllib.parse.unquote(urllib.parse.urlparse(self.path).path)
+            return raw == "/api/probe" or raw.startswith("/api/probe/")
+
         def _is_local_only_path(self, path: str | None = None) -> bool:
-            return self._is_sync_path(path) or self._is_monitor_path(path)
+            return self._is_sync_path(path) or self._is_monitor_path(path) or self._is_probe_path(path)
 
         def _check_sync_origin(self) -> bool:
             origin = self.headers.get("Origin", "").strip()
@@ -3049,6 +3089,10 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
                 self._handle_monitor("GET", path, {})
                 return
 
+            if self._is_probe_path(path):
+                self._handle_probe("GET", path, {})
+                return
+
             if self._handle_reader_get(path, qs):
                 return
 
@@ -3068,6 +3112,14 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
             import machine_monitor
 
             payload, status = machine_monitor.handle_api(method, path, body)
+            self._send_json(payload, status)
+
+        def _handle_probe(self, method: str, path: str, body: dict[str, Any]) -> None:
+            if not self._check_sync_origin():
+                return
+            import live_probe
+
+            payload, status = live_probe.handle_api(store.get_probe_manager(), self._ws, method, path, body)
             self._send_json(payload, status)
 
         def do_POST(self) -> None:
@@ -3221,6 +3273,10 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
                 self._handle_monitor("POST", path, body)
                 return
 
+            if self._is_probe_path(path):
+                self._handle_probe("POST", path, body)
+                return
+
             if self._handle_reader_post(path, body):
                 return
 
@@ -3314,8 +3370,11 @@ def create_server(
     active_workspace: str = "default",
     ui_dir: Path | None = None,
     token: str = "",
+    start_probe: bool = False,
 ) -> tuple[ThreadingHTTPServer, ResearchStore]:
     store = ResearchStore(workspace_root or DEFAULT_WORKSPACE_ROOT, active_workspace=active_workspace)
+    if start_probe:
+        store.get_probe_manager().start()
     handler_cls = make_handler(store, ui_dir or UI_DIR, port, token=token)
 
     class ReusableHTTPServer(ThreadingHTTPServer):
@@ -3342,13 +3401,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--token", default=os.environ.get("EPOCHDESK_RESEARCH_TOKEN", ""))
     ns = parser.parse_args(argv)
 
-    httpd, _ = create_server(
+    httpd, store = create_server(
         host=ns.host,
         port=ns.port,
         workspace_root=Path(ns.workspace_root),
         active_workspace=ns.workspace,
         ui_dir=Path(ns.ui_dir),
         token=ns.token,
+        start_probe=True,
     )
 
     def _shutdown(_signum: int, _frame: Any) -> None:
@@ -3360,6 +3420,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         httpd.serve_forever()
     finally:
+        store.stop_probe()
         httpd.server_close()
     return 0
 

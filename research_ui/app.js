@@ -68,6 +68,7 @@ const DATA_SOURCES = [
     (r) => ({ ticks: r.ticks || [], diagnosis: r.diagnosis || null }),
   ],
   ["alerts", "/api/alerts", (r) => r.alerts || []],
+  ["probe", "/api/probe/status", (r) => r],
 ];
 
 function freshViewConfigs() {
@@ -139,6 +140,7 @@ const State = {
   reports: [],
   telemetry: { ticks: [], diagnosis: null },
   alerts: [],
+  probe: defaultProbeState(),
   benchByRun: {},
   runColors: {},
   groupColors: {},
@@ -625,6 +627,17 @@ function connectSSE() {
   on("run_updated", (d) => forActiveWorkspace(d, () => scheduleRefresh(800)));
   on("idea_updated", (d) => forActiveWorkspace(d, () => scheduleRefresh(800)));
   on("telemetry", (d) => forActiveWorkspace(d, () => onTelemetry(d)));
+  on("probe_updated", (d) =>
+    forActiveWorkspace(d, () => {
+      refreshProbeOnly();
+      if (
+        d.reason === "attached" ||
+        d.reason === "ingested" ||
+        d.reason === "finished"
+      )
+        scheduleRefresh(600);
+    }),
+  );
   on("open_report", (d) => forActiveWorkspace(d, () => onReport(d)));
   on("alert", onAlert);
   on("workspace_changed", () => loadWorkspaces());
@@ -684,8 +697,23 @@ function onMetricEvent() {
 function onTelemetry(tick) {
   State.telemetry.ticks = [...(State.telemetry.ticks || []).slice(-59), tick];
   if (tick.diagnosis) State.telemetry.diagnosis = tick.diagnosis;
+  if (State.view !== "live") return;
   const strip = $("telemetryStrip");
-  if (strip) strip.outerHTML = telemetryStripHtml();
+  if (
+    !strip ||
+    strip.hidden ||
+    (tick.source === "ssh" && tick.host && !$("probePanel"))
+  ) {
+    // Transition out of empty guide or mount probe panel once live SSH telemetry arrives
+    renderLiveBody();
+    return;
+  }
+  strip.outerHTML = telemetryStripHtml();
+  if (State.telemetry.ticks.length >= 2) {
+    const hw = $("hwChartsSection");
+    if (!hw) renderLiveBody();
+    else drawHardwareLiveCharts();
+  }
 }
 
 function onReport(rep) {
@@ -761,7 +789,12 @@ function resetWorkspaceState() {
   Object.assign(State.liveConfig, { xAxis, ema, logY });
   State.selectedRunIds.clear();
   for (const [field] of DATA_SOURCES)
-    State[field] = field === "telemetry" ? { ticks: [], diagnosis: null } : [];
+    State[field] =
+      field === "telemetry"
+        ? { ticks: [], diagnosis: null }
+        : field === "probe"
+          ? defaultProbeState()
+          : [];
   State.benchByRun = {};
 }
 
@@ -1173,6 +1206,7 @@ for step in range(num_steps):
 run.finish(summary="${L("一句话结论", "One-line takeaway")}")</pre>
     <div class="controls-row">
       <button type="button" class="btn btn-xs" data-action="copy-snippet">${L("复制代码", "Copy Snippet")}</button>
+      <button type="button" class="btn btn-xs" data-action="probe-scan" data-testid="empty-probe-scan">${L("主动探测 SSH 任务", "Scan SSH Jobs")}</button>
       <button type="button" class="btn btn-ghost btn-xs" data-action="seed-demo" data-testid="seed-demo">${L("载入演示数据", "Load Demo Data")}</button>
     </div>
   </div>`;
@@ -1182,6 +1216,11 @@ async function renderLiveBody() {
   const host = $("liveBody");
   if (!host) return;
   if (!State.runs.length) {
+    if (hasActiveTelemetry() || hasProbePanelData()) {
+      host.innerHTML = `${telemetryStripHtml()}${hardwareLiveHtml()}${probePanelHtml()}${liveEmptyCompactHtml()}`;
+      drawHardwareLiveCharts();
+      return;
+    }
     host.innerHTML = liveEmptyHtml();
     return;
   }
@@ -1194,7 +1233,8 @@ async function renderLiveBody() {
       )
     : null;
   if (seq !== State.liveSeq || !$("liveBody")) return;
-  host.innerHTML = `${telemetryStripHtml()}${runChipsHtml()}<div id="liveCharts" data-testid="live-charts"></div>`;
+  host.innerHTML = `${telemetryStripHtml()}${hardwareLiveHtml()}${probePanelHtml()}${runChipsHtml()}<div id="liveCharts" data-testid="live-charts"></div>`;
+  drawHardwareLiveCharts();
   renderLiveCharts($("liveCharts"), res);
 }
 
@@ -1205,19 +1245,32 @@ function telemetryStripHtml() {
   const anyRunning = State.runs.some((r) => r.status === "running");
   if (!t || (age > 600 && !anyRunning))
     return `<div id="telemetryStrip" hidden></div>`;
+  const gpuTarget =
+    [t.gpu_name, t.host || t.source].filter(Boolean).join(" · ") || "—";
   const stats = [
-    ["GPU", [t.gpu_name, t.source].filter(Boolean).join(" · ") || "—"],
+    ["GPU", gpuTarget],
     [L("利用率", "Util"), isNum(t.gpu_util) ? `${Math.round(t.gpu_util)}%` : "—"],
     [
       L("显存", "VRAM"),
       `${Utils.fmtNum(t.vram_used_gb, 1)} / ${Utils.fmtNum(t.vram_total_gb, 1)} GB`,
     ],
-    [L("磁盘剩余", "Disk Free"), `${Utils.fmtNum(t.disk_free_gb, 1)} GB`],
   ];
+  if (Number(t.temp_c) > 0)
+    stats.push([L("温度", "Temp"), `${Math.round(t.temp_c)}°C`]);
+  if (Number(t.power_w) > 0)
+    stats.push([L("功耗", "Power"), `${Math.round(t.power_w)}W`]);
+  stats.push([
+    L("磁盘剩余", "Disk Free"),
+    `${Utils.fmtNum(t.disk_free_gb, 1)} GB`,
+  ]);
   if (Number(t.cu_rate) > 0)
     stats.push([L("速率", "Burn Rate"), `${Utils.fmtNum(t.cu_rate, 2)} CU/h`]);
   if (Number(t.session_cu) > 0)
     stats.push([L("本次会话", "Session"), `${Utils.fmtNum(t.session_cu, 2)} CU`]);
+  if (Number(t.hourly_cost) > 0 && t.source === "ssh") {
+    const sym = t.currency === "USD" ? "$" : "¥";
+    stats.push([L("费率", "Rate"), `${sym}${Utils.fmtNum(t.hourly_cost, 2)}/h`]);
+  }
   const diag = State.telemetry.diagnosis;
   const diagHtml =
     diag && !["healthy", "ok"].includes(diag.status)
@@ -1250,7 +1303,10 @@ function runChipsHtml() {
         r.status === "running"
           ? `<span class="status-dot">${L("运行中", "Running")}</span>`
           : "";
-      return `<button type="button" class="run-chip" aria-pressed="${on}" data-action="toggle-live-run" data-arg="${esc(r.id)}" title="${esc(`${r.name} · ${r.status}`)}"><span class="legend-swatch" style="background:${State.runColors[r.id]}"></span>${esc(r.name)}${status}</button>`;
+      const probeTag = (r.tags || []).includes("auto-probe")
+        ? `<span class="probe-tag">${L("探测", "Probe")}</span>`
+        : "";
+      return `<button type="button" class="run-chip" aria-pressed="${on}" data-action="toggle-live-run" data-arg="${esc(r.id)}" title="${esc(`${r.name} · ${r.status}`)}"><span class="legend-swatch" style="background:${State.runColors[r.id]}"></span>${esc(r.name)}${probeTag}${status}</button>`;
     })
     .join("");
   const hasRunning = runs.some((r) => r.status === "running");
@@ -3618,6 +3674,7 @@ const ACTIONS = {
   "open-tool": (url, el) => openExternal(el.dataset.title, url),
   ...READER_ACTIONS,
   ...SYNC_ACTIONS,
+  ...PROBE_ACTIONS,
 };
 
 function onDocumentClick(ev) {

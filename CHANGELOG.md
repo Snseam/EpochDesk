@@ -6,6 +6,9 @@ Versioning follows [Semantic Versioning](https://semver.org/) while in `0.x` Tec
 ## [Unreleased]
 
 ### Added
+- **Zero-Code Active Training Probe & Always-On Live Hardware Curves** (PR #7):
+  - Added read-only agentless SSH probing (`live_probe.py`) over `ControlMaster` that discovers active remote GPU training processes and incrementally tails TensorBoard (`tfevents`), HuggingFace `trainer_state.json`, LLaMA-Factory/TRL `trainer_log.jsonl`, local W&B JSONL, CSV, plain `.log`, and `tmux` panes without touching remote code.
+  - Added Live Hardware Curves (GPU utilization & VRAM sparklines) plus GPU temperature (`temp_c`), power (`power_w`), and SSH hourly rate in the Research Cockpit `Live` view (`research_ui/probe.js`, `StudioViewModel+PowerFeatures.swift`), with full bilingual `zh / en` UI support and loopback-only CORS protection on `/api/probe/*`.
 - **Full Bilingual Research Cockpit (`zh` / `en`)**:
   - Added `research_ui/i18n.js` and complete English + Simplified Chinese localization across all 8 Research Cockpit views (`Live`, `Runs`, `Ideas`, `Papers`, `LLM`, `CV`, `RL`, `Systems`, `Reports`) and modals (`Diff`, `LaTeX`, `Import`, `Sync`, `Workspace`, `Run Detail`).
   - Wired macOS `LanguageManager` (`⌘⇧L` / Settings) directly to embedded `WKWebView` tabs via `window.setEpochDeskLang`, and synced the pinned `Research Cockpit` tab title on language switch.

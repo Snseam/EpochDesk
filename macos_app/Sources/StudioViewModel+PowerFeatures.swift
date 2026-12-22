@@ -981,6 +981,8 @@ extension StudioViewModel {
         sessionCU: Double = 0.0,
         hourlyCost: Double = 0.0,
         currency: String = "CU",
+        tempC: Double = 0.0,
+        powerW: Double = 0.0,
         runId: String = ""
     ) {
         let now = Date()
@@ -1005,6 +1007,8 @@ extension StudioViewModel {
             "session_cu": sessionCU,
             "hourly_cost": hourlyCost,
             "currency": currency,
+            "temp_c": tempC,
+            "power_w": powerW,
             "run_id": runId
         ]
         guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return }
@@ -1244,6 +1248,8 @@ extension StudioViewModel {
         let vramUsedGB = sshGPUs.reduce(0.0) { $0 + (($1.vram_used_mb ?? 0.0) / 1024.0) }
         let vramTotalGB = sshGPUs.reduce(0.0) { $0 + (($1.vram_total_mb ?? 0.0) / 1024.0) }
         let avgUtil = sshGPUs.isEmpty ? 0.0 : (sshGPUs.reduce(0.0) { $0 + ($1.util_pct ?? 0.0) } / Double(sshGPUs.count))
+        let maxTempC = sshGPUs.compactMap(\.temp_c).max() ?? 0.0
+        let totalPowerW = sshGPUs.reduce(0.0) { $0 + ($1.power_w ?? 0.0) }
         let hostCfg = sshHosts.first(where: { $0.alias == host })
         pushTelemetryToResearchServer(
             source: "ssh",
@@ -1257,7 +1263,9 @@ extension StudioViewModel {
             cuRate: 0.0,
             sessionCU: 0.0,
             hourlyCost: hostCfg?.hourly_cost ?? 0.0,
-            currency: hostCfg?.currency ?? "CNY"
+            currency: hostCfg?.currency ?? "CNY",
+            tempC: maxTempC,
+            powerW: totalPowerW
         )
     }
 

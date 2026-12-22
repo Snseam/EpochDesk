@@ -518,6 +518,140 @@ label.field {
   font-size: var(--fs-meta);
   color: var(--text-dim);
 }
+.run-chip .probe-tag {
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--blue-soft);
+  color: var(--blue);
+  font-weight: 600;
+}
+
+/* ---- Active Probe & Live Hardware ---- */
+.hw-chart-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+@media (max-width: 820px) {
+  .hw-chart-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.hw-chart-box {
+  min-height: 140px;
+}
+.probe-card .probe-group + .probe-group {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.probe-group-label {
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+.probe-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-input);
+}
+.probe-row + .probe-row {
+  margin-top: 6px;
+}
+.probe-row-main {
+  min-width: 0;
+  flex: 1;
+}
+.probe-row-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: var(--fs-ui);
+}
+.probe-row-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin-top: 3px;
+  font-size: var(--fs-meta);
+}
+.probe-tail {
+  margin-top: 5px;
+}
+.probe-tail > summary {
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+  font-size: var(--fs-meta);
+}
+.probe-tail > summary code {
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.probe-tail-pre {
+  margin: 5px 0 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-x: auto;
+  max-height: 160px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.probe-empty-msg {
+  margin: 4px 0 0;
+}
+.probe-footer {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+.probe-ignored-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.probe-art-picks {
+  margin: 8px 0;
+}
+.probe-art-picks .controls-row {
+  margin-top: 4px;
+}
+.empty-guide-compact > summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: var(--fs-ui);
+  color: var(--text-dim);
+}
+.empty-guide-compact[open] > summary {
+  margin-bottom: 8px;
+  color: var(--text);
+}
+.link-btn {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.link-btn:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
 
 .metric-section {
   margin-bottom: 12px;
