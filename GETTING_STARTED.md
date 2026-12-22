@@ -1,29 +1,38 @@
-# EpochDesk 上手指南
+# Getting Started with EpochDesk
 
-EpochDesk 用你自己的 Google Colab 额度跑 GPU 实验，训练指标实时回到本机的科研驾驶舱（`http://127.0.0.1:8790`）。这份指南用仓库自带的四个论文复现案例，带你从安装到看到第一组实验结果，大约 30 分钟。
+> [简体中文上手指南 (`GETTING_STARTED_CN.md`)](GETTING_STARTED_CN.md) · [English README (`README.md`)](README.md)
 
-四个案例都在 Colab T4 上实测跑通过，脚本在 [`examples/`](examples/)：
+EpochDesk works out of the box locally (zero cloud account needed for the CPU PPO example) and connects to your own **SSH GPU servers** or **Google Colab** account with Compute Units (CU). Training metrics stream straight back into your local Research Cockpit (`http://127.0.0.1:8790`) stored as plain SQLite, Markdown, TSV, and Git diffs.
 
-| 命令里的名字 | 复现的论文                          | 驾驶舱工作区         | T4 上耗时                             | 验证什么                                                |
-| ------------ | ----------------------------------- | -------------------- | ------------------------------------- | ------------------------------------------------------- |
-| `ppo`        | Schulman 2017，PPO 裁剪目标         | `ppo-clip`           | 约 4 分钟（10 个 run 并行，只用 CPU） | 裁剪对比不裁剪，各 5 个 seed                            |
-| `attention`  | Dao 2022，FlashAttention 的 IO 开销 | `attention-io`       | 约 2 分钟                             | naive、SDPA math、SDPA mem-efficient，序列 512 到 16384 |
-| `resnet`     | He 2016，ResNet 退化问题            | `resnet-degradation` | 约 17 分钟（4 个 run 并行）           | CIFAR-10 上 plain 和 resnet 各 20 / 56 层               |
-| `lora`       | Hu 2021，LoRA 秩的影响              | `lora-gsm8k`         | 约 17 分钟（3 个 run 依次跑）         | Qwen2.5-0.5B 在 GSM8K 上：零样本、r=8、r=16             |
+This guide walks through installation and the four included paper reproduction examples in [`examples/`](examples/) (~30 minutes total on a Colab T4, or ~2 minutes locally on CPU):
 
-四个全跑约 40 分钟。T4 每小时约 2.2 CU，合计约 1.5 CU。第一次建议先跑 `ppo` 或 `attention`，几分钟就能走完整个流程。
+| Case Name   | Paper Reproduced                       | Cockpit Workspace    | T4 Runtime                          | What It Demonstrates                                           |
+| ----------- | -------------------------------------- | -------------------- | ----------------------------------- | -------------------------------------------------------------- |
+| `ppo`       | Schulman et al. 2017 — PPO Clipping    | `ppo-clip`           | ~4 min (10 parallel runs, CPU-only) | Clipped vs. unclipped PPO, 5 seeds each (RL multi-seed bands)  |
+| `attention` | Dao et al. 2022 — FlashAttention IO    | `attention-io`       | ~2 min                              | Naive vs. SDPA math vs. mem-efficient across seq 512–16384     |
+| `resnet`    | He et al. 2016 — ResNet Degradation    | `resnet-degradation` | ~17 min (4 parallel runs)           | Plain vs. ResNet (20 / 56 layers) on CIFAR-10                  |
+| `lora`      | Hu et al. 2021 — LoRA Rank Study       | `lora-gsm8k`         | ~17 min (3 sequential runs)         | Qwen2.5-0.5B on GSM8K: zero-shot, `r=8`, `r=16` eval & diff    |
 
-## 1. 安装
+Running all four cases on a Colab T4 takes ~40 minutes (~1.5 CU total at ~2.2 CU/h). Start with `ppo` (runs on your local CPU too!) or `attention` for a fast end-to-end check.
 
-需要 macOS 13 或更高版本，以及一个有 CU 额度的 Google Colab 账号（Pro、Pro+ 等）。
+---
 
-**直接下载 App**：从 GitHub Releases 下载 `EpochDesk.app`，拖进「应用程序」。如果首次打开提示「无法验证开发者」或「已损坏」，在终端执行一次：
+## 1. Install EpochDesk
+
+- **Prebuilt macOS App (Recommended)**: Requires **macOS 13.0+** (Universal binary for Apple Silicon & Intel; Apple Silicon recommended).
+- **Source Build**: Requires **Xcode 26+ / Command Line Tools (Swift 6.2+)** and **Python 3.11+**. Users on macOS 13–14 should use the prebuilt Release archive.
+
+### Option A: Download from GitHub Releases (Recommended)
+
+1. Download `EpochDesk-v0.1.1-macOS-universal.zip` from [GitHub Releases](https://github.com/Snseam/EpochDesk/releases).
+2. Unzip and drag `EpochDesk.app` into `/Applications`.
+3. **First-launch Gatekeeper note**: This v0.1 Technical Preview is ad-hoc signed and **not yet notarized with an Apple Developer ID**. If macOS reports that the app cannot be verified or is damaged, clear the quarantine attribute once in Terminal:
 
 ```bash
 xattr -cr /Applications/EpochDesk.app
 ```
 
-**从源码编译**：只需要 Xcode Command Line Tools（没有就先执行 `xcode-select --install`）。
+### Option B: Build from Source
 
 ```bash
 git clone https://github.com/Snseam/EpochDesk.git
@@ -31,95 +40,13 @@ cd EpochDesk
 bash macos_app/build_macos_app.sh --install --run
 ```
 
-`--install` 会把 App 装到 `/Applications`，`--run` 编译完直接打开。
+`--install` copies the bundle to `/Applications/EpochDesk.app` and `--run` launches it. (For local contributor iteration, `--dev` performs a faster native-architecture debug build without zipping.)
 
-## 2. 找到示例
+---
 
-- **源码用户**：示例就在仓库的 `examples/` 里，下面的命令都在仓库根目录执行。
-- **App 用户**：在菜单栏选「帮助 → 打开科研示例」。App 会把示例、`research_sdk.py` 和这份指南复制到 `~/Library/Application Support/EpochDesk/quickstart/`，并在访达里打开。之后在终端进入这个目录，执行下面的命令：
+## 2. Try Locally in 2 Minutes (No GPU or Colab Required)
 
-```bash
-cd ~/Library/Application\ Support/EpochDesk/quickstart
-```
-
-复制只在第一次进行，之后你改过的脚本不会被覆盖。想拿到新版 App 自带的示例，删掉 `quickstart` 文件夹后再点一次菜单即可。
-
-## 3. 打开 App，绑定 Google 账号
-
-1. 打开 EpochDesk。驾驶舱服务会自动在 `127.0.0.1:8790` 启动，在 App 的「科研驾驶舱」页面就能看到。
-2. 在左侧边栏「Colab 算力实例」卡片里点「绑定」，在浏览器里授权，再把授权码贴回 App。第一次绑定时，App 会在 `~/Library/Application Support/EpochDesk/venv` 安装连接组件，需要一两分钟。
-
-只用命令行也可以：先执行 `python colab_bridge.py auth_url`，打开输出里的链接授权，再执行 `python colab_bridge.py auth_code <授权码>`。
-
-## 4. 唤醒一台 T4
-
-在 App 侧边栏把 GPU 选成 T4，点「唤醒实例并部署」。也可以用命令行：
-
-```bash
-bash examples/colab.sh wake T4 --session-cu-cap 15 --max-uptime-minutes 180
-```
-
-后面两个参数是费用保护：这台机器最多花 15 CU、最长开 3 小时，超出就自动释放。
-
-## 5. 打开回传隧道
-
-Colab 上的训练脚本要把指标发回本机驾驶舱，需要一条反向隧道。**新开一个终端窗口**执行：
-
-```bash
-bash examples/colab.sh tunnel
-```
-
-看到 `FORWARD_READY` 就说明通了：Colab 上的 `127.0.0.1:8790` 已经接到本机驾驶舱。这个窗口在实验跑完之前不要关，按 Ctrl-C 可以关闭隧道。
-
-如果提示「本机 127.0.0.1:[8790] 没有服务在监听」，说明驾驶舱没启动：打开 App，或在仓库目录执行 `python research_server.py`。
-
-## 6. 上传并开跑
-
-```bash
-bash examples/colab.sh push        # 上传 research_sdk.py 和示例脚本到 Colab 的 /content/epochdesk
-bash examples/colab.sh run ppo     # 在 Colab 后台启动，立刻返回
-bash examples/colab.sh logs ppo    # 看最近 40 行输出
-```
-
-把 `ppo` 换成 `attention`、`resnet`、`lora` 或 `all`，就是跑别的案例。实验在 Colab 后台运行，关掉本机终端不会中断它。
-
-## 7. 在驾驶舱里看结果
-
-每个案例写进同名的工作区，在驾驶舱左上角切换工作区。
-
-- **实况**：训练中的曲线实时刷新；OOM 等崩溃的 run 会标成 crash 并弹告警。
-- **实验**：所有 run 的配置、指标、耗时和花费；勾选两个以上的 run 可以对比配置与代码。
-- **假设**：记录你要验证什么、什么结果算推翻。先在这里建一条假设（例如 `IDEA-001`），再用 `IDEA=IDEA-001 bash examples/colab.sh run resnet` 启动，run 就会关联到这条假设。
-- **LLM / CV / RL / 系统**：按领域整理的视图，例如 LoRA 案例在 LLM 视图里可以逐题对比模型输出。
-
-下面是 2026 年 12 月在 T4 上实测的结果，供你核对。都是单 seed（PPO 除外），复跑会有小幅波动：
-
-- **resnet**：plain-56 的训练误差 0.454，明显高于 plain-20 的 0.117，退化现象复现。30 个 epoch 只有论文训练量的约 1/6，所以 resnet-56 的验证误差（0.138）还没低于 resnet-20（0.113）。
-- **ppo**：裁剪 476.3 ± 8.6，不裁剪 478.3 ± 24.5。CartPole 太简单，两者都接近 500 分上限，区分不出裁剪的作用；不裁剪的方差约是裁剪的 3 倍。
-- **attention**：序列长度 4096 时，mem-efficient 21.1 ms / 0.14 GB，naive 75.3 ms / 4.44 GB。naive 和 math 从 8192 开始 OOM，mem-efficient 到 16384 只用 0.55 GB。
-- **lora**：r=8 准确率 0.340，r=16 为 0.335，零样本基座约 0.31（200 道题，二项误差约 ±3.3 个点）。
-
-## 8. 收尾：释放机器
-
-```bash
-bash examples/colab.sh stop
-```
-
-或者在 App 里点「释放全部实例」。机器不释放会一直扣 CU。用 App 唤醒的机器默认闲置 30 分钟自动释放；用 `colab.sh wake` 唤醒的机器只靠 `--max-uptime-minutes` 兜底，跑完请手动释放。
-
-## 隧道断了怎么办
-
-驾驶舱连不上时，SDK 会把数据先存在 Colab 的 `~/.epochdesk_lab_spool`，训练本身不会中断。重新执行 `bash examples/colab.sh tunnel` 后，再执行：
-
-```bash
-bash examples/colab.sh sync
-```
-
-断线期间的数据会补回驾驶舱，已经补过的不会重复写入。
-
-## 不用 Colab，在本机试
-
-PPO 案例只用 CPU，可以直接在本机跑（需要 Python 3.10+）：
+Launch EpochDesk — the local Research Cockpit starts automatically at `http://127.0.0.1:8790`. Run one local CPU PPO seed to see live metrics immediately:
 
 ```bash
 python3 -m venv .venv-examples
@@ -127,19 +54,112 @@ python3 -m venv .venv-examples
 .venv-examples/bin/python examples/ppo_cartpole.py --seed 1 --total-steps 20000
 ```
 
-其余三个案例需要 CUDA GPU。有自己的 GPU 服务器的话，在 App 里切到「SSH 机器」，勾选「自动开启科研回传隧道 (-R :8790)」，把 `examples/` 和 `research_sdk.py` 拷到服务器上同一个目录结构里，执行 `bash examples/run_case.sh <案例名>`。
+Switch to the `ppo-clip` workspace in the top-left of the Research Cockpit to inspect live curves, hyperparameters, `results.tsv`, and the RL domain view.
 
-## 让 Agent 来跑
+---
 
-EpochDesk 自带 MCP 服务和 Agent Skill，Claude Code 等 Agent 可以替你完成整个流程：
+## 3. Locate the Examples
 
-1. 在 App 的「设置 → Agent 与 API」里点「复制 MCP JSON 配置」，粘贴到 Agent 的 MCP 配置里；或点「安装 Agent Skill (~/.claude)」。
-2. 让 Agent 执行上面的 `examples/colab.sh` 命令。出错时脚本会说明原因和修复办法（例如没有运行中的实例、驾驶舱没启动），Agent 可以据此决定下一步。
-3. Agent 可以用 MCP 工具 `research_query_runs`、`research_overview` 读取结果，用 `research_idea` 记录假设和结论。
+- **Source users**: Run the commands below from the repository root (`examples/`).
+- **Prebuilt App users**: Choose **Help → Open Research Examples** from the macOS menu bar. EpochDesk copies `examples/`, `research_sdk.py`, and the guides to `~/Library/Application Support/EpochDesk/quickstart/` on first use without overwriting your edits later:
 
-## 接入你自己的训练脚本
+```bash
+cd ~/Library/Application\ Support/EpochDesk/quickstart
+```
 
-在脚本里加几行：
+---
+
+## 4. Connect Compute (SSH GPU Server or Google Colab)
+
+### Option A: Your Own SSH GPU Cluster (Agentless)
+
+1. Open the **SSH** drawer in the left Activity Rail (`⌘2`). EpochDesk reads `~/.ssh/config` automatically (`Include`, `ProxyJump`, `IdentityFile`) and multiplexes via OpenSSH `ControlMaster`.
+2. Select a host, click free GPUs to populate `CUDA_VISIBLE_DEVICES`, and enable the reverse telemetry tunnel (`-R :8790`).
+3. Copy `examples/` and `research_sdk.py` onto the server in the same directory structure and run:
+
+```bash
+bash examples/run_case.sh attention
+```
+
+### Option B: Your Own Google Colab Account (with CU Quota)
+
+1. Open the **Colab** drawer (`⌘1`), click **Bind**, complete Google OAuth in your browser, and paste the authorization code back into EpochDesk. On first bind, EpochDesk provisions its local runtime venv in `~/Library/Application Support/EpochDesk/venv` (~1–2 minutes).
+   CLI alternative: `python3 colab_bridge.py auth_url`, then `python3 colab_bridge.py auth_code <CODE>`.
+2. Select **T4** and click **Wake & Deploy**, or use the CLI with explicit Cost Guard caps:
+
+```bash
+bash examples/colab.sh wake T4 --session-cu-cap 15 --max-uptime-minutes 180
+```
+
+3. Open the reverse telemetry tunnel in a separate terminal window and keep it open until the run finishes:
+
+```bash
+bash examples/colab.sh tunnel
+```
+
+Wait until you see `FORWARD_READY`. If it reports that nothing is listening on `127.0.0.1:8790`, make sure EpochDesk is open (or run `python3 research_server.py`).
+
+4. Upload scripts and launch a case in the background on Colab:
+
+```bash
+bash examples/colab.sh push        # Uploads research_sdk.py & examples/ to /content/epochdesk
+bash examples/colab.sh run ppo     # Starts in the background on Colab and returns immediately
+bash examples/colab.sh logs ppo    # Streams the latest 40 log lines
+```
+
+Replace `ppo` with `attention`, `resnet`, `lora`, or `all`.
+
+5. **Stop the runtime when finished** so you stop burning CU:
+
+```bash
+bash examples/colab.sh stop
+```
+
+(Or click **Stop All Runtimes** in the app. App-woken runtimes default to a 30-minute idle auto-stop; CLI-woken runtimes rely on `--max-uptime-minutes` until you run `stop`.)
+
+---
+
+## 5. Review Results in the Research Cockpit
+
+Each example writes into its dedicated workspace (switch via the top-left workspace selector):
+
+- **Live**: Real-time LTTB curves, OOM/NaN crash alerts, and bottleneck hints.
+- **Runs**: Full config/metric ledger, changed-only hyperparameter diff, `git.diff` snapshot, and 1-click `booktabs` LaTeX table export.
+- **Ideas**: Hypothesis Kanban cards (`IDEA-001`). Pass `IDEA=IDEA-001 bash examples/colab.sh run resnet` to link runs to an idea.
+- **Domain Views (LLM / CV / RL / Systems)**:
+  - `lora-gsm8k` → LLM eval matrix + side-by-side generation diff.
+  - `ppo-clip` → RL multi-seed Mean ± Std / 95% CI / IQM bands (when sample count `< 4`, IQM transparently falls back to mean and labels it in the UI).
+  - `attention-io` → Systems Pareto frontier & memory comparison.
+
+Reference T4 verification results (Dec 2026; single-seed except PPO, so small run-to-run variance is expected):
+
+- **resnet**: `plain-56` train error `0.454` vs. `plain-20` `0.117` (reproduces degradation). At 30 epochs (~1/6 of the full paper schedule), `resnet-56` val error (`0.138`) has not yet crossed below `resnet-20` (`0.113`).
+- **ppo**: Clipped `476.3 ± 8.6` vs. unclipped `478.3 ± 24.5` on CartPole (both near the 500 ceiling; unclipped variance is ~3× higher).
+- **attention**: At sequence length `4096`, `mem-efficient` runs in `21.1 ms / 0.14 GB` vs. `naive` `75.3 ms / 4.44 GB`. `naive` and `math` OOM from `8192`, while `mem-efficient` reaches `16384` using `0.55 GB`.
+- **lora**: `r=8` accuracy `0.340`, `r=16` `0.335`, zero-shot base ~`0.31` (200 questions, binomial SE ~±3.3 pts).
+
+---
+
+## 6. Recovering from a Dropped Tunnel
+
+If the reverse tunnel drops mid-run, `research_sdk.py` spools events to `~/.epochdesk_lab_spool` on the remote host without interrupting training. Re-open the tunnel and replay spooled events (deduplicated automatically):
+
+```bash
+bash examples/colab.sh tunnel
+bash examples/colab.sh sync
+```
+
+---
+
+## 7. Driving Experiments with AI Coding Agents (MCP)
+
+1. In EpochDesk, open **Settings → Agent & API** and click **Copy MCP JSON Config** (or **Install Agent Skill (`~/.claude`)**).
+2. Paste the JSON into Claude Code, Codex, Cursor, or T3 Code.
+3. Your agent can inspect GPUs (`colab_status`, `ssh_hosts`), subscribe to monitoring alerts (`monitor_subscribe`, `monitor_alerts`), run commands, query runs (`research_query_runs`), read your PDF highlights (`research_read_paper_notes`), and export LaTeX tables (`research_export_latex`).
+
+---
+
+## 8. Instrumenting Your Own Training Script
 
 ```python
 import research_sdk as rs
@@ -151,22 +171,19 @@ for step in range(1000):
 run.finish(summary="top1 err 0.12")
 ```
 
-`project` 就是驾驶舱里的工作区名，`domain` 可选 `general`、`llm`、`cv`、`rl`、`sys`。不想改代码的话，可以用 `python research_sdk.py wrap --project my-project -- python train.py` 包一层。四个示例脚本也是很好的参考，它们还用到了 `log_benchmark`、`log_sample`、`log_html`。
+Or wrap any existing script with zero code changes:
 
-## 常用环境变量
+```bash
+python3 research_sdk.py wrap --project my-project -- python train.py
+```
 
-| 变量                      | 作用                                  | 默认值                                                              |
-| ------------------------- | ------------------------------------- | ------------------------------------------------------------------- |
-| `EPOCHDESK_RESEARCH_URL`  | 训练脚本把指标发到哪里                | `http://127.0.0.1:8790`                                             |
-| `EPOCHDESK_RESEARCH_PORT` | 本机驾驶舱的端口                      | `8790`                                                              |
-| `EPOCHDESK_HOME`          | `colab.sh` 去哪里找 `colab_bridge.py` | 仓库根目录，其次是 `/Applications/EpochDesk.app/Contents/Resources` |
-| `EPOCHDESK_PYTHON`        | `colab.sh` 用哪个 Python              | 仓库 `.venv`，其次是 App 自带的 venv                                |
-| `EPOCHDESK_REMOTE_DIR`    | 示例上传到 Colab 的哪个目录           | `/content/epochdesk`                                                |
-| `IDEA`                    | 启动的 run 关联到哪条假设             | 不关联                                                              |
+### Key Environment Variables
 
-## examples/ 里有什么
-
-- `ppo_cartpole.py`、`attn_bench.py`、`resnet_cifar.py`、`lora_gsm8k.py`：四个案例，每个都可以单独运行，`--help` 查看参数。
-- `run_case.sh`：在 GPU 机器上按论文设置批量启动一个案例，日志写到 `examples/logs/`。
-- `colab.sh`：在本机执行，负责唤醒、隧道、上传、启动、看日志、补传和释放。
-- `requirements.txt`：在 Colab 以外运行示例需要的依赖，Colab 的 GPU 镜像里都已自带。
+| Variable                  | Purpose                                            | Default                                                             |
+| ------------------------- | -------------------------------------------------- | ------------------------------------------------------------------- |
+| `EPOCHDESK_RESEARCH_URL`  | Research Cockpit endpoint for SDK telemetry        | `http://127.0.0.1:8790`                                             |
+| `EPOCHDESK_RESEARCH_PORT` | Local Research Cockpit server port                 | `8790`                                                              |
+| `EPOCHDESK_HOME`          | Where `colab.sh` looks for `colab_bridge.py`       | Repo root, then `/Applications/EpochDesk.app/Contents/Resources`    |
+| `EPOCHDESK_PYTHON`        | Python interpreter used by `colab.sh`              | Repo `.venv`, then EpochDesk bundled venv                           |
+| `EPOCHDESK_REMOTE_DIR`    | Remote directory on Colab for uploaded examples    | `/content/epochdesk`                                                |
+| `IDEA`                    | Links launched example runs to a hypothesis card   | Unset                                                               |
