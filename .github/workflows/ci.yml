@@ -23,13 +23,13 @@ jobs:
       - name: Install test dependencies
         run: python -m pip install --upgrade pip -r requirements.txt pytest ruff
       - name: Syntax check
-        run: python -m py_compile research_server.py research_sync.py research_sdk.py ssh_bridge.py colab_bridge.py machine_monitor.py model_hub.py local_gateway.py epochdesk_mcp.py runtime_auth.py
+        run: python -m py_compile research_server.py research_sync.py live_probe.py research_sdk.py ssh_bridge.py colab_bridge.py machine_monitor.py model_hub.py local_gateway.py epochdesk_mcp.py runtime_auth.py
       - name: Run unittest suite
         run: python -m unittest discover -s tests -v
-      - name: Run Research Cockpit, SSH and Monitor pytest suites
-        run: pytest -v tests/test_research_cockpit.py tests/test_ssh_bridge.py tests/test_machine_monitor.py
-      - name: Lint Reader, Monitor, Model Hub & MCP modules
-        run: ruff check tests/test_reader_api.py tests/test_research_sync.py tests/test_machine_monitor.py epochdesk_mcp.py research_sync.py machine_monitor.py model_hub.py
+      - name: Run Research Cockpit, SSH, Monitor and Live Probe pytest suites
+        run: pytest -v tests/test_research_cockpit.py tests/test_ssh_bridge.py tests/test_machine_monitor.py tests/test_live_probe.py
+      - name: Lint Reader, Monitor, Model Hub, Live Probe & MCP modules
+        run: ruff check tests/test_reader_api.py tests/test_research_sync.py tests/test_machine_monitor.py tests/test_live_probe.py epochdesk_mcp.py research_sync.py machine_monitor.py model_hub.py live_probe.py
       - name: Check Research Cockpit JS syntax
         run: for f in research_ui/*.js; do node --check "$f"; done
 
