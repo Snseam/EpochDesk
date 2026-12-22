@@ -11,6 +11,11 @@ enum EpochDeskKeychain {
     private static let legacyDefaultsKey = "adminPasswordsByURL"
     private static let migratedFlagKey = "migratedAdminPasswordsToKeychain_v1"
 
+    /// Opt-in flag for isolated demo/CI runs so no real Keychain credentials are read or modified.
+    private static var isDisabledForSession: Bool {
+        ProcessInfo.processInfo.environment["EPOCHDESK_NO_KEYCHAIN"] == "1"
+    }
+
     private static func normalizeKey(_ rawURL: String) -> String {
         var raw = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
         while raw.hasSuffix("/") { raw.removeLast() }
@@ -18,6 +23,7 @@ enum EpochDeskKeychain {
     }
 
     static func migrateLegacyPlaintextIfNeeded() {
+        guard !isDisabledForSession else { return }
         let std = UserDefaults.standard
         guard !std.bool(forKey: migratedFlagKey) else { return }
         std.set(true, forKey: migratedFlagKey)
@@ -39,7 +45,7 @@ enum EpochDeskKeychain {
     }
 
     private static func readRawPassword(for normalizedURL: String) -> String {
-        guard !normalizedURL.isEmpty else { return "" }
+        guard !isDisabledForSession, !normalizedURL.isEmpty else { return "" }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -59,7 +65,7 @@ enum EpochDeskKeychain {
 
     @discardableResult
     static func savePassword(_ password: String, for normalizedURL: String) -> Bool {
-        guard !normalizedURL.isEmpty else { return false }
+        guard !isDisabledForSession, !normalizedURL.isEmpty else { return false }
         if password.isEmpty {
             deletePassword(for: normalizedURL)
             return true
@@ -84,7 +90,7 @@ enum EpochDeskKeychain {
     }
 
     static func deletePassword(for normalizedURL: String) {
-        guard !normalizedURL.isEmpty else { return }
+        guard !isDisabledForSession, !normalizedURL.isEmpty else { return }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -97,6 +103,7 @@ enum EpochDeskKeychain {
 
     @discardableResult
     static func saveGoogleOAuthToken(_ tokenJSON: String, forEmail email: String) -> Bool {
+        guard !isDisabledForSession else { return false }
         let key = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !key.isEmpty, !tokenJSON.isEmpty else { return false }
         let data = Data(tokenJSON.utf8)
@@ -120,6 +127,7 @@ enum EpochDeskKeychain {
     }
 
     static func loadGoogleOAuthToken(forEmail email: String) -> String {
+        guard !isDisabledForSession else { return "" }
         let key = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !key.isEmpty else { return "" }
         let query: [String: Any] = [
@@ -140,6 +148,7 @@ enum EpochDeskKeychain {
     }
 
     static func deleteGoogleOAuthToken(forEmail email: String) {
+        guard !isDisabledForSession else { return }
         let key = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !key.isEmpty else { return }
         let query: [String: Any] = [
@@ -154,6 +163,7 @@ enum EpochDeskKeychain {
 
     @discardableResult
     static func saveHubToken(_ token: String, provider: String) -> Bool {
+        guard !isDisabledForSession else { return false }
         let account = provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !account.isEmpty else { return false }
         let clean = token.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -182,6 +192,7 @@ enum EpochDeskKeychain {
     }
 
     static func loadHubToken(provider: String, legacyDefaultsKey: String? = nil) -> String {
+        guard !isDisabledForSession else { return "" }
         let account = provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !account.isEmpty else { return "" }
         let query: [String: Any] = [
@@ -211,6 +222,7 @@ enum EpochDeskKeychain {
     }
 
     static func deleteHubToken(provider: String) {
+        guard !isDisabledForSession else { return }
         let account = provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !account.isEmpty else { return }
         let query: [String: Any] = [

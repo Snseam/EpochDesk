@@ -559,7 +559,7 @@ struct SSHComputePanelView: View {
                 }
             )) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(L("自动开启科研回传隧道 (-R :8790)", "Research Telemetry Reverse Tunnel (-R :8790)"))
+                    Text(L("自动开启科研回传隧道 (-R :\(vm.researchServerPort))", "Research Telemetry Reverse Tunnel (-R :\(vm.researchServerPort))"))
                         .font(.caption.weight(.medium))
                     Text(L("让远端训练脚本直接上报指标到本机科研驾驶舱", "Let remote training scripts log directly to local Research Cockpit"))
                         .font(.system(size: 9.5))

@@ -119,10 +119,11 @@ final class ResearchWebViewController: NSObject, WKNavigationDelegate, WKUIDeleg
         let nsErr = error as NSError
         // 忽略取消导航错误 (-999)
         guard nsErr.code != NSURLErrorCancelled else { return }
-        guard let failedURL = webView.url?.absoluteString ?? loadedURLs.first(where: { $0.value.contains("8790") && webViews[$0.key] === webView })?.value else {
+        let portStr = "\(viewModel?.researchServerPort ?? StudioViewModel.defaultResearchServerPort)"
+        guard let failedURL = webView.url?.absoluteString ?? loadedURLs.first(where: { $0.value.contains(portStr) && webViews[$0.key] === webView })?.value else {
             return
         }
-        if failedURL.contains("127.0.0.1:8790") || failedURL.contains("localhost:8790") {
+        if failedURL.contains("127.0.0.1:\(portStr)") || failedURL.contains("localhost:\(portStr)") {
             let html = Self.researchConnectingHTML(isDark: currentTheme == "dark", targetURL: failedURL, errorText: error.localizedDescription)
             webView.loadHTMLString(html, baseURL: nil)
         }
@@ -501,7 +502,7 @@ struct ResearchWebWorkspaceView: View {
                         Circle()
                             .fill(vm.researchServerRunning ? Color.green : Color.orange)
                             .frame(width: 6, height: 6)
-                        Text(vm.researchServerRunning ? ":8790" : L("启动服务", "Start :8790"))
+                        Text(vm.researchServerRunning ? ":\(vm.researchServerPort)" : L("启动服务", "Start :\(vm.researchServerPort)"))
                             .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                             .foregroundStyle(vm.researchServerRunning ? Color.secondary : Color.orange)
                     }
@@ -513,7 +514,7 @@ struct ResearchWebWorkspaceView: View {
                 .help(vm.researchServerStatusText)
                 .accessibilityIdentifier("research.serverStatusButton")
                 .accessibilityLabel(vm.researchServerRunning
-                    ? L("科研驾驶舱服务运行中 :8790", "Research server running :8790")
+                    ? L("科研驾驶舱服务运行中 :\(vm.researchServerPort)", "Research server running :\(vm.researchServerPort)")
                     : L("启动科研驾驶舱服务", "Start research server"))
 
                 if let sessionID = activeTab.terminalSessionID {

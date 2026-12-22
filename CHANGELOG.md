@@ -5,15 +5,21 @@ Versioning follows [Semantic Versioning](https://semver.org/) while in `0.x` Tec
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-22
+
 ### Added
 - **Zero-Code Active Training Probe & Always-On Live Hardware Curves** (PR #7):
   - Added read-only agentless SSH probing (`live_probe.py`) over `ControlMaster` that discovers active remote GPU training processes and incrementally tails TensorBoard (`tfevents`), HuggingFace `trainer_state.json`, LLaMA-Factory/TRL `trainer_log.jsonl`, local W&B JSONL, CSV, plain `.log`, and `tmux` panes without touching remote code.
   - Added Live Hardware Curves (GPU utilization & VRAM sparklines) plus GPU temperature (`temp_c`), power (`power_w`), and SSH hourly rate in the Research Cockpit `Live` view (`research_ui/probe.js`, `StudioViewModel+PowerFeatures.swift`), with full bilingual `zh / en` UI support and loopback-only CORS protection on `/api/probe/*`.
 - **Full Bilingual Research Cockpit (`zh` / `en`)**:
-  - Added `research_ui/i18n.js` and complete English + Simplified Chinese localization across all 8 Research Cockpit views (`Live`, `Runs`, `Ideas`, `Papers`, `LLM`, `CV`, `RL`, `Systems`, `Reports`) and modals (`Diff`, `LaTeX`, `Import`, `Sync`, `Workspace`, `Run Detail`).
+  - Added `research_ui/i18n.js` and complete English + Simplified Chinese localization across all 8 Research Cockpit views (`Live`, `Runs`, `Ideas`, `Papers`, `LLM`, `CV`, `RL`, `Systems`, `Reports`) and modals (`Diff`, `LaTeX`, `Import`, `Sync`, `Workspace`, `Run Detail`, `Active Probe`).
   - Wired macOS `LanguageManager` (`⌘⇧L` / Settings) directly to embedded `WKWebView` tabs via `window.setEpochDeskLang`, and synced the pinned `Research Cockpit` tab title on language switch.
   - Added an `EN / 中` toggle button and `?lang=en|zh` query support for standalone browser usage.
-- **GitHub Community Templates**: Added structured Issue forms (`.github/ISSUE_TEMPLATE/bug_report.yml`, `feature_request.yml`, `config.yml`) and a PR verification checklist (`.github/PULL_REQUEST_TEMPLATE.md`).
+- **Community & Governance Docs**: Added structured GitHub Issue forms, a PR verification checklist, `CONTRIBUTING.md`, and `SECURITY.md`.
+
+### Fixed
+- **Full Email Redaction in Privacy Mask** (`StudioViewModel.swift`): Redacted masked Google account emails completely (`••••••@••••`) instead of keeping a 2-character prefix and domain.
+- **Honor `EPOCHDESK_RESEARCH_PORT` in macOS App** (`StudioViewModel.swift`, `ResearchWebWorkspace.swift`, `SSHComputePanel.swift`): Wired the documented `EPOCHDESK_RESEARCH_PORT` environment variable into the native SwiftUI cockpit port and status pills so isolated local instances can run side by side without conflicting on `:8790`.
 
 ### Performance
 - **Research Cockpit SQLite & Metrics Engine** (`research_server.py`): Eliminated SQLite temp B-Tree sorts on `query_metrics` (`step` and `env_step`/non-step axes), switched high-volume reads to raw tuple cursors, replaced `statistics`/`Fraction` inner-loop calls with direct float math in `aggregate_multiseed`/`_iqm`, optimized `downsample_lttb` (**~2.9–3.0× faster** on 400k-row scale queries, **~2.6× faster** on live `ppo-clip` RL views), indexed & bounded `hardware_ticks` to 2,000 rows/workspace, and added transparent HTTP `gzip` compression (**3.4–6.5× smaller** wire payloads).

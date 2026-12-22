@@ -24,7 +24,7 @@ Running all four cases on a Colab T4 takes ~40 minutes (~1.5 CU total at ~2.2 CU
 
 ### Option A: Download from GitHub Releases (Recommended)
 
-1. Download `EpochDesk-v0.1.1-macOS-universal.zip` from [GitHub Releases](https://github.com/Snseam/EpochDesk/releases).
+1. Download `EpochDesk-v0.1.2-macOS-universal.zip` from [GitHub Releases](https://github.com/Snseam/EpochDesk/releases).
 2. Unzip and drag `EpochDesk.app` into `/Applications`.
 3. **First-launch Gatekeeper note**: This v0.1 Technical Preview is ad-hoc signed and **not yet notarized with an Apple Developer ID**. If macOS reports that the app cannot be verified or is damaged, clear the quarantine attribute once in Terminal:
 
@@ -123,7 +123,7 @@ bash examples/colab.sh stop
 
 Each example writes into its dedicated workspace (switch via the top-left workspace selector):
 
-- **Live**: Real-time LTTB curves, OOM/NaN crash alerts, and bottleneck hints.
+- **Live**: Real-time LTTB curves, always-on GPU utilization & VRAM curves (with temp/power/rate), zero-code Active Probe for already-running SSH training jobs (`tfevents`, HF Trainer, W&B local, CSV, `.log`, `tmux`), OOM/NaN crash alerts, and bottleneck hints.
 - **Runs**: Full config/metric ledger, changed-only hyperparameter diff, `git.diff` snapshot, and 1-click `booktabs` LaTeX table export.
 - **Ideas**: Hypothesis Kanban cards (`IDEA-001`). Pass `IDEA=IDEA-001 bash examples/colab.sh run resnet` to link runs to an idea.
 - **Domain Views (LLM / CV / RL / Systems)**:
@@ -136,7 +136,7 @@ Reference T4 verification results (Dec 2026; single-seed except PPO, so small ru
 - **resnet**: `plain-56` train error `0.454` vs. `plain-20` `0.117` (reproduces degradation). At 30 epochs (~1/6 of the full paper schedule), `resnet-56` val error (`0.138`) has not yet crossed below `resnet-20` (`0.113`).
 - **ppo**: Clipped `476.3 ± 8.6` vs. unclipped `478.3 ± 24.5` on CartPole (both near the 500 ceiling; unclipped variance is ~3× higher).
 - **attention**: At sequence length `4096`, `mem-efficient` runs in `21.1 ms / 0.14 GB` vs. `naive` `75.3 ms / 4.44 GB`. `naive` and `math` OOM from `8192`, while `mem-efficient` reaches `16384` using `0.55 GB`.
-- **lora**: `r=8` accuracy `0.340`, `r=16` `0.335`, zero-shot base ~`0.31` (200 questions, binomial SE ~±3.3 pts).
+- **lora**: `r=8` accuracy `34.0%` (`0.340`), `r=16` `33.5%` (`0.335`), vs. zero-shot base `5.5%` (`0.055`) under strict `####` parsing — inspecting the word-level diff immediately surfaces missing stop tokens where stop-aware accuracy is `31.0%` (`0.310`; 200 questions, binomial SE ~±3.3 pts).
 
 ---
 

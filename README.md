@@ -14,7 +14,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/Snseam/EpochDesk/releases/tag/v0.1.1"><img src="https://img.shields.io/badge/release-v0.1.1%20preview-10b981?style=flat-square&labelColor=0f1216" alt="Release v0.1.1 Preview" /></a>
+  <a href="https://github.com/Snseam/EpochDesk/releases/tag/v0.1.2"><img src="https://img.shields.io/badge/release-v0.1.2%20preview-10b981?style=flat-square&labelColor=0f1216" alt="Release v0.1.2 Preview" /></a>
   <a href="https://github.com/Snseam/EpochDesk/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Snseam/EpochDesk/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0f1216&color=10b981" alt="CI Status" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-334155?style=flat-square&labelColor=0f1216" alt="Apache-2.0 License" /></a>
   <img src="https://img.shields.io/badge/macOS-13%2B%20SwiftUI%20%2B%20Metal-1f2937?style=flat-square&labelColor=0f1216" alt="macOS 13+ SwiftUI + Metal" />
@@ -38,19 +38,14 @@
 ---
 
 <div align="center">
-  <img src="docs/assets/screenshot-workbench-en.png" alt="EpochDesk native macOS workbench showing English Colab Cost Guard sidebar, 10-seed PPO Clipping RL multi-seed bands in the local Research Cockpit, and embedded Metal libghostty terminal" width="100%" />
-  <p><sub>Actual macOS capture: Privacy-masked Colab Cost Guard drawer (left), 10-seed PPO Clipping RL view in the local Research Cockpit (center), and embedded Metal <code>libghostty</code> terminal inspecting plain local SQLite/TSV files (right).</sub></p>
+  <img src="docs/assets/screenshot-workbench-en.png" alt="EpochDesk native macOS workbench showing fully English Colab Cost Guard sidebar, 10-seed PPO Clipping RL multi-seed bands in the local Research Cockpit, and embedded Metal libghostty terminal" width="100%" />
+  <p><sub>Actual macOS capture: Privacy-masked Colab Cost Guard drawer (left), 10-seed PPO Clipping RL view in the bilingual Research Cockpit (center), and embedded Metal <code>libghostty</code> terminal inspecting plain local SQLite/TSV files (right).</sub></p>
 </div>
-
-<details>
-<summary><strong>Watch the 20-Second Real Walkthrough (RL Bands → Runs Ledger → Changed-Only Diff → Live Curves → Model Hub / Monitor / Tunnels)</strong></summary>
 
 <div align="center">
-  <img src="docs/assets/demo-workbench-en.gif" alt="20-second real walkthrough of EpochDesk on macOS" width="100%" />
-  <p><sub>Recorded directly from EpochDesk on macOS with real <code>ppo-clip</code> data (<a href="docs/assets/demo-workbench-en.mp4">Download 30fps MP4</a>).</sub></p>
+  <img src="docs/assets/demo-workbench-en.gif" alt="18-second real English walkthrough of EpochDesk on macOS: RL Bands, Runs Ledger, Changed-Only Diff, Live Curves, Model Hub, Monitor, and Tunnels" width="100%" />
+  <p><sub>18-second real walkthrough recorded directly from EpochDesk on macOS with <code>ppo-clip</code> data: RL Bands → Runs Ledger → Changed-Only Diff → Live Curves → Model Hub / Monitor / Tunnels (<a href="docs/assets/demo-workbench-en.mp4">Download 30fps MP4</a>).</sub></p>
 </div>
-
-</details>
 
 ---
 
@@ -62,16 +57,19 @@
 
 ### 1. Try in 30 Seconds (Zero Python, Git, or Cloud Setup)
 
-1. Download `EpochDesk-v0.1.1-macOS-universal.zip` from [GitHub Releases](https://github.com/Snseam/EpochDesk/releases/tag/v0.1.1) and drag `EpochDesk.app` into `/Applications`.
+1. Download `EpochDesk-v0.1.2-macOS-universal.zip` from [GitHub Releases](https://github.com/Snseam/EpochDesk/releases/tag/v0.1.2) and drag `EpochDesk.app` into `/Applications`.
 2. This v0.1 Technical Preview is ad-hoc signed and **not yet notarized with an Apple Developer ID** — clear quarantine once before opening:
 
 ```bash
 xattr -cr /Applications/EpochDesk.app
 ```
 
-3. Launch **EpochDesk** and click **Load Demo Data (`载入演示数据`)** on the empty Research Cockpit start screen to explore live curves, Changed-Only Diff, and domain views right away.
+3. Launch **EpochDesk** and click **Load Demo Data** on the empty Research Cockpit start screen to explore live curves, Changed-Only Diff, and domain views right away. Press `⌘⇧L` anytime to toggle English / Simplified Chinese across both the macOS app and the embedded Research Cockpit.
 
-### 2. Track Your Own `train.py` in 2 Minutes
+### 2. Track Your Own `train.py` (Zero-Code Probe, CLI Wrapper, or SDK)
+
+- **Zero-Code Active SSH Probe (`Live` view)**: Already running a training job on an SSH GPU server? Connect the host in `⌘2` and click **Scan Now** (or enable **Auto-track training**). EpochDesk inspects active GPU PIDs read-only over `ControlMaster` (skipping inference servers like `vLLM`/`SGLang`/`ComfyUI`) and incrementally tails TensorBoard `tfevents`, HuggingFace `trainer_state.json`, LLaMA-Factory/TRL `trainer_log.jsonl`, local W&B JSONL, CSV, plain `.log`, or `tmux` panes — zero code changes required.
+- **CLI Wrapper or Drop-In Python SDK**:
 
 ```bash
 git clone https://github.com/Snseam/EpochDesk.git && cd EpochDesk
@@ -94,7 +92,7 @@ Want a real training run with no GPU? Run `.venv-examples/bin/python examples/pp
 
 ### 3. Connect Remote GPUs (Optional)
 
-- **SSH GPU Clusters (`⌘2`)**: Reads `~/.ssh/config` (`Include`, `ProxyJump`, `IdentityFile`) over OpenSSH `ControlMaster` (MFA-friendly, zero remote daemon). Click free GPUs to set `CUDA_VISIBLE_DEVICES` and toggle `-R :8790` to stream metrics out of air-gapped clusters.
+- **SSH GPU Clusters (`⌘2`)**: Reads `~/.ssh/config` (`Include`, `ProxyJump`, `IdentityFile`) over OpenSSH `ControlMaster` (MFA-friendly, zero remote daemon). Click free GPUs to set `CUDA_VISIBLE_DEVICES`, stream always-on GPU utilization / VRAM / temperature / power curves into `Live`, auto-probe already-running training logs (`live_probe.py`), and toggle `-R :8790` to stream SDK metrics out of air-gapped clusters.
 - **BYO Google Colab (`⌘1`)**: Connect your own Colab account(s) with CU balance overview, session CU cap, balance floor circuit breaker, and idle auto-stop.
 
 <details>
@@ -132,7 +130,7 @@ flowchart LR
   end
 
   subgraph Mac["EpochDesk.app (Native SwiftUI + Metal libghostty)"]
-    Cockpit["Research Cockpit (:8790)<br/>Live LTTB · 4 CS Views · PDF.js + Vditor"]
+    Cockpit["Research Cockpit (:8790)<br/>Live Probe & LTTB · 4 CS Views · PDF.js + Vditor"]
     Disk[("Local Disk<br/>lab.sqlite · results.tsv · git.diff · .md")]
     MCP["epochdesk-mcp<br/>24-Tool stdio JSON-RPC 2.0"]
     Cockpit <--> Disk
@@ -141,7 +139,7 @@ flowchart LR
 
   Agents["AI Coding Agents<br/>Claude Code · Codex · Cursor"]
 
-  SSH -- "-R :8790 metrics / -L tools" --> Cockpit
+  SSH -- "Read-only Log Probe · -R :8790 / -L tools" --> Cockpit
   Colab -- "Tunnel + Model Hub" --> Cockpit
   MCP <--> Agents
 ```
@@ -176,12 +174,12 @@ Four classic ML/CS paper reproductions live in [`examples/`](examples/) and were
 
 | ResNet Degradation · CV & Changed-Only Diff (`resnet-degradation`) | FlashAttention IO · Systems Pareto & OOM Alerts (`attention-io`) |
 | :---: | :---: |
-| <img src="docs/assets/screenshot-runs-diff.png" alt="ResNet CIFAR-10 Runs ledger, Changed-Only Hyperparameter Diff modal, and HuggingFace/ModelScope Model Hub" width="100%" /> | <img src="docs/assets/screenshot-systems-pareto.png" alt="FlashAttention IO Pareto frontier, scaling curves, OOM alert banner, and Machine Monitor drawer" width="100%" /> |
+| <img src="docs/assets/screenshot-runs-diff-en.png" alt="ResNet CIFAR-10 Runs ledger, Changed-Only Hyperparameter Diff modal, and HuggingFace/ModelScope Model Hub" width="100%" /> | <img src="docs/assets/screenshot-systems-pareto-en.png" alt="FlashAttention IO Pareto frontier, scaling curves, OOM alert banner, and Machine Monitor drawer" width="100%" /> |
 | **He et al. 2016 (T4, ~17 min)**: Reproduces 56-layer degradation (`plain-56` train err `45.39%` vs `plain-20` `11.67%`; `resnet-20` `11.30%` top-1 err). Shown with **Model Hub (HF + ModelScope)** + **Changed-Only Hyperparam Diff** & `booktabs` LaTeX export. | **Dao et al. 2022 (T4, ~2 min)**: `sdpa_mem_efficient` scales to `seq=16384` in `0.55 GB` VRAM (`337 ms`), while `naive` (`4.44 GB` @ 4096) & `sdpa_math` (`10.04 GB` @ 4096) OOM at `seq ≥ 8192`. Shown with **Machine Monitor** drawer. |
 
 | LoRA Rank Study · LLM Benchmark Matrix & Word-Level Diff (`lora-gsm8k`) |
 | :---: |
-| <img src="docs/assets/screenshot-llm-lora-diff.png" alt="LoRA GSM8K LLM benchmark matrix with baseline deltas, word-level generation diff, researcher note, and Tunnels & Services drawer" width="100%" /> |
+| <img src="docs/assets/screenshot-llm-lora-diff-en.png" alt="LoRA GSM8K LLM benchmark matrix with baseline deltas, word-level generation diff, researcher note, and Tunnels & Services drawer" width="100%" /> |
 | **Hu et al. 2021 (T4, ~17 min)**: Qwen2.5-0.5B on 200 GSM8K questions — LoRA `r=8` (`34.0%`) & `r=16` (`33.5%`) vs zero-shot baseline (`5.5%` strict parser; word-level diff immediately surfaced stop-token/format undercounting where stop-aware accuracy is `31.0%`). Shown with **Tunnels & Services**. |
 
 And in the **Hero screenshot above (`ppo-clip` · Schulman et al. 2017, ~4 min on T4 or local CPU)**: 10 CartPole seeds (5 `ppo-clip0.2` vs 5 `ppo-noclip`) render automatically as **Mean ± Std / IQM / 95% CI shaded bands** (`476.28 ± 8.59` vs `478.34 ± 24.51`, nearly 3× tighter variance with clipping).
@@ -189,7 +187,7 @@ And in the **Hero screenshot above (`ppo-clip` · Schulman et al. 2017, ~4 min o
 ### Three-Pane Native Workbench Highlights
 
 - **Left Rail & Drawers (`⌘1–⌘5`)**: **Colab** (multi-account CU + Cost Guard + local OpenAI/Anthropic/ComfyUI gateway), **Agentless SSH** (GPU VRAM/util/PIDs, remote `Python/CUDA/PyTorch/Triton/vLLM` probe, `tmux`/SLURM, `-L`/`-R` tunnels), **HF & ModelScope Model Hub** (quantization/VRAM fit + `vLLM`/`Ollama`/`ComfyUI` deploy), **Tunnels & Services**, **Machine Monitor** (GPU/host/PID watch rules + notifications/webhooks), and 1-click **Privacy Mask**.
-- **Center Research Cockpit**: LTTB 60fps curves (50k+ steps, EMA, Log-Y, switchable X-axis), pure-Python `tfevents`/CSV/TSV/JSONL importer, **Ideas Kanban** (`@run_id` links), and an **Offline Paper Reader** (`File Tree | PDF.js | Vditor` with HTTP 206 streaming, sidecar highlights, `[p. N]` citations, KaTeX/Mermaid, and 1-click arXiv import).
+- **Center Research Cockpit (Full `en / zh` Bilingual)**: Zero-code **Active Probe** (`live_probe.py`) for already-running SSH jobs + always-on **Live Hardware Curves** (GPU util, VRAM, temp, power, hourly rate), LTTB 60fps curves (50k+ steps, EMA, Log-Y, switchable X-axis, HTTP `gzip`), pure-Python `tfevents`/CSV/TSV/JSONL importer, **Ideas Kanban** (`@run_id` links), and an **Offline Paper Reader** (`File Tree | PDF.js | Vditor` with HTTP 206 streaming, sidecar highlights, `[p. N]` citations, KaTeX/Mermaid, and 1-click arXiv import).
 - **Right Metal Terminal (`libghostty`)**: GPU-accelerated `GhosttyKit` with full Kitty keyboard protocol (`Shift+Enter`, true color), zero stutter on streaming agent diffs, 1-click **Claude Code / Codex / Shell / SSH** presets, and pop-out full-width center tabs.
 
 ---
@@ -240,7 +238,7 @@ EpochDesk is built for **individual ML/CS researchers and small local-first labs
 | Capability | **EpochDesk** | Weights & Biases | Trackio / Aim | Termius | VS Code |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **100% Local-First (`SQLite + Markdown + TSV`)** | ✅ | ❌ SaaS | ✅ | ❌ | Partial |
-| **Agentless SSH Multi-GPU + `CUDA_VISIBLE_DEVICES` + `tmux`/SLURM** | ✅ | ❌ | ❌ | Basic SSH | Extensions |
+| **Agentless SSH Multi-GPU + Zero-Code Log Probe + `tmux`/SLURM** | ✅ | ❌ | ❌ | Basic SSH | Extensions |
 | **BYO Colab Cost Guard + Multi-Account CU + HF/ModelScope Hub** | ✅ | ❌ | ❌ | ❌ | Official ext |
 | **4 Domain Views (LLM Diff, CV Slider, RL Multi-Seed, Sys Pareto)** | ✅ | Partial | Partial | ❌ | ❌ |
 | **Changed-Only Diff + `git.diff` + `booktabs` LaTeX Export** | ✅ | Partial | Partial | ❌ | ❌ |
@@ -257,7 +255,8 @@ EpochDesk is built for **individual ML/CS researchers and small local-first labs
 
 - **macOS App Signing & Notarization**: Prebuilt v0.1.x archives are ad-hoc signed (`codesign --sign -`) and not yet Apple-notarized; first launch requires `xattr -cr /Applications/EpochDesk.app`.
 - **Result Sync Is Experimental**: Overleaf, Feishu Bitable, and Notion connectors (`research_sync.py`, `research_sync_*` MCP tools) pass 49 offline unit/bare-repo tests but have **not yet been live-verified against real third-party APIs**. Always review preview diffs first.
-- **Cockpit Web UI Language**: Full English & Simplified Chinese localization for both the native macOS chrome (`⌘⇧L`) and the embedded Research Cockpit (`research_ui/`, plus a standalone browser `EN / 中` toggle and `?lang=en|zh`) is now live on `main` and will ship in the next prebuilt release; the existing `v0.1.1` zip still serves the Chinese-first cockpit web UI.
+- **Cockpit Web UI Language**: Full English & Simplified Chinese localization across both the native macOS app (`⌘⇧L`) and the embedded Research Cockpit (`research_ui/`, plus a standalone browser `EN / 中` toggle and `?lang=en|zh`) ships in `v0.1.2`.
+- **Zero-Code Active SSH Probe Scope**: `live_probe.py` relies on Linux `/proc/<pid>` + `nvidia-smi` over an already-connected OpenSSH `ControlMaster` session (macOS/non-NVIDIA remote hosts are not probed automatically; manual file/directory/`tmux` attach is available in the `Live` panel).
 - **RL IQM Fallback (`n < 4`)**: Interquartile Mean requires `≥ 4` samples; smaller seed groups fall back to arithmetic mean and flag it explicitly (`iqm_fallback: true` / UI badge).
 - **Stateless `colab_exec` Latency**: Single-shot `colab_bridge.py exec` performs a cold session sync and WebSocket handshake (typically several seconds, up to ~17s). Use the embedded terminal or SSH `ControlMaster` for low-latency interactive work.
 - **Source Build & Cluster Scope**: Building from source requires Xcode 26+ / Swift 6.2+; SSH has been exercised primarily on single-node GPU servers, with multi-node SLURM/ProxyJump/MFA stress tests planned for v0.2.
@@ -269,23 +268,25 @@ EpochDesk is built for **individual ML/CS researchers and small local-first labs
 ## Roadmap
 
 - [x] **v0.1.0** — Dual Compute (BYO Colab + Agentless SSH), Local-First Research Cockpit (4 CS Domains, Changed-Only Diff, `booktabs` LaTeX, LTTB, `tfevents` import), Offline PDF.js + Vditor Reader, Metal `libghostty` Terminal, 18-tool MCP Server.
-- [x] **v0.1.1 (Current Technical Preview)** — Activity Rail (`⌘1–⌘5`), HF/ModelScope Model Hub, Remote Environment Inspector, Machine Monitor & Subscriptions (**24-tool MCP**), Dot-Matrix Convergence brand, Experimental offline-tested Result Sync, transparent RL IQM `n < 4` fallback, Universal macOS Release + green GitHub CI.
-- [ ] **v0.2.0** — Package full bilingual Research Cockpit i18n (already landed on `main`) into the next Universal release, live API verification for Overleaf / Feishu / Notion sync, persistent low-latency `colab_exec` session reuse, multi-node SSH/SLURM stress testing, and Apple Developer ID notarization.
+- [x] **v0.1.1** — Activity Rail (`⌘1–⌘5`), HF/ModelScope Model Hub, Remote Environment Inspector, Machine Monitor & Subscriptions (**24-tool MCP**), Dot-Matrix Convergence brand, Experimental offline-tested Result Sync, transparent RL IQM `n < 4` fallback, Universal macOS Release + GitHub CI.
+- [x] **v0.1.2 (Current Technical Preview)** — Zero-Code Active SSH Training Probe (`live_probe.py`, 6 incremental log parsers) & Always-On Live Hardware Curves (GPU util / VRAM / temp / power / rate), full bilingual (`en / zh`) Research Cockpit synced with macOS `⌘⇧L`, ~3× SQLite/LTTB/IQM & HTTP `gzip` + 20 ms MCP startup optimizations, full Privacy Mask email redaction, and Universal macOS Pre-release.
+- [ ] **v0.2.0** — Live API verification for Overleaf / Feishu / Notion sync, persistent low-latency `colab_exec` session reuse, multi-node SSH/SLURM stress testing, and Apple Developer ID notarization.
 
 ---
 
 ## Development, License & Acknowledgments
 
-Contributions, bug reports, and domain presets are welcome via [Issues](https://github.com/Snseam/EpochDesk/issues) and PRs. See [`CHANGELOG.md`](CHANGELOG.md) for release history.
+Contributions, bug reports, and domain presets are welcome via [Issues](https://github.com/Snseam/EpochDesk/issues) and PRs — see [`CONTRIBUTING.md`](CONTRIBUTING.md), [`SECURITY.md`](SECURITY.md), and [`CHANGELOG.md`](CHANGELOG.md).
 
 <details>
-<summary><strong>Run Local Tests, Linter, and SwiftPM Build</strong></summary>
+<summary><strong>Run Local Tests, Linter, JS Checks, and SwiftPM Build</strong></summary>
 
 ```bash
-python3 -m py_compile research_server.py research_sync.py research_sdk.py ssh_bridge.py colab_bridge.py machine_monitor.py model_hub.py local_gateway.py epochdesk_mcp.py runtime_auth.py
+python3 -m py_compile research_server.py research_sync.py live_probe.py research_sdk.py ssh_bridge.py colab_bridge.py machine_monitor.py model_hub.py local_gateway.py epochdesk_mcp.py runtime_auth.py
 python3 -m unittest discover -s tests -v
-pytest -v tests/test_research_cockpit.py tests/test_ssh_bridge.py tests/test_machine_monitor.py
-ruff check tests/test_reader_api.py tests/test_research_sync.py tests/test_machine_monitor.py epochdesk_mcp.py research_sync.py machine_monitor.py model_hub.py
+pytest -v tests/test_research_cockpit.py tests/test_ssh_bridge.py tests/test_machine_monitor.py tests/test_live_probe.py
+ruff check tests/test_reader_api.py tests/test_research_sync.py tests/test_machine_monitor.py tests/test_live_probe.py epochdesk_mcp.py research_sync.py machine_monitor.py model_hub.py live_probe.py
+for f in research_ui/*.js; do node --check "$f"; done
 swift build --package-path macos_app
 ```
 

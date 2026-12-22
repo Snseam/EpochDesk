@@ -188,10 +188,8 @@ class StudioViewModel: ObservableObject {
     }
 
     func maskedEmail(_ email: String) -> String {
-        guard maskServerURL, let atIdx = email.firstIndex(of: "@") else { return email }
-        let prefix = String(email[..<atIdx].prefix(2))
-        let domain = String(email[atIdx...])
-        return "\(prefix)•••\(domain)"
+        guard maskServerURL, email.contains("@") else { return email }
+        return "••••••@••••"
     }
     @Published var officialBurnRate: Double? = nil
     @Published var activeVMCount: Int = 0
@@ -543,10 +541,18 @@ class StudioViewModel: ObservableObject {
     @Published var lastSSHDownloadTmux: String = ""
     @Published var sshServeLaunching: Bool = false
     @Published var sshServeSessions: [SSHServeSessionItem] = []
-    @Published var researchServerPort: Int = 8790
+    static let defaultResearchServerPort: Int = {
+        if let raw = ProcessInfo.processInfo.environment["EPOCHDESK_RESEARCH_PORT"],
+           let parsed = Int(raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+           (1024...65535).contains(parsed) {
+            return parsed
+        }
+        return 8790
+    }()
+    @Published var researchServerPort: Int = StudioViewModel.defaultResearchServerPort
     @Published var researchServerRunning: Bool = false
     @Published var researchServerStatusText: String = L("未启动", "Stopped")
-    @Published var researchTabs: [ResearchBrowserTab] = [ResearchBrowserTab.defaultCockpitTab()]
+    @Published var researchTabs: [ResearchBrowserTab] = [ResearchBrowserTab.defaultCockpitTab(port: StudioViewModel.defaultResearchServerPort)]
     @Published var activeResearchTabId: UUID = ResearchBrowserTab.cockpitTabId
     @Published var researchToastMessage: String = ""
     var researchServerProcess: Process? = nil

@@ -21,7 +21,7 @@ EpochDesk 既可以在本机零依赖试用（纯 CPU 跑 PPO 案例），也支
 
 **方式 A：直接下载预编译 App（推荐）**
 
-从 [GitHub Releases](https://github.com/Snseam/EpochDesk/releases) 下载 `EpochDesk-v0.1.1-macOS-universal.zip`，解压后将 `EpochDesk.app` 拖进「应用程序」。
+从 [GitHub Releases](https://github.com/Snseam/EpochDesk/releases) 下载 `EpochDesk-v0.1.2-macOS-universal.zip`，解压后将 `EpochDesk.app` 拖进「应用程序」。
 
 > 当前版本尚未经 Apple 公证（Notarization）。如果首次打开提示「无法验证开发者」或「已损坏」，在终端执行一次清除隔离属性：
 >
@@ -107,7 +107,7 @@ bash examples/colab.sh logs ppo    # 看最近 40 行输出
 
 每个案例写进同名的工作区，在驾驶舱左上角切换工作区。
 
-- **实况**：训练中的曲线实时刷新；OOM 等崩溃的 run 会标成 crash 并弹告警。
+- **实况**：训练中的曲线实时刷新，提供常驻 GPU 利用率/显存曲线（含温度、功耗与费率）以及面向已有远端 SSH 训练任务的**零代码主动探测**（自动发现并增量解析 `tfevents`、HF Trainer、本地 W&B、CSV、`.log` 与 `tmux`）；OOM 等崩溃的 run 会标成 crash 并弹告警。
 - **实验**：所有 run 的配置、指标、耗时和花费；勾选两个以上的 run 可以对比配置与代码，并一键导出 `booktabs` LaTeX 表格。
 - **假设**：记录你要验证什么、什么结果算推翻。先在这里建一条假设（例如 `IDEA-001`），再用 `IDEA=IDEA-001 bash examples/colab.sh run resnet` 启动，run 就会关联到这条假设。
 - **LLM / CV / RL / 系统**：按领域整理的视图，例如 LoRA 案例在 LLM 视图里可以逐题对比模型输出；PPO 案例在 RL 视图里展示多 seed 置信带（当样本数 `< 4` 时，IQM 会明确标注并退回均值）。
@@ -117,7 +117,7 @@ bash examples/colab.sh logs ppo    # 看最近 40 行输出
 - **resnet**：plain-56 的训练误差 0.454，明显高于 plain-20 的 0.117，退化现象复现。30 个 epoch 只有论文训练量的约 1/6，所以 resnet-56 的验证误差（0.138）还没低于 resnet-20（0.113）。
 - **ppo**：裁剪 476.3 ± 8.6，不裁剪 478.3 ± 24.5。CartPole 太简单，两者都接近 500 分上限，区分不出裁剪的作用；不裁剪的方差约是裁剪的 3 倍。
 - **attention**：序列长度 4096 时，mem-efficient 21.1 ms / 0.14 GB，naive 75.3 ms / 4.44 GB。naive 和 math 从 8192 开始 OOM，mem-efficient 到 16384 只用 0.55 GB。
-- **lora**：r=8 准确率 0.340，r=16 为 0.335，零样本基座约 0.31（200 道题，二项误差约 ±3.3 个点）。
+- **lora**：r=8 准确率 `34.0%`（0.340），r=16 为 `33.5%`（0.335），零样本基座严格 `####` 解析为 `5.5%`（0.055）——在 LLM 视图词级 Diff 中可直接看到基座缺少停止符导致的漏算，重算准确率为 `31.0%`（0.310；200 道题，二项误差约 ±3.3 个点）。
 
 ## 9. 收尾：释放机器
 

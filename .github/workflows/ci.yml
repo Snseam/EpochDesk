@@ -34,7 +34,8 @@ jobs:
         run: for f in research_ui/*.js; do node --check "$f"; done
 
   macos-swift-build:
-    runs-on: macos-26
+    # Standard public-repo Intel macOS 26 runner (bundles Xcode 26 / Swift 6.2 and avoids the congested arm64 queue)
+    runs-on: macos-26-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4

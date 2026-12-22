@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "epochdesk"
-version = "0.1.1"
+version = "0.1.2"
 description = "Local-first native macOS AI/CS research workbench: Colab & SSH GPU clusters, SQLite experiment tracking, PDF/Markdown reader, Ghostty terminal, and MCP server."
 readme = "README.md"
 license = { text = "Apache-2.0" }

@@ -14,7 +14,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/Snseam/EpochDesk/releases/tag/v0.1.1"><img src="https://img.shields.io/badge/release-v0.1.1%20preview-10b981?style=flat-square&labelColor=0f1216" alt="Release v0.1.1 Preview" /></a>
+  <a href="https://github.com/Snseam/EpochDesk/releases/tag/v0.1.2"><img src="https://img.shields.io/badge/release-v0.1.2%20preview-10b981?style=flat-square&labelColor=0f1216" alt="Release v0.1.2 Preview" /></a>
   <a href="https://github.com/Snseam/EpochDesk/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Snseam/EpochDesk/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0f1216&color=10b981" alt="CI Status" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-334155?style=flat-square&labelColor=0f1216" alt="Apache-2.0 License" /></a>
   <img src="https://img.shields.io/badge/macOS-13%2B%20SwiftUI%20%2B%20Metal-1f2937?style=flat-square&labelColor=0f1216" alt="macOS 13+ SwiftUI + Metal" />
@@ -42,15 +42,10 @@
   <p><sub>macOS 实机截图：左栏隐私打码后的 Colab 费用保护抽屉、中栏本地驾驶舱 10-seed PPO 裁剪实验 RL 视图、右栏原生 Metal <code>libghostty</code> 终端查看本地明文 SQLite/TSV 账本。</sub></p>
 </div>
 
-<details>
-<summary><strong>观看 20 秒实机操作演示（RL 置信带 → 实验账本 → 仅变项 Diff → 实况曲线 → 模型中心 / 监控订阅 / 隧道）</strong></summary>
-
 <div align="center">
-  <img src="docs/assets/demo-workbench.gif" alt="EpochDesk macOS 20 秒实机演示" width="100%" />
-  <p><sub>基于本机真实 <code>ppo-clip</code> 数据在原生 macOS App 内直接录制（<a href="docs/assets/demo-workbench.mp4">下载 30fps MP4 原片</a>）。</sub></p>
+  <img src="docs/assets/demo-workbench.gif" alt="EpochDesk macOS 20 秒实机操作演示：RL 置信带、实验账本、仅变项 Diff、实况曲线、模型中心、监控订阅与隧道" width="100%" />
+  <p><sub>20 秒实机操作演示（RL 置信带 → 实验账本 → 仅变项 Diff → 实况曲线 → 模型中心 / 监控订阅 / 隧道，基于真实 <code>ppo-clip</code> 数据录制，<a href="docs/assets/demo-workbench.mp4">下载 30fps MP4 原片</a>）。</sub></p>
 </div>
-
-</details>
 
 ---
 
@@ -62,16 +57,19 @@
 
 ### 1. 30 秒零配置体验（无需 Python、Git 或云账号）
 
-1. 从 [GitHub Releases](https://github.com/Snseam/EpochDesk/releases/tag/v0.1.1) 下载 `EpochDesk-v0.1.1-macOS-universal.zip`，解压后将 `EpochDesk.app` 拖入 `/Applications`。
+1. 从 [GitHub Releases](https://github.com/Snseam/EpochDesk/releases/tag/v0.1.2) 下载 `EpochDesk-v0.1.2-macOS-universal.zip`，解压后将 `EpochDesk.app` 拖入 `/Applications`。
 2. 当前 v0.1 技术预览使用 ad-hoc 签名，**尚未经过 Apple Developer ID 公证**；首次打开前在终端执行一次：
 
 ```bash
 xattr -cr /Applications/EpochDesk.app
 ```
 
-3. 打开 **EpochDesk**，在空白驾驶舱起始页点击 **载入演示数据**，即可立刻体验实时曲线、仅变项 Diff 与学科视图。
+3. 打开 **EpochDesk**，在空白驾驶舱起始页点击 **载入演示数据**，即可立刻体验实时曲线、仅变项 Diff 与学科视图。随时按 `⌘⇧L` 可在 macOS 主界面与内嵌科研驾驶舱之间一键切换中/英文。
 
-### 2. 2 分钟接入你自己的 `train.py`
+### 2. 接入你自己的 `train.py`（零代码主动探测 / CLI 包装器 / SDK）
+
+- **零代码 SSH 主动训练探测（「实况」视图）**：远端 GPU 机器上已经在跑训练任务？在 `⌘2` 连接主机后点击 **立即扫描**（或开启 **自动追踪训练**），EpochDesk 通过只读 `ControlMaster` 发现活跃训练 PID（自动跳过 `vLLM`/`SGLang`/`ComfyUI` 等推理服务），增量解析 TensorBoard `tfevents`、HuggingFace `trainer_state.json`、LLaMA-Factory/TRL `trainer_log.jsonl`、本地 W&B JSONL、CSV、纯文本 `.log` 或 `tmux` 输出——完全不改动远端代码。
+- **CLI 包装器或 Python SDK**：
 
 ```bash
 git clone https://github.com/Snseam/EpochDesk.git && cd EpochDesk
@@ -94,7 +92,7 @@ lab.finish(status="keep", summary="KL 稳定，GSM8K +4.6%")
 
 ### 3. 连接远端 GPU 算力（可选）
 
-- **无代理 SSH 集群（`⌘2`）**：自动解析 `~/.ssh/config`（含 `Include`、`ProxyJump`、`IdentityFile`）并通过 OpenSSH `ControlMaster` 复用连接（友好支持 MFA，远端零守护进程）；点击空闲卡即可拼装 `CUDA_VISIBLE_DEVICES`，一键开启 `-R :8790` 让无外网集群回传指标。
+- **无代理 SSH 集群（`⌘2`）**：自动解析 `~/.ssh/config`（含 `Include`、`ProxyJump`、`IdentityFile`）并通过 OpenSSH `ControlMaster` 复用连接（友好支持 MFA，远端零守护进程）；点击空闲卡即可拼装 `CUDA_VISIBLE_DEVICES`，常驻上报 GPU 利用率 / 显存 / 温度 / 功耗曲线至「实况」，自动探测已在运行的远端训练日志（`live_probe.py`），并支持一键开启 `-R :8790` 让无外网集群回传 SDK 指标。
 - **自有 Google Colab（`⌘1`）**：接入你自己的 Colab 账号，提供多账号 CU 余额总览、单次 CU 上限、余额底线熔断与空闲自动休眠。
 
 <details>
@@ -132,7 +130,7 @@ flowchart LR
   end
 
   subgraph Mac["EpochDesk.app（原生 SwiftUI + Metal libghostty）"]
-    Cockpit["科研驾驶舱 (:8790)<br/>LTTB 曲线 · 4 学科视图 · PDF.js + Vditor"]
+    Cockpit["科研驾驶舱 (:8790)<br/>零代码探测 & LTTB · 4 学科视图 · PDF.js + Vditor"]
     Disk[("本地明文存储<br/>lab.sqlite · results.tsv · git.diff · .md")]
     MCP["epochdesk-mcp<br/>24 工具 stdio JSON-RPC 2.0"]
     Cockpit <--> Disk
@@ -141,7 +139,7 @@ flowchart LR
 
   Agents["AI 编程 Agent<br/>Claude Code · Codex · Cursor"]
 
-  SSH -- "-R :8790 指标回传 / -L 服务映射" --> Cockpit
+  SSH -- "只读日志探测 · -R :8790 / -L 服务映射" --> Cockpit
   Colab -- "隧道 + 模型中心" --> Cockpit
   MCP <--> Agents
 ```
@@ -189,7 +187,7 @@ flowchart LR
 ### 三栏原生工作台核心特性
 
 - **左栏 Activity Rail 与抽屉（`⌘1–⌘5`）**：**Colab**（多账号 CU + 费用保护 + 本机按需 OpenAI/Anthropic/ComfyUI 代理）、**无代理 SSH**（每卡显存/利用率/PIDs、远端 `Python/CUDA/PyTorch/Triton/vLLM` 库探测、`tmux`/SLURM、`-L`/`-R` 隧道）、**HF & 魔搭模型中心**（量化显存适配 + `vLLM`/`Ollama`/`ComfyUI` 部署）、**隧道与服务**、**机器监控与订阅**（GPU/主机/进程规则 + 通知与 Webhook），以及一键 **录屏隐私打码**。
-- **中栏本地科研驾驶舱**：LTTB 60fps 曲线（5 万+步、EMA、Log-Y、多 X 轴）、纯 Python `tfevents`/CSV/TSV/JSONL 导入器、**Ideas 假设看板**（`@run_id` 双向关联）与 **离线论文阅读器**（`文件树 | PDF.js | Vditor`，HTTP 206 流式加载、非破坏性 Sidecar 高亮、`[p. N]` 跳转引用、KaTeX/Mermaid 与 arXiv 一键抓取）。
+- **中栏本地科研驾驶舱（完整 `中 / EN` 双语）**：面向已有 SSH 任务的 **零代码主动探测**（`live_probe.py`）+ 常驻 **硬件实况曲线**（GPU 利用率、显存、温度、功耗与小时费率），LTTB 60fps 曲线（5 万+步、EMA、Log-Y、多 X 轴、HTTP `gzip`），纯 Python `tfevents`/CSV/TSV/JSONL 导入器、**Ideas 假设看板**（`@run_id` 双向关联）与 **离线论文阅读器**（`文件树 | PDF.js | Vditor`，HTTP 206 流式加载、非破坏性 Sidecar 高亮、`[p. N]` 跳转引用、KaTeX/Mermaid 与 arXiv 一键抓取）。
 - **右栏原生 Metal 终端（`libghostty`）**：内嵌 `GhosttyKit` 硬件加速与完整 Kitty 键盘协议（`Shift+Enter`、真彩色），应对 Claude Code / Codex 大段流式 Diff 零掉帧，支持一键启动 **Claude Code / Codex / 本机 Shell / SSH** 及弹入中栏大屏标签页。
 
 ---
@@ -240,7 +238,7 @@ EpochDesk 面向**使用 macOS 的个人 ML/CS 研究者与本地优先小课题
 | 核心能力 | **EpochDesk** | Weights & Biases | Trackio / Aim | Termius | VS Code |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **100% 本地优先（`SQLite + Markdown + TSV`）** | ✅ | ❌ SaaS | ✅ | ❌ | 部分 |
-| **无代理 SSH 多卡选卡（`CUDA_VISIBLE_DEVICES`）+ `tmux`/SLURM** | ✅ | ❌ | ❌ | 基础 SSH | 需插件 |
+| **无代理 SSH 多卡选卡 + 零代码日志探测 + `tmux`/SLURM** | ✅ | ❌ | ❌ | 基础 SSH | 需插件 |
 | **自有 Colab 费用保护 + 多账号 CU + HF/魔搭模型中心** | ✅ | ❌ | ❌ | ❌ | 官方插件 |
 | **4 大 CS 学科视图（LLM Diff / CV 卷帘 / RL 置信带 / Sys 帕累托）** | ✅ | 部分 | 部分 | ❌ | ❌ |
 | **仅变项超参 Diff + `git.diff` 快照 + `booktabs` LaTeX 导出** | ✅ | 部分 | 部分 | ❌ | ❌ |
@@ -257,7 +255,8 @@ EpochDesk 面向**使用 macOS 的个人 ML/CS 研究者与本地优先小课题
 
 - **macOS 签名与公证**：v0.1.x 预编译包采用 ad-hoc 签名（`codesign --sign -`），尚未经 Apple Developer ID 公证，首次打开需执行 `xattr -cr /Applications/EpochDesk.app`。
 - **结果同步仍属实验性（Experimental）**：Overleaf / 飞书多维表格 / Notion 同步（`research_sync.py`、`research_sync_*` MCP 工具）已通过 49 项离线单测与本地 bare-repo 验证，但**尚未在真实第三方平台 API 环境完成端到端联调**，推送前请务必核对预览差异。
-- **驾驶舱网页端语言**：原生 macOS SwiftUI 外壳（`⌘⇧L`）与内嵌科研驾驶舱网页端（`research_ui/`，另附浏览器 `EN / 中` 切换与 `?lang=en|zh`）的完整中英双语均已在 `main` 上线，将随下一个预编译版本打包发布；现有 `v0.1.1` 预编译包内嵌驾驶舱仍为中文优先。
+- **驾驶舱网页端语言**：原生 macOS SwiftUI 外壳（`⌘⇧L`）与内嵌科研驾驶舱网页端（`research_ui/`，另附浏览器 `EN / 中` 切换与 `?lang=en|zh`）的完整中英双语均已打包进 `v0.1.2`。
+- **零代码 SSH 主动探测适用范围**：`live_probe.py` 依赖远端 Linux 的 `/proc/<pid>` 与 `nvidia-smi`（复用已建立的 `ControlMaster` 连接）；非 NVIDIA 或非 Linux 远端主机不会自动发现，但仍可在「实况」面板手动指定远端日志文件、目录或 `tmux` 目标。
 - **RL IQM 样本数门槛（`n < 4`）**：四分位截尾均值需至少 4 个样本；样本数 `< 4` 时会自动退回算术均值，并在接口（`iqm_fallback: true`）与界面显式标注。
 - **Colab CLI 单次 `exec` 延迟**：`colab_bridge.py exec` 每次均为无状态冷连接（通常数秒至十余秒），高频交互建议使用内嵌终端或 SSH `ControlMaster`。
 - **源码编译与集群覆盖范围**：源码编译需 Xcode 26+ / Swift 6.2+；SSH 目前主要在单节点 GPU 机器上实测，大规模多节点 SLURM/ProxyJump/MFA 压测计划在 v0.2 补齐。
@@ -269,23 +268,25 @@ EpochDesk 面向**使用 macOS 的个人 ML/CS 研究者与本地优先小课题
 ## 路线图
 
 - [x] **v0.1.0** — 双引擎算力（自有 Colab + 无代理 SSH）、本地优先科研驾驶舱（4 大 CS 视图、仅变项 Diff、`booktabs` LaTeX、LTTB、`tfevents` 导入）、离线 PDF.js + Vditor 阅读器、Metal `libghostty` 终端、初代 18 工具 MCP。
-- [x] **v0.1.1（当前技术预览）** — Activity Rail（`⌘1–⌘5`）、HF/魔搭模型中心、远端环境探测器、机器监控与订阅（**24 工具 MCP**）、点阵收敛 E 品牌、Experimental 离线验证结果同步、RL IQM `n < 4` 透明退回提示、Universal macOS 发布包与全绿 GitHub CI。
-- [ ] **v0.2.0** — 将已落地 `main` 的驾驶舱全量双语打包进下一版预编译发布、Overleaf / 飞书 / Notion 真实平台 API 端到端联调、低延迟 `colab_exec` 长连接会话复用、多节点 SSH/SLURM 压测、Apple Developer ID 公证。
+- [x] **v0.1.1** — Activity Rail（`⌘1–⌘5`）、HF/魔搭模型中心、远端环境探测器、机器监控与订阅（**24 工具 MCP**）、点阵收敛 E 品牌、Experimental 离线验证结果同步、RL IQM `n < 4` 透明退回提示、Universal macOS 发布包与 GitHub CI。
+- [x] **v0.1.2（当前技术预览）** — 零代码 SSH 主动训练探测（`live_probe.py`，6 类增量日志解析器）与常驻硬件实况曲线（GPU 利用率 / 显存 / 温度 / 功耗 / 费率）、科研驾驶舱完整中英双语（与 macOS `⌘⇧L` 联动）、约 3× SQLite/LTTB/IQM + HTTP `gzip` 与 20 ms MCP 冷启动性能优化、隐私打码邮箱全屏蔽，以及 Universal macOS 预发布包。
+- [ ] **v0.2.0** — Overleaf / 飞书 / Notion 真实平台 API 端到端联调、低延迟 `colab_exec` 长连接会话复用、多节点 SSH/SLURM 压测、Apple Developer ID 公证。
 
 ---
 
 ## 开发测试、协议与致谢
 
-欢迎通过 [Issues](https://github.com/Snseam/EpochDesk/issues) 或 PR 参与共建。版本变更历史见 [`CHANGELOG.md`](CHANGELOG.md)。
+欢迎通过 [Issues](https://github.com/Snseam/EpochDesk/issues) 或 PR 参与共建，详见 [`CONTRIBUTING.md`](CONTRIBUTING.md)、[`SECURITY.md`](SECURITY.md) 与 [`CHANGELOG.md`](CHANGELOG.md)。
 
 <details>
-<summary><strong>本地运行测试、代码检查与 SwiftPM 编译</strong></summary>
+<summary><strong>本地运行测试、代码检查、JS 语法校验与 SwiftPM 编译</strong></summary>
 
 ```bash
-python3 -m py_compile research_server.py research_sync.py research_sdk.py ssh_bridge.py colab_bridge.py machine_monitor.py model_hub.py local_gateway.py epochdesk_mcp.py runtime_auth.py
+python3 -m py_compile research_server.py research_sync.py live_probe.py research_sdk.py ssh_bridge.py colab_bridge.py machine_monitor.py model_hub.py local_gateway.py epochdesk_mcp.py runtime_auth.py
 python3 -m unittest discover -s tests -v
-pytest -v tests/test_research_cockpit.py tests/test_ssh_bridge.py tests/test_machine_monitor.py
-ruff check tests/test_reader_api.py tests/test_research_sync.py tests/test_machine_monitor.py epochdesk_mcp.py research_sync.py machine_monitor.py model_hub.py
+pytest -v tests/test_research_cockpit.py tests/test_ssh_bridge.py tests/test_machine_monitor.py tests/test_live_probe.py
+ruff check tests/test_reader_api.py tests/test_research_sync.py tests/test_machine_monitor.py tests/test_live_probe.py epochdesk_mcp.py research_sync.py machine_monitor.py model_hub.py live_probe.py
+for f in research_ui/*.js; do node --check "$f"; done
 swift build --package-path macos_app
 ```
 
