@@ -11,6 +11,7 @@
   --accent-fg: #052218;
   --accent-soft: rgba(16, 185, 129, 0.16);
   --blue: #38bdf8;
+  --hw-vram: #3b82f6;
   --blue-soft: rgba(56, 189, 248, 0.15);
   --green: #10b981;
   --green-soft: rgba(16, 185, 129, 0.16);
@@ -44,6 +45,7 @@
   --accent-fg: #ffffff;
   --accent-soft: rgba(5, 150, 105, 0.12);
   --blue: #2563eb;
+  --hw-vram: #2563eb;
   --blue-soft: rgba(37, 99, 235, 0.11);
   --green: #059669;
   --green-soft: rgba(5, 150, 105, 0.12);

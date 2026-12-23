@@ -197,13 +197,39 @@ function bindReaderShell() {
   syncInvertButton();
 }
 
+function translateReader(root) {
+  const template = document.createElement("template");
+  template.innerHTML = readerShellHtml();
+  for (const selector of [
+    ".section-header h1", "#readerDirSeg", "#readerModeSeg", ".reader-empty",
+    "[data-arg='fit']", ".reader-invert", ".reader-pdf-tools .sr-only",
+  ]) {
+    root.querySelector(selector).innerHTML = template.content.querySelector(selector).innerHTML;
+  }
+  for (const selector of [
+    "#readerArxivInput", ".reader-side", "#readerDirSeg", "#readerModeSeg",
+    "[data-action='reader-reload-tree']", "#readerPdfScroll", ".reader-invert",
+    "[data-arg='-1']", "[data-arg='1']", "[data-arg='out']", "[data-arg='in']",
+  ]) {
+    const current = root.querySelector(selector);
+    const translated = template.content.querySelector(selector);
+    for (const attr of ["aria-label", "title", "placeholder"]) {
+      if (translated.hasAttribute(attr)) current.setAttribute(attr, translated.getAttribute(attr));
+    }
+  }
+  if (!$("readerArxivBtn").disabled) $("readerArxivBtn").textContent = arxivButtonLabel();
+  const status = $("readerNoteStatus").dataset.kind;
+  if (status && status !== "error") setNoteStatus(status);
+  drawReaderTree();
+  applyReaderMode();
+  RD.lang = I18n.getLang();
+}
+
 function renderReaderView(root) {
   State.viewRefresh = () => {};
   State.viewCleanup = teardownReader;
-  const intact =
-    $("readerShell") &&
-    RD.ws === State.activeWorkspace &&
-    RD.lang === I18n.getLang();
+  const intact = $("readerShell") && RD.ws === State.activeWorkspace;
+  if (intact && RD.lang !== I18n.getLang()) translateReader(root);
   if (intact && (!State.readerFile || RD.file === State.readerFile)) return;
   if (intact) {
     openReaderFile(State.readerFile);

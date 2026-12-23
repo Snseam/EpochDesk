@@ -1083,7 +1083,21 @@ async function openRunDetail(id) {
     if (parseRoute().run) history.replaceState(null, "", routeHash(State.view));
     return;
   }
-  const run = res.run;
+  showRunDetail(res.run);
+}
+
+function translateRunDetail() {
+  const form = $("runDetailForm");
+  if (!form || Modal.run?.id !== Modal.arg) return;
+  showRunDetail({
+    ...Modal.run,
+    status: form.elements.status.value,
+    summary: form.elements.summary.value,
+  });
+}
+
+function showRunDetail(run) {
+  Modal.run = run;
   openModal(run.name || run.id, runDetailHtml(run), "run", run.id);
   $("runDetailForm").addEventListener("submit", (ev) =>
     saveRunDetail(ev, run.id),
@@ -1238,6 +1252,29 @@ async function renderLiveBody() {
   renderLiveCharts($("liveCharts"), res);
 }
 
+function telemetryDiagnosis(diag) {
+  if (!diag) return "";
+  switch (diag.status) {
+    case "io_bottleneck":
+      return L(
+        `GPU 利用率低（${diag.avg_util}%），显存占用 ${diag.vram_pct}%。请检查数据加载、磁盘 IO 和 CPU 预处理。`,
+        `Low GPU utilization (${diag.avg_util}%) with ${diag.vram_pct}% VRAM used. Check data loading, disk I/O and CPU preprocessing.`,
+      );
+    case "sawtooth":
+      return L(
+        `GPU 利用率波动较大（均值 ${diag.avg_util}%，σ=${diag.std_util}%）。可尝试增加 num_workers 或开启预取。`,
+        `GPU utilization fluctuates (mean ${diag.avg_util}%, σ=${diag.std_util}%). Try more data loader workers or prefetching.`,
+      );
+    case "vram_high":
+      return L(
+        `显存占用接近上限（${diag.vram_pct}%）。可尝试梯度检查点以降低内存占用。`,
+        `VRAM usage is high (${diag.vram_pct}%). Try gradient checkpointing to reduce memory usage.`,
+      );
+    default:
+      return "";
+  }
+}
+
 function telemetryStripHtml() {
   const ticks = State.telemetry.ticks || [];
   const t = ticks[ticks.length - 1];
@@ -1245,11 +1282,10 @@ function telemetryStripHtml() {
   const anyRunning = State.runs.some((r) => r.status === "running");
   if (!t || (age > 600 && !anyRunning))
     return `<div id="telemetryStrip" hidden></div>`;
-  const gpuTarget =
-    [t.gpu_name, t.host || t.source].filter(Boolean).join(" · ") || "—";
+  const gpuTarget = telemetryLabel(t);
   const stats = [
     ["GPU", gpuTarget],
-    [L("利用率", "Util"), isNum(t.gpu_util) ? `${Math.round(t.gpu_util)}%` : "—"],
+    [L("利用率", "Util"), utilLabel(t)],
     [
       L("显存", "VRAM"),
       `${Utils.fmtNum(t.vram_used_gb, 1)} / ${Utils.fmtNum(t.vram_total_gb, 1)} GB`,
@@ -1271,10 +1307,9 @@ function telemetryStripHtml() {
     const sym = t.currency === "USD" ? "$" : "¥";
     stats.push([L("费率", "Rate"), `${sym}${Utils.fmtNum(t.hourly_cost, 2)}/h`]);
   }
-  const diag = State.telemetry.diagnosis;
-  const diagHtml =
-    diag && !["healthy", "ok"].includes(diag.status)
-      ? `<span class="pill pill-amber" title="${esc(diag.message || "")}">${esc(diag.message || diag.status)}</span>`
+  const diag = telemetryDiagnosis(State.telemetry.diagnosis);
+  const diagHtml = diag
+      ? `<span class="pill pill-amber" title="${esc(diag)}">${esc(diag)}</span>`
       : "";
   const ageHtml =
     age > 90
@@ -3718,7 +3753,7 @@ function initLanguage() {
     renderAlertBanner();
     if (!State.needsReload) renderCurrentView();
     if ($("modal")?.open) {
-      if (Modal.kind === "run" && Modal.arg) openRunDetail(Modal.arg);
+      if (Modal.kind === "run" && Modal.arg) translateRunDetail();
       else if (Modal.kind === "sync") openSyncModal();
     }
   });

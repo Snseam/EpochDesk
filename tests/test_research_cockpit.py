@@ -235,3 +235,34 @@ def test_full_http_server_sdk_demo_and_wrap(tmp_path):
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+
+def test_single_step_ci_matches_multistep_sample_statistics():
+    series = [[(0, 1.0)], [(0, 3.0)]]
+    one = research_server.aggregate_multiseed(series, mode="ci95")[0]
+    two = research_server.aggregate_multiseed([[(0, 1.0), (1, 1.0)], [(0, 3.0), (1, 3.0)]], mode="ci95")[0]
+    assert one == two
+    assert (one["low"], one["high"], one["std"]) == (-10.706, 14.706, 1.414214)
+    assert research_server.aggregate_multiseed([[(4, 3.0)]], mode="ci95")[0]["low"] == 3.0
+
+
+def test_telemetry_isolates_devices_and_workspaces_and_masks_legacy_email(tmp_path):
+    store = research_server.ResearchStore(tmp_path)
+    tick = {"source": "ssh", "host": "lab", "gpu_name": "A", "gpu_util": 10, "vram_used_gb": 5, "vram_total_gb": 8}
+    for _ in range(4):
+        store.record_telemetry(tick)
+        store.record_telemetry({**tick, "host": "second", "gpu_util": 99})
+    assert store.get_recent_telemetry()["diagnosis"]["status"] == "healthy"
+    assert store.record_telemetry(tick)["diagnosis"]["status"] == "io_bottleneck"
+    assert store.record_telemetry({**tick, "gpu_name": "B"})["diagnosis"]["status"] == "ok"
+    assert store.record_telemetry(tick, ws_name="other")["diagnosis"]["status"] == "ok"
+    for _ in range(4):
+        masked = store.record_telemetry({**tick, "source": "colab", "host": "sample@example.invalid", "gpu_util": 0})
+    assert masked["host"] == "colab" and masked["gpu_util"] is None
+    assert masked["diagnosis"]["status"] == "healthy"
+    conn = store._get_conn()
+    assert not conn.execute("SELECT 1 FROM hardware_ticks WHERE host LIKE '%@%'").fetchone()
+    conn.execute("UPDATE hardware_ticks SET host='legacy@example.invalid', gpu_util=0 WHERE source='colab'")
+    recent = store.get_recent_telemetry()
+    assert "@" not in str(recent) and recent["ticks"][-1]["gpu_util"] is None

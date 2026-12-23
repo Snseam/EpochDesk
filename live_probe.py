@@ -206,6 +206,14 @@ def classify_artifact(name, path, is_fd12=False):
         return "jsonl", 72
     return "", 0
 
+def process_start(pid):
+    try:
+        with open(f"/proc/{pid}/stat") as stat:
+            return stat.read().rsplit(") ", 1)[1].split()[19]
+    except (OSError, IndexError):
+        return ""
+
+
 def read_proc_args(pid):
     try:
         raw = open(f"/proc/{pid}/cmdline", "rb").read()
@@ -366,12 +374,17 @@ for pid, info in sorted(proc_map.items(), key=lambda kv: -kv[1]["mem_mb"])[:24]:
             return
         if st.st_size > 200 * 1024 * 1024 and kind != "tfevents":
             return
+        if source == "dir_scan" and ("elapsed_sec" not in meta or now - st.st_mtime > meta["elapsed_sec"] + 2):
+            return
         score = base_score
+        in_output = any(real.startswith(d + os.sep) for d in flag_dirs)
+        if source == "dir_scan" and flag_dirs and not in_output:
+            return
         if source in ("fd", "fd1", "fd2"):
-            score += 15
+            score += 60
         if now - st.st_mtime <= 600:
             score += 10
-        if any(real.startswith(d + os.sep) for d in flag_dirs):
+        if in_output:
             score += 5
         if st.st_size == 0:
             score -= 10
@@ -383,6 +396,8 @@ for pid, info in sorted(proc_map.items(), key=lambda kv: -kv[1]["mem_mb"])[:24]:
                 "size": int(st.st_size),
                 "mtime": float(st.st_mtime),
                 "source": source,
+                "in_output": in_output,
+                "file_id": f"{st.st_dev}:{st.st_ino}",
                 "score": int(score),
             }
 
@@ -402,7 +417,7 @@ for pid, info in sorted(proc_map.items(), key=lambda kv: -kv[1]["mem_mb"])[:24]:
             writable = is_fd12 or is_fd_writable(pid, fd_name)
             name = os.path.basename(target)
             kind, bscore = classify_artifact(name, target, is_fd12=is_fd12)
-            if kind and (writable or kind in ("tfevents", "trainer_state", "trainer_log", "wandb")):
+            if kind and writable:
                 record_art(target, kind, bscore, f"fd{fd_name}" if is_fd12 else "fd")
     except Exception:
         pass
@@ -460,13 +475,15 @@ for pid, info in sorted(proc_map.items(), key=lambda kv: -kv[1]["mem_mb"])[:24]:
         "mem_mb": info["mem_mb"],
         "user": meta.get("user", ""),
         "elapsed_sec": meta.get("elapsed_sec", 0),
-        "cmd": cmd,
+        "process_start": process_start(pid),
         "short_name": short_script_name(args, info["process_name"]),
         "cwd": cwd,
         "category": category,
         "tmux_target": tmux_target,
         "artifacts": artifacts,
         "best_artifact": artifacts[0] if artifacts else None,
+        "ambiguous": bool(artifacts and artifacts[0]["source"] == "dir_scan" and
+                          (not artifacts[0]["in_output"] or sum(a.get("in_output", False) for a in artifacts) > 1)),
     })
 
 print(json.dumps({
@@ -480,7 +497,7 @@ print(json.dumps({
 
 
 _REMOTE_READ_PY = r"""
-import base64, json, os, subprocess, sys
+import base64, json, os, struct, subprocess, sys
 
 req = json.loads(sys.stdin.read() or "{}")
 mode = req.get("mode", "file")
@@ -494,6 +511,15 @@ last_size = int(req.get("last_size", -1) if req.get("last_size") is not None els
 pid_alive = None
 if pid > 0:
     pid_alive = os.path.isdir(f"/proc/{pid}")
+    if pid_alive and req.get("process_start"):
+        try:
+            with open(f"/proc/{pid}/stat") as stat:
+                start = stat.read().rsplit(") ", 1)[1].split()[19]
+            if start != req["process_start"]:
+                print(json.dumps({"ok": True, "pid_alive": False, "replaced": True}))
+                raise SystemExit(0)
+        except (OSError, IndexError):
+            pid_alive = False
 
 def classify(fn):
     low = fn.lower()
@@ -520,7 +546,8 @@ if mode == "resolve":
     real = os.path.realpath(path)
     if os.path.isfile(real):
         k, _ = classify(os.path.basename(real))
-        print(json.dumps({"ok": True, "path": real, "kind": k or "stdout_log"}))
+        st = os.stat(real)
+        print(json.dumps({"ok": True, "path": real, "kind": k or "stdout_log", "file_id": f"{st.st_dev}:{st.st_ino}"}))
         raise SystemExit(0)
     if os.path.isdir(real):
         best = None
@@ -549,7 +576,8 @@ if mode == "resolve":
             if scanned > 600:
                 break
         if best:
-            print(json.dumps({"ok": True, "path": best[2], "kind": best[3]}))
+            st = os.stat(best[2])
+            print(json.dumps({"ok": True, "path": best[2], "kind": best[3], "file_id": f"{st.st_dev}:{st.st_ino}"}))
         else:
             print(json.dumps({"ok": False, "error": f"No supported metric log found under {real}"}))
         raise SystemExit(0)
@@ -571,15 +599,42 @@ if not os.path.isfile(path):
 st = os.stat(path)
 size = int(st.st_size)
 mtime = float(st.st_mtime)
+file_id = f"{st.st_dev}:{st.st_ino}"
+if mode != "whole" and req.get("file_id") and req["file_id"] != file_id:
+    print(json.dumps({"ok": True, "pid_alive": False, "replaced": True}))
+    raise SystemExit(0)
+
+def fail(message):
+    print(json.dumps({"ok": False, "error": message}))
+    raise SystemExit(0)
 
 if mode == "whole":
     if last_size == size and abs(mtime - last_mtime) < 1e-4:
         print(json.dumps({"ok": True, "exists": True, "changed": False, "size": size, "mtime": mtime, "pid_alive": pid_alive, "b64": ""}))
         raise SystemExit(0)
-    with open(path, "rb") as fh:
-        raw = fh.read(max_bytes)
+    if size > 64 * 1024 * 1024:
+        fail("Trainer state exceeds 64 MiB. Select a JSONL or TensorBoard log instead.")
+    try:
+        with open(path, "rb") as fh:
+            history = json.load(fh).get("log_history")
+        if not isinstance(history, list):
+            raise ValueError()
+    except (ValueError, AttributeError, OSError):
+        fail("Cannot read trainer_state.json log_history. Check the file or retry after the next save.")
+    start = int(req.get("seen_entries", 0))
+    if start > len(history):
+        start = 0
+    end = min(start + 2048, len(history))
+    while True:
+        raw = json.dumps({"log_history": history[start:end]}, separators=(",", ":")).encode()
+        if len(raw) <= max_bytes:
+            break
+        if end - start <= 1:
+            fail("One trainer history entry exceeds 2 MiB. Select another log.")
+        end = (start + end) // 2
     print(json.dumps({
         "ok": True, "exists": True, "changed": True, "size": size, "mtime": mtime,
+        "history_start": start, "has_more": end < len(history),
         "pid_alive": pid_alive, "b64": base64.b64encode(raw).decode("ascii"),
     }))
     raise SystemExit(0)
@@ -593,9 +648,13 @@ tail_bytes = max(0, int(req.get("tail_bytes", 0) or 0))
 if offset == 0 and tail_bytes > 0 and size > tail_bytes:
     offset = size - tail_bytes
     with open(path, "rb") as fh:
-        fh.seek(offset)
-        skipped = fh.readline()
-        offset += len(skipped)
+        fh.seek(offset - 1)
+        if fh.read(1) != b"\n":
+            skipped = fh.readline(tail_bytes)
+            if skipped.endswith(b"\n"):
+                offset += len(skipped)
+            else:
+                offset = 0
 
 to_read = min(max_bytes, max(0, size - offset))
 raw = b""
@@ -603,11 +662,24 @@ if to_read > 0:
     with open(path, "rb") as fh:
         fh.seek(offset)
         raw = fh.read(to_read)
+        if req.get("kind") == "tfevents" and len(raw) >= 12:
+            frame_size = struct.unpack_from("<Q", raw)[0] + 16
+            if frame_size > 64 * 1024 * 1024 + 16:
+                fail("Invalid or oversized TensorBoard frame. Check the log format or select another file.")
+            if len(raw) < frame_size <= size - offset:
+                raw += fh.read(frame_size - len(raw))
+
+        elif req.get("kind") != "tfevents" and b"\n" not in raw and offset + len(raw) < size:
+            line_limit = 8 * 1024 * 1024
+            raw += fh.readline(line_limit + 1 - len(raw))
+            if len(raw) > line_limit:
+                fail("Log line exceeds 8 MiB. Select a scalar-only log or shorten the record.")
 
 print(json.dumps({
     "ok": True,
     "exists": True,
     "reset": reset,
+    "file_id": file_id,
     "size": size,
     "mtime": mtime,
     "offset": offset,
@@ -711,15 +783,23 @@ def parse_tfevents_incremental(raw: bytes) -> tuple[list[dict[str, Any]], int]:
     return out, pos
 
 
+_SENSITIVE = re.compile(
+    r"(?i)(?:\b(?:bearer|authorization|password|passwd|secret|token|api[-_]?key|access[-_]?key|"
+    r"private[-_]?key|credentials?)\b|(?:[-_])(?:token|secret|password|api[-_]?key)\b|\bhf_[A-Za-z0-9]{10,}|\bsk-[\w-]{12,})"
+)
+
+
+def _safe_log_line(text: str) -> str:
+    return "[redacted]" if _SENSITIVE.search(text) else text
+
+
 def _flatten_numeric_dict(obj: dict[str, Any], prefix: str = "") -> dict[str, float]:
     out: dict[str, float] = {}
     for k, v in obj.items():
         if not isinstance(k, str):
             continue
         low = k.lower()
-        if not prefix and low in META_SKIP_KEYS:
-            continue
-        if low.startswith("_"):
+        if (not prefix and low in META_SKIP_KEYS) or low.startswith("_") or _SENSITIVE.search(low):
             continue
         full_k = f"{prefix}/{k}" if prefix else k
         if isinstance(v, bool):
@@ -760,11 +840,11 @@ def parse_trainer_state(raw: bytes, seen_entries: int = 0) -> tuple[list[dict[st
     """Parse HuggingFace / LLaMA-Factory `trainer_state.json` `log_history` incrementally."""
     try:
         doc = json.loads(raw.decode("utf-8", errors="ignore"))
-    except (ValueError, UnicodeDecodeError):
-        return [], seen_entries
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise ValueError("Invalid trainer_state.json. Retry after the next save.") from exc
     history = doc.get("log_history") if isinstance(doc, dict) else None
     if not isinstance(history, list):
-        return [], seen_entries
+        raise TypeError("Missing trainer_state.json log_history. Check the log format.")
     if len(history) < seen_entries:
         seen_entries = 0
     items: list[dict[str, Any]] = []
@@ -867,7 +947,7 @@ def parse_csv_incremental(
         epoch = 0.0
         metrics: dict[str, float] = {}
         for k, v in row_map.items():
-            if not v:
+            if not v or _SENSITIVE.search(k):
                 continue
             try:
                 fv = float(v)
@@ -941,6 +1021,7 @@ def _parse_stdout_lines(
         # Handle tqdm carriage-return updates cleanly by taking non-empty segments
         segments = [seg.strip() for seg in ANSI_RE.sub("", raw_line).split("\r") if seg.strip()]
         for seg in segments:
+            seg = _safe_log_line(seg)
             if not TQDM_NOISE_RE.search(seg):
                 clean_tail.append(seg[:240])
                 if len(clean_tail) > 20:
@@ -1005,7 +1086,7 @@ def parse_tmux_snapshot(
     text: str, prev_tail: list[str] | None = None, line_counter: int = 0
 ) -> tuple[list[dict[str, Any]], list[str], int, list[dict[str, str]], list[str]]:
     """Diff a fresh `tmux capture-pane` snapshot against the previous tail and parse new lines."""
-    lines = [ln.rstrip() for ln in (text or "").splitlines() if ln.strip()]
+    lines = [_safe_log_line(ln.rstrip()) for ln in (text or "").splitlines() if ln.strip()]
     prev = [ln for ln in (prev_tail or []) if ln]
     new_lines = lines
     if prev and lines:
@@ -1203,12 +1284,22 @@ class LiveProbeManager:
                     state["poll_interval_sec"] = max(2, min(60, int(loaded.get("poll_interval_sec", DEFAULT_POLL_INTERVAL_SEC))))
                     if isinstance(loaded.get("watchers"), list):
                         state["watchers"] = loaded["watchers"]
+                        for watcher in state["watchers"]:
+                            self._sanitize_watcher(watcher)
                     if isinstance(loaded.get("ignored"), list):
                         state["ignored"] = loaded["ignored"]
             except (OSError, ValueError) as exc:
                 logger.debug("Failed to load probe state %s: %s", sf, exc)
         self._ws_states[ws_name] = state
         return ws_name, state
+
+    @staticmethod
+    def _sanitize_watcher(watcher: dict[str, Any]) -> None:
+        watcher.pop("cmd", None)
+        watcher["last_error"] = _safe_log_line(watcher.get("last_error", ""))
+        watcher["tail_lines"] = [_safe_log_line(line) for line in watcher.get("tail_lines", [])]
+        cursor = watcher.setdefault("cursor", {})
+        cursor["last_tmux_tail"] = [_safe_log_line(line) for line in cursor.get("last_tmux_tail", [])]
 
     def _save_ws_state(self, ws_name: str) -> None:
         state = self._ws_states.get(ws_name)
@@ -1343,7 +1434,7 @@ class LiveProbeManager:
                 "ok": False,
                 "host": alias,
                 "probed_at": now,
-                "error": str(res.get("error") or "Discovery failed"),
+                "error": _safe_log_line(str(res.get("error") or "Discovery failed")),
                 "gpus": [],
                 "processes": [],
             }
@@ -1358,7 +1449,7 @@ class LiveProbeManager:
             "hostname": str(res.get("hostname") or alias),
             "probed_at": float(res.get("probed_at") or now),
             "gpus": res.get("gpus") or [],
-            "processes": res.get("processes") or [],
+            "processes": [{k: v for k, v in proc.items() if k != "cmd"} for proc in res.get("processes") or []],
         }
         auto_candidates: list[dict[str, Any]] = []
         with self._lock:
@@ -1377,7 +1468,8 @@ class LiveProbeManager:
                 artifact_kind=str(art["kind"]),
                 short_name=str(proc.get("short_name") or ""),
                 cwd=str(proc.get("cwd") or ""),
-                cmd=str(proc.get("cmd") or ""),
+                process_start=proc.get("process_start", ""),
+                file_id=art.get("file_id", ""),
                 gpu_name=str(proc.get("gpu_name") or ""),
                 ws_name=ws_clean,
                 auto_attached=True,
@@ -1389,16 +1481,29 @@ class LiveProbeManager:
         self._emit_probe_update(ws_clean, "scan")
         return {**snap, "auto_attached": attached_ids}
 
+    @staticmethod
+    def _blocks_auto(w, host, proc, art):
+        if w["host"] != host or w.get("finished") or (not w["active"] and w.get("pid_alive") is False):
+            return False
+        same_path = w["remote_path"] == art["path"]
+        if w.get("active"):
+            return same_path or w.get("pid") == proc.get("pid")
+        if w.get("pid") and w["pid"] != proc.get("pid"):
+            return False
+        if w.get("process_start") and proc.get("process_start") != w["process_start"]:
+            return False
+        if w.get("file_id") and art.get("file_id") and art["file_id"] != w["file_id"]:
+            return False
+        return same_path or bool(w.get("pid"))
+
     def _select_auto_attach_candidates(
         self, host: str, processes: list[dict[str, Any]], ws_state: dict[str, Any]
     ) -> list[dict[str, Any]]:
-        existing_pids = {(w.get("host"), int(w.get("pid") or 0)) for w in ws_state["watchers"] if int(w.get("pid") or 0) > 0}
-        existing_paths = {(w.get("host"), str(w.get("remote_path") or "")) for w in ws_state["watchers"]}
         ignored = ws_state.get("ignored") or []
         chosen: list[dict[str, Any]] = []
         seen_paths: set[str] = set()
         for proc in processes:
-            if proc.get("category") != "training":
+            if proc.get("category") != "training" or proc.get("ambiguous"):
                 continue
             art = proc.get("best_artifact")
             if not isinstance(art, dict):
@@ -1409,7 +1514,7 @@ class LiveProbeManager:
             rpath = str(art.get("path") or "")
             if not rpath or rpath in seen_paths:
                 continue
-            if (host, pid) in existing_pids or (host, rpath) in existing_paths:
+            if any(self._blocks_auto(w, host, proc, art) for w in ws_state["watchers"]):
                 continue
             if self._is_ignored(ignored, host, pid=pid, remote_path=rpath):
                 continue
@@ -1435,6 +1540,125 @@ class LiveProbeManager:
 
     # ---- Attach / Detach / Ignore / Config ----
 
+    def _new_watcher(self, st, ws_clean, *, alias, pid, short_name, rpath, cwd, kind, run_name,
+                     gpu_name, process_start, file_id, auto_attached):
+        final_name = (run_name or "").strip() or derive_run_name(alias, pid, short_name, rpath, cwd)
+        domain = infer_domain_from_cmd(short_name)
+        run = self.store.create_run(
+            {
+                "name": final_name,
+                "domain": domain,
+                "status": "running",
+                "gpu_type": gpu_name,
+                "compute_source": "ssh",
+                "host": alias,
+                "tags": ["auto-probe", alias, kind],
+                "config": {
+                    "probe_host": alias,
+                    "probe_pid": pid,
+                    "probe_kind": kind,
+                    "probe_path": rpath,
+                    "cwd": cwd,
+                },
+                "summary": f"Auto-probed ({ARTIFACT_LABELS.get(kind, kind)}) from {alias}:{Path(rpath).name}",
+            },
+            ws_name=ws_clean,
+        )
+        wid = f"watch_{uuid.uuid4().hex[:8]}"
+        watcher = {
+            "id": wid,
+            "workspace": ws_clean,
+            "host": alias,
+            "pid": int(pid),
+            "run_id": run["id"],
+            "run_name": run["name"],
+            "artifact_kind": kind,
+            "remote_path": rpath,
+            "short_name": short_name,
+            "cwd": cwd,
+            "process_start": process_start,
+            "file_id": file_id,
+            "gpu_name": gpu_name,
+            "active": True,
+            "auto_attached": bool(auto_attached),
+            "created_at": self.deps.now(),
+            "last_poll_at": 0.0,
+            "last_data_at": 0.0,
+            "points_ingested": 0,
+            "pid_alive": True if pid > 0 else None,
+            "idle_after_exit": 0,
+            "saw_error_alert": False,
+            "last_error": "",
+            "cursor": {
+                "offset": 0,
+                "header": None,
+                "seen_entries": 0,
+                "line_counter": 0,
+                "last_mtime": 0.0,
+                "last_size": -1,
+                "last_tmux_tail": [],
+            },
+        }
+        st["watchers"].insert(0, watcher)
+        # Remove from ignored if user explicitly re-attached
+        st["ignored"] = [
+            ig
+            for ig in st["ignored"]
+            if not (ig.get("host") == alias and (ig.get("remote_path") == rpath or (pid > 0 and ig.get("pid") == pid)))
+        ]
+        return wid
+
+    def _reusable(self, w, ws, *, pid, process_start, file_id):
+        if w.get("finished") or w.get("deleted") or w.get("closed_by_user"):
+            return False
+        if pid and w.get("pid") and w["pid"] != pid:
+            return False
+        if process_start and w.get("process_start") and process_start != w["process_start"]:
+            return False
+        if file_id and w.get("file_id") and file_id != w["file_id"] and w["artifact_kind"] != "trainer_state":
+            return False
+        run = self.store.get_run(w["run_id"], ws_name=ws)
+        return run is not None and run["status"] == "running"
+
+    def _resolve_artifact(self, alias, path, kind, *, auto_attached, file_id):
+        if kind == "tmux_pane":
+            return path, kind, file_id
+        if not auto_attached:
+            resolved = self.deps.run_remote_python(alias, _REMOTE_READ_PY, {"mode": "resolve", "path": path}, 12.0)
+            if not resolved.get("ok"):
+                message = resolved.get("error") or "Cannot resolve the path. Check the log and SSH connection."
+                raise ValueError(_safe_log_line(str(message)))
+            path = str(resolved.get("path") or path)
+            file_id = str(resolved.get("file_id") or "")
+            kind = kind or str(resolved.get("kind") or "")
+        return path, infer_artifact_kind(path, kind), file_id
+
+    def _activate_watcher(self, ws, *, alias, pid, rpath, process_start, file_id, **metadata):
+        with self._lock:
+            _, st = self._get_ws_state(ws)
+            existing = next((w for w in st["watchers"] if w["host"] == alias and w["remote_path"] == rpath), None)
+            if existing and self._reusable(existing, ws, pid=pid, process_start=process_start, file_id=file_id):
+                existing["active"] = True
+                if pid:
+                    existing.update(pid=pid, process_start=process_start)
+                wid = existing["id"]
+            else:
+                if existing and existing["active"]:
+                    existing.update(active=False, finished=True)
+                    self.store.update_run(existing["run_id"], {"status": "done"}, ws_name=ws)
+                wid = self._new_watcher(
+                    st, ws, alias=alias, pid=pid, rpath=rpath, process_start=process_start, file_id=file_id, **metadata,
+                )
+            self._save_ws_state(ws)
+            return wid
+
+    def _poll_on_attach(self, wid, ws):
+        for _ in range(4):
+            outcome = self.poll_watcher(wid, ws_name=ws)
+            if not outcome.get("ok") or not outcome.get("has_more"):
+                break
+        return outcome
+
     def attach_watcher(
         self,
         *,
@@ -1445,7 +1669,8 @@ class LiveProbeManager:
         run_name: str = "",
         short_name: str = "",
         cwd: str = "",
-        cmd: str = "",
+        process_start: str = "",
+        file_id: str = "",
         gpu_name: str = "",
         ws_name: str | None = None,
         auto_attached: bool = False,
@@ -1457,14 +1682,14 @@ class LiveProbeManager:
         ws_clean = research_server._safe_name(ws_name or self.store.active_workspace, "default")
 
         # Fill metadata from latest discovery snapshot when attaching by PID
-        if pid > 0 and (not remote_path or not cmd or not short_name):
+        if pid > 0 and not auto_attached:
             with self._lock:
                 snap = self._discoveries.get(alias) or {}
                 proc = next((p for p in (snap.get("processes") or []) if int(p.get("pid") or 0) == pid), None)
             if proc:
                 short_name = short_name or str(proc.get("short_name") or "")
                 cwd = cwd or str(proc.get("cwd") or "")
-                cmd = cmd or str(proc.get("cmd") or "")
+                process_start = str(proc.get("process_start") or "")
                 gpu_name = gpu_name or str(proc.get("gpu_name") or "")
                 if not remote_path and isinstance(proc.get("best_artifact"), dict):
                     remote_path = str(proc["best_artifact"].get("path") or "")
@@ -1474,113 +1699,33 @@ class LiveProbeManager:
         if not rpath:
             return {"ok": False, "error": "No metric artifact or remote path specified"}
 
-        kind = (artifact_kind or "").strip().lower()
-        if kind != "tmux_pane":
-            # Resolve directory or verify remote file path when attached manually
-            if not auto_attached:
-                resolved = self.deps.run_remote_python(
-                    alias, _REMOTE_READ_PY, {"mode": "resolve", "path": rpath}, 12.0
-                )
-                if not resolved.get("ok"):
-                    return {"ok": False, "error": str(resolved.get("error") or f"Cannot resolve {rpath}")}
-                rpath = str(resolved.get("path") or rpath)
-                kind = kind or str(resolved.get("kind") or "")
-            kind = infer_artifact_kind(rpath, kind)
-
-        with self._lock:
-            _, st = self._get_ws_state(ws_clean)
-            # Reuse existing watcher if same host + path and linked run still exists
-            for existing in st["watchers"]:
-                if (
-                    existing.get("host") == alias
-                    and existing.get("remote_path") == rpath
-                    and self.store.get_run(str(existing.get("run_id") or ""), ws_name=ws_clean) is not None
-                ):
-                    existing["active"] = True
-                    if pid > 0:
-                        existing["pid"] = pid
-                    self._save_ws_state(ws_clean)
-                    wid = existing["id"]
-                    break
-            else:
-                final_name = (run_name or "").strip() or derive_run_name(alias, pid, short_name, rpath, cwd)
-                domain = infer_domain_from_cmd(cmd)
-                run = self.store.create_run(
-                    {
-                        "name": final_name,
-                        "domain": domain,
-                        "status": "running",
-                        "gpu_type": gpu_name,
-                        "compute_source": "ssh",
-                        "host": alias,
-                        "tags": ["auto-probe", alias, kind],
-                        "config": {
-                            "probe_host": alias,
-                            "probe_pid": pid,
-                            "probe_kind": kind,
-                            "probe_path": rpath,
-                            "cwd": cwd,
-                            "command": cmd[:260],
-                        },
-                        "summary": f"Auto-probed ({ARTIFACT_LABELS.get(kind, kind)}) from {alias}:{Path(rpath).name}",
-                    },
-                    ws_name=ws_clean,
-                )
-                wid = f"watch_{uuid.uuid4().hex[:8]}"
-                watcher = {
-                    "id": wid,
-                    "workspace": ws_clean,
-                    "host": alias,
-                    "pid": int(pid),
-                    "run_id": run["id"],
-                    "run_name": run["name"],
-                    "artifact_kind": kind,
-                    "remote_path": rpath,
-                    "short_name": short_name,
-                    "cwd": cwd,
-                    "cmd": cmd[:260],
-                    "gpu_name": gpu_name,
-                    "active": True,
-                    "auto_attached": bool(auto_attached),
-                    "created_at": self.deps.now(),
-                    "last_poll_at": 0.0,
-                    "last_data_at": 0.0,
-                    "points_ingested": 0,
-                    "pid_alive": True if pid > 0 else None,
-                    "idle_after_exit": 0,
-                    "saw_error_alert": False,
-                    "last_error": "",
-                    "cursor": {
-                        "offset": 0,
-                        "header": None,
-                        "seen_entries": 0,
-                        "line_counter": 0,
-                        "last_mtime": 0.0,
-                        "last_size": -1,
-                        "last_tmux_tail": [],
-                    },
-                }
-                st["watchers"].insert(0, watcher)
-                # Remove from ignored if user explicitly re-attached
-                st["ignored"] = [
-                    ig
-                    for ig in st["ignored"]
-                    if not (ig.get("host") == alias and (ig.get("remote_path") == rpath or (pid > 0 and ig.get("pid") == pid)))
-                ]
-                self._save_ws_state(ws_clean)
-
-        poll_res = None
-        if poll_now:
-            # Drain up to 4 chunks immediately on attach so ongoing runs render right away
-            for _ in range(4):
-                poll_res = self.poll_watcher(wid, ws_name=ws_clean)
-                if not poll_res.get("ok") or not poll_res.get("has_more"):
-                    break
+        try:
+            rpath, kind, file_id = self._resolve_artifact(
+                alias, rpath, artifact_kind.strip().lower(), auto_attached=auto_attached, file_id=file_id,
+            )
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        wid = self._activate_watcher(
+            ws_clean, alias=alias, pid=pid, short_name=short_name, rpath=rpath, cwd=cwd, kind=kind,
+            run_name=run_name, gpu_name=gpu_name, process_start=process_start, file_id=file_id,
+            auto_attached=auto_attached,
+        )
+        poll_res = self._poll_on_attach(wid, ws_clean) if poll_now else None
         with self._lock:
             _, st = self._get_ws_state(ws_clean)
             cur = next((w for w in st["watchers"] if w["id"] == wid), None)
         self._emit_probe_update(ws_clean, "attached")
         return {"ok": True, "watcher": self._public_watcher(cur) if cur else None, "poll": poll_res}
+
+    def run_deleted(self, run_id: str, ws_name: str) -> None:
+        with self._lock:
+            _, st = self._get_ws_state(ws_name)
+            watcher = next((w for w in st["watchers"] if w["run_id"] == run_id), None)
+            if not watcher:
+                return
+            watcher.update(active=False, deleted=True)
+            self._save_ws_state(ws_name)
+        self._emit_probe_update(ws_name, "deleted")
 
     def detach_watcher(self, watcher_id: str, *, mark_done: bool = False, ws_name: str | None = None) -> dict[str, Any]:
         ws_clean = research_server._safe_name(ws_name or self.store.active_workspace, "default")
@@ -1591,6 +1736,9 @@ class LiveProbeManager:
             if not w:
                 return {"ok": False, "error": f"Watcher '{watcher_id}' not found"}
             w["active"] = False
+            w["generation"] = w.get("generation", 0) + 1
+            if mark_done:
+                w["closed_by_user"] = True
             run_id = str(w.get("run_id") or "")
             self._save_ws_state(ws_clean)
         if mark_done and run_id:
@@ -1631,6 +1779,7 @@ class LiveProbeManager:
                         (pid > 0 and w.get("pid") == pid) or (remote_path and w.get("remote_path") == remote_path)
                     ):
                         w["active"] = False
+                        w["generation"] = w.get("generation", 0) + 1
             self._save_ws_state(ws_clean)
         self._emit_probe_update(ws_clean, "ignored")
         return {"ok": True, "ignored": st["ignored"]}
@@ -1676,13 +1825,7 @@ class LiveProbeManager:
 
     def _execute_watcher_poll(self, ws_clean: str, snap: dict[str, Any]) -> dict[str, Any]:
         if self.store.get_run(snap["run_id"], ws_name=ws_clean) is None:
-            with self._lock:
-                _, st = self._get_ws_state(ws_clean)
-                w = next((x for x in st["watchers"] if x["id"] == snap["id"]), None)
-                if w:
-                    w["active"] = False
-                    self._save_ws_state(ws_clean)
-            self._emit_probe_update(ws_clean, "detached")
+            self.run_deleted(snap["run_id"], ws_clean)
             return {"ok": False, "error": "Linked run was deleted"}
         now = self.deps.now()
         kind = snap["artifact_kind"]
@@ -1690,83 +1833,95 @@ class LiveProbeManager:
         req_mode = "tmux" if kind == "tmux_pane" else ("whole" if kind == "trainer_state" else "file")
         req: dict[str, Any] = {
             "mode": req_mode,
+            "kind": kind,
+            "seen_entries": cursor.get("seen_entries", 0),
+            "file_id": snap.get("file_id", ""),
+            "process_start": snap.get("process_start", ""),
             "path": snap["remote_path"],
             "pid": int(snap.get("pid") or 0),
             "offset": int(cursor.get("offset") or 0),
             "max_bytes": MAX_WHOLE_FILE_BYTES if req_mode == "whole" else DEFAULT_MAX_READ_BYTES,
-            "tail_bytes": 512 * 1024 if (kind == "stdout_log" and int(cursor.get("offset") or 0) == 0) else 0,
+            "tail_bytes": 512 * 1024 if kind == "stdout_log" and not cursor.get("offset") else 0,
             "last_mtime": float(cursor.get("last_mtime") or 0.0),
             "last_size": int(cursor.get("last_size") if cursor.get("last_size") is not None else -1),
         }
 
         res = self.deps.run_remote_python(snap["host"], _REMOTE_READ_PY, req, 12.0)
-        if not res.get("ok"):
-            err = str(res.get("error") or "Poll failed")
-            with self._lock:
-                _, st = self._get_ws_state(ws_clean)
-                w = next((x for x in st["watchers"] if x["id"] == snap["id"]), None)
-                if w:
-                    w["last_poll_at"] = now
-                    w["last_error"] = err
-                    self._save_ws_state(ws_clean)
-            return {"ok": False, "error": err}
-
-        items, new_cursor, alerts, clean_tail = self._parse_poll_response(kind, res, cursor)
-        ingested = 0
-        if items:
-            ingested = self.store.log_metrics(snap["run_id"], items, ws_name=ws_clean)
-        saw_err = False
-        for alt in alerts:
-            if alt["kind"] in ("oom", "nan"):
-                saw_err = True
-                self.store.create_alert(
-                    level="error",
-                    kind=alt["kind"],
-                    title=f"{alt['kind'].upper()} detected in {snap['run_name']}",
-                    body=alt["line"],
-                    run_id=snap["run_id"],
-                    ws_name=ws_clean,
-                )
-            elif alt["kind"] == "crash_hint":
-                saw_err = True
-
-        pid_alive = res.get("pid_alive")
-        has_more = bool(res.get("has_more"))
-        should_finish_status: str | None = None
-
+        try:
+            parsed = self._parse_poll_response(kind, res, cursor) if res.get("ok") else None
+        except (ValueError, TypeError) as exc:
+            res = {"error": str(exc)}
+            parsed = None
         with self._lock:
             _, st = self._get_ws_state(ws_clean)
             w = next((x for x in st["watchers"] if x["id"] == snap["id"]), None)
-            if w:
-                w["last_poll_at"] = now
-                w["last_error"] = ""
-                w["cursor"] = new_cursor
-                if clean_tail:
-                    prev_tail = list(w.get("tail_lines") or [])
-                    w["tail_lines"] = (prev_tail + clean_tail)[-12:]
-                if ingested > 0:
-                    w["points_ingested"] = int(w.get("points_ingested") or 0) + ingested
-                    w["last_data_at"] = now
-                if saw_err:
-                    w["saw_error_alert"] = True
-                if pid_alive is not None:
-                    w["pid_alive"] = bool(pid_alive)
-                    if not pid_alive and not has_more and ingested == 0:
-                        w["idle_after_exit"] = int(w.get("idle_after_exit") or 0) + 1
-                        if w["idle_after_exit"] >= 2:
-                            w["active"] = False
-                            should_finish_status = "crash" if w.get("saw_error_alert") else "done"
-                    else:
-                        w["idle_after_exit"] = 0
-                self._save_ws_state(ws_clean)
+            if not w or not w["active"] or w.get("generation") != snap.get("generation"):
+                return {"ok": False, "error": "Watcher stopped during read. Reattach to resume."}
+            w["last_poll_at"] = now
+            had_error = bool(w.get("last_error"))
+            if parsed is None:
+                w["last_error"] = _safe_log_line(str(res.get("error") or "Poll failed. Retry the probe."))
+                outcome = {"ok": False, "error": w["last_error"]}
+            else:
+                outcome = self._commit_poll(w, res, parsed)
+            self._save_ws_state(ws_clean)
+        if had_error != bool(outcome.get("error")) or outcome.get("finished") or outcome.get("ingested"):
+            self._emit_probe_update(ws_clean, "poll")
+        return outcome
 
-        if should_finish_status:
-            self.store.update_run(snap["run_id"], {"status": should_finish_status}, ws_name=ws_clean)
-            self._emit_probe_update(ws_clean, "finished")
-        elif ingested > 0:
-            self._emit_probe_update(ws_clean, "ingested")
+    def _commit_poll(self, w, res, parsed):
+        items, cursor, alerts, tail = parsed
+        alive = res.get("pid_alive")
+        more = bool(res.get("has_more"))
+        idle = alive is False and not more and not items
+        w["idle_after_exit"] = w.get("idle_after_exit", 0) + 1 if idle else 0
+        if alerts:
+            w["saw_error_alert"] = True
+        status = None
+        if res.get("replaced") or w["idle_after_exit"] >= 2:
+            status = "crash" if w.get("saw_error_alert") else "done"
+        count = self.store.commit_probe(w["run_id"], items, alerts, ws_name=w["workspace"], status=status)
+        if count is None:
+            w.update(active=False, deleted=True)
+            return {"ok": False, "error": "Linked run was deleted. Attach to a new run to resume."}
+        w.update(cursor=cursor, last_error="", pid_alive=alive)
+        if res.get("file_id"):
+            w["file_id"] = res["file_id"]
+        if status:
+            w.update(active=False, finished=True)
+        if tail:
+            w["tail_lines"] = (w.get("tail_lines", []) + tail)[-12:]
+        if count:
+            w["points_ingested"] += count
+            w["last_data_at"] = w["last_poll_at"]
+        return {"ok": True, "ingested": count, "has_more": more, "pid_alive": alive, "finished": status}
 
-        return {"ok": True, "ingested": ingested, "has_more": has_more, "pid_alive": pid_alive, "finished": should_finish_status}
+    @staticmethod
+    def _check_frame_progress(cur, consumed, res):
+        size = res.get("size")
+        if consumed or not size:
+            cur.pop("pending_size", None)
+            cur.pop("pending_polls", None)
+            return
+        if size != cur.get("pending_size"):
+            cur.update(pending_size=size, pending_polls=1)
+        else:
+            cur["pending_polls"] += 1
+        if cur["pending_polls"] >= 3 or res.get("pid_alive") is False:
+            raise ValueError("Incomplete TensorBoard frame. Check the log or wait for the writer to finish.")
+
+    @staticmethod
+    def _parse_history(raw, res, cur):
+        if not res.get("changed", True):
+            return []
+        start = res.get("history_start")
+        skip = 0 if start is not None else int(cur.get("seen_entries") or 0)
+        items, seen = parse_trainer_state(raw, skip)
+        cur["seen_entries"] = (start or 0) + seen
+        if not res.get("has_more"):
+            cur["last_mtime"] = float(res.get("mtime") or 0.0)
+            cur["last_size"] = int(res.get("size") or 0)
+        return items
 
     def _parse_poll_response(
         self, kind: str, res: dict[str, Any], cursor: dict[str, Any]
@@ -1783,7 +1938,7 @@ class LiveProbeManager:
             cur["line_counter"] = lc
             return items, cur, alerts, clean_tail
 
-        if not res.get("exists", True):
+        if res.get("replaced") or not res.get("exists", True):
             return [], cur, alerts, []
 
         if res.get("reset"):
@@ -1791,15 +1946,9 @@ class LiveProbeManager:
             cur["header"] = None
             cur["seen_entries"] = 0
 
-        raw = base64.b64decode(res["b64"]) if res.get("b64") else b""
+        raw = base64.b64decode(res.get("b64") or b"")
         if kind == "trainer_state":
-            if not res.get("changed", True) or not raw:
-                return [], cur, alerts, []
-            items, seen = parse_trainer_state(raw, int(cur.get("seen_entries") or 0))
-            cur["seen_entries"] = seen
-            cur["last_mtime"] = float(res.get("mtime") or 0.0)
-            cur["last_size"] = int(res.get("size") or 0)
-            return items, cur, alerts, []
+            return self._parse_history(raw, res, cur), cur, alerts, []
 
         if not raw:
             return [], cur, alerts, []
@@ -1807,6 +1956,7 @@ class LiveProbeManager:
         base_offset = int(res.get("offset") or cur.get("offset") or 0)
         if kind == "tfevents":
             items, consumed = parse_tfevents_incremental(raw)
+            self._check_frame_progress(cur, consumed, res)
             cur["offset"] = base_offset + consumed
             return items, cur, alerts, []
         if kind in ("trainer_log", "wandb", "jsonl"):

@@ -776,9 +776,9 @@ extension StudioViewModel {
         evaluateCostGuard(newSessionCU: sessionCUUsed)
         pushTelemetryToResearchServer(
             source: "colab",
-            host: accountEmail.isEmpty ? "colab" : accountEmail,
+            host: "colab",
             gpuName: gpuName,
-            gpuUtil: 0.0,
+            gpuUtil: nil,
             vramUsedGB: vramUsedGB,
             vramTotalGB: vramTotalGB,
             ramUsedGB: ramUsedGB,

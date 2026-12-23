@@ -5,6 +5,13 @@ Versioning follows [Semantic Versioning](https://semver.org/) while in `0.x` Tec
 
 ## [Unreleased]
 
+### Fixed
+- Prevented lock inversion during SSH telemetry and probe attachment. Late polls no longer recreate deleted runs or write to stopped watchers.
+- Prioritized writable logs, isolated restarted jobs and required explicit selection for ambiguous candidates. Large TensorBoard records and text lines now cross read boundaries. Trainer history is transferred in batches, with errors surfaced for invalid or oversized inputs.
+- Removed command arguments from probe snapshots and new experiment records. Masked sensitive log lines and historical probe commands in the UI and API. Existing files on disk may still contain sensitive values. Review old workspaces before sharing them.
+- Anonymized Colab telemetry and isolated hardware curves and diagnostics by source, host and GPU. Missing utilization stays unknown.
+- Preserved notes, conflicts and run drafts across language changes. Localized hardware diagnostics and corrected single-step confidence intervals.
+
 ## [0.1.2] - 2026-12-22
 
 ### Added

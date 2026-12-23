@@ -972,7 +972,7 @@ extension StudioViewModel {
         source: String,
         host: String,
         gpuName: String,
-        gpuUtil: Double,
+        gpuUtil: Double?,
         vramUsedGB: Double,
         vramTotalGB: Double,
         ramUsedGB: Double,
@@ -994,11 +994,10 @@ extension StudioViewModel {
             lastSSHTelemetryPushAt = now
         }
         guard let url = URL(string: "\(researchServerBaseURL)/api/telemetry") else { return }
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "source": source,
             "host": host,
             "gpu_name": gpuName,
-            "gpu_util": gpuUtil,
             "vram_used_gb": vramUsedGB,
             "vram_total_gb": vramTotalGB,
             "ram_used_gb": ramUsedGB,
@@ -1011,6 +1010,7 @@ extension StudioViewModel {
             "power_w": powerW,
             "run_id": runId
         ]
+        if let gpuUtil { payload["gpu_util"] = gpuUtil }
         guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
@@ -1247,7 +1247,8 @@ extension StudioViewModel {
         let primaryGPU = sshGPUs.first
         let vramUsedGB = sshGPUs.reduce(0.0) { $0 + (($1.vram_used_mb ?? 0.0) / 1024.0) }
         let vramTotalGB = sshGPUs.reduce(0.0) { $0 + (($1.vram_total_mb ?? 0.0) / 1024.0) }
-        let avgUtil = sshGPUs.isEmpty ? 0.0 : (sshGPUs.reduce(0.0) { $0 + ($1.util_pct ?? 0.0) } / Double(sshGPUs.count))
+        let samples = sshGPUs.compactMap(\.util_pct)
+        let avgUtil = samples.isEmpty ? nil : samples.reduce(0.0, +) / Double(samples.count)
         let maxTempC = sshGPUs.compactMap(\.temp_c).max() ?? 0.0
         let totalPowerW = sshGPUs.reduce(0.0) { $0 + ($1.power_w ?? 0.0) }
         let hostCfg = sshHosts.first(where: { $0.alias == host })

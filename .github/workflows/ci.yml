@@ -32,6 +32,8 @@ jobs:
         run: ruff check tests/test_reader_api.py tests/test_research_sync.py tests/test_machine_monitor.py tests/test_live_probe.py epochdesk_mcp.py research_sync.py machine_monitor.py model_hub.py live_probe.py
       - name: Check Research Cockpit JS syntax
         run: for f in research_ui/*.js; do node --check "$f"; done
+      - name: Test Research Cockpit interactions
+        run: node --test tests/research_ui.test.js
 
   macos-swift-build:
     # Standard public-repo Intel macOS 26 runner (bundles Xcode 26 / Swift 6.2 and avoids the congested arm64 queue)

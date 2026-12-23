@@ -81,19 +81,36 @@ function hasProbePanelData() {
 // Live Hardware Sparklines (Layer 0)
 // ---------------------------------------------------------------------------
 
-function hardwareLiveHtml() {
+function telemetryLabel(tick) {
+  const host = tick.source === "colab" ? "Colab" : tick.host || tick.source;
+  return [tick.gpu_name, host].filter(Boolean).join(" · ") || "—";
+}
+
+function deviceTicks() {
   const ticks = State.telemetry?.ticks || [];
-  if (ticks.length < 2 || !hasActiveTelemetry()) return "";
+  const last = ticks[ticks.length - 1];
+  return ticks.filter((t) => t.source === last.source && t.host === last.host && t.gpu_name === last.gpu_name);
+}
+
+function hasUtil(tick) {
+  return isNum(tick.gpu_util) && !(tick.source === "colab" && tick.gpu_util === 0);
+}
+
+function utilLabel(tick) {
+  return hasUtil(tick) ? `${Math.round(tick.gpu_util)}%` : "—";
+}
+
+function hardwareLiveHtml() {
+  const ticks = deviceTicks();
+  if (!ticks.length || !hasActiveTelemetry()) return "";
   const latest = ticks[ticks.length - 1];
-  const gpuLabel = [latest.gpu_name, latest.host || latest.source]
-    .filter(Boolean)
-    .join(" · ");
+  const gpuLabel = telemetryLabel(latest);
   const sampleMeta = L(`${ticks.length} 个采样`, `${ticks.length} samples`);
   return `<details class="metric-section hw-live-section" id="hwChartsSection" data-testid="hw-live-section"${ProbeUI.hwOpen ? " open" : ""}>
     <summary>${L("硬件实况曲线", "Live Hardware Curves")} <span class="meta" id="hwLiveSummary">${esc(gpuLabel)} · ${sampleMeta}</span></summary>
     <div class="chart-grid hw-chart-grid">
       <div class="card">
-        <div class="card-header"><h3 class="card-title">${L("GPU 利用率 (%)", "GPU Utilization (%)")}</h3><span class="meta" id="hwUtilLatest">${isNum(latest.gpu_util) ? `${Math.round(latest.gpu_util)}%` : "—"}</span></div>
+        <div class="card-header"><h3 class="card-title">${L("GPU 利用率 (%)", "GPU Utilization (%)")}</h3><span class="meta" id="hwUtilLatest">${utilLabel(latest)}</span></div>
         <div class="chart-box hw-chart-box" id="hwUtilChart" data-testid="hw-util-chart"></div>
       </div>
       <div class="card">
@@ -115,38 +132,35 @@ function drawHardwareLiveCharts() {
     });
   }
   if (!sec.open) return;
-  const ticks = State.telemetry?.ticks || [];
-  if (ticks.length < 2) return;
+  const ticks = deviceTicks();
+  if (!ticks.length) return;
   const latest = ticks[ticks.length - 1];
   const sumEl = $("hwLiveSummary");
   if (sumEl) {
-    const gpuLabel = [latest.gpu_name, latest.host || latest.source]
-      .filter(Boolean)
-      .join(" · ");
+    const gpuLabel = telemetryLabel(latest);
     sumEl.textContent = `${gpuLabel} · ${L(`${ticks.length} 个采样`, `${ticks.length} samples`)}`;
   }
   const utilLbl = $("hwUtilLatest");
-  if (utilLbl)
-    utilLbl.textContent = isNum(latest.gpu_util)
-      ? `${Math.round(latest.gpu_util)}%`
-      : "—";
+  if (utilLbl) utilLbl.textContent = utilLabel(latest);
   const vramLbl = $("hwVramLatest");
   if (vramLbl)
     vramLbl.textContent = `${Utils.fmtNum(latest.vram_used_gb, 1)} / ${Utils.fmtNum(latest.vram_total_gb, 1)} GB`;
   const t0 = Number(ticks[0].ts || 0);
-  const utilPts = ticks.map((t, i) => [
+  const utilPts = ticks.filter(hasUtil).map((t, i) => [
     t.ts ? Math.max(0, Number(t.ts) - t0) : i,
-    Number(t.gpu_util || 0),
+    t.gpu_util,
   ]);
   const vramPts = ticks.map((t, i) => [
     t.ts ? Math.max(0, Number(t.ts) - t0) : i,
     Number(t.vram_used_gb || 0),
   ]);
   const utilBox = $("hwUtilChart");
-  if (utilBox) {
+  if (utilBox && !utilPts.length) {
+    utilBox.textContent = L("此设备未上报 GPU 利用率", "GPU utilization unavailable for this device");
+  } else if (utilBox) {
     Charts.renderLineChart(
       utilBox,
-      [{ label: "GPU %", color: "#10b981", points: utilPts }],
+      [{ label: "GPU %", color: "var(--green)", points: utilPts }],
       {
         legend: false,
         height: 150,
@@ -159,7 +173,7 @@ function drawHardwareLiveCharts() {
   if (vramBox) {
     Charts.renderLineChart(
       vramBox,
-      [{ label: "VRAM GB", color: "#38bdf8", points: vramPts }],
+      [{ label: "VRAM GB", color: "var(--hw-vram)", points: vramPts }],
       {
         legend: false,
         height: 150,
@@ -267,7 +281,7 @@ function probeCandidateRowHtml(c) {
     : `<span class="meta">${L("未发现日志文件（可手动指定目录/文件）", "No log file found (specify a file/dir manually)")}</span>`;
   const key = `${c.host}:${c.pid}`;
   const busy = ProbeUI.attachingKey === key;
-  const attachBtn = best
+  const attachBtn = best && !c.ambiguous
     ? `<button type="button" class="btn btn-primary btn-xs" data-action="probe-attach-pid" data-arg="${esc(key)}" ${busy ? "disabled" : ""}>${busy ? L("接入中…", "Attaching…") : L("开始追踪", "Track")}</button>`
     : "";
   const dur =
@@ -286,6 +300,7 @@ function probeCandidateRowHtml(c) {
       </div>
       <div class="probe-row-sub">
         ${artInfo}
+        ${c.ambiguous ? `<span class="meta">${L("日志归属不明确，请指定路径", "Choose a path to confirm which log belongs to this job")}</span>` : ""}
         ${c.cwd ? `<span class="meta" title="${esc(c.cwd)}">${esc(shortPathTail(c.cwd))}</span>` : ""}
       </div>
     </div>
@@ -615,8 +630,8 @@ function openProbeAttachModal(candidateKey = "") {
     ]),
   ].filter(Boolean);
   const defaultHost = cand?.host || knownHosts[0] || "";
-  const defaultPath = cand?.best_artifact?.path || cand?.cwd || "";
-  const defaultKind = cand?.best_artifact?.kind || "";
+  const defaultPath = cand?.ambiguous ? "" : cand?.best_artifact?.path || cand?.cwd || "";
+  const defaultKind = cand?.ambiguous ? "" : cand?.best_artifact?.kind || "";
   const artPicks =
     cand && (cand.artifacts || []).length
       ? `<div class="probe-art-picks">

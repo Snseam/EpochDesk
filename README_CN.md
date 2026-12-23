@@ -92,7 +92,7 @@ lab.finish(status="keep", summary="KL 稳定，GSM8K +4.6%")
 
 ### 3. 连接远端 GPU 算力（可选）
 
-- **无代理 SSH 集群（`⌘2`）**：自动解析 `~/.ssh/config`（含 `Include`、`ProxyJump`、`IdentityFile`）并通过 OpenSSH `ControlMaster` 复用连接（友好支持 MFA，远端零守护进程）；点击空闲卡即可拼装 `CUDA_VISIBLE_DEVICES`，常驻上报 GPU 利用率 / 显存 / 温度 / 功耗曲线至「实况」，自动探测已在运行的远端训练日志（`live_probe.py`），并支持一键开启 `-R :8790` 让无外网集群回传 SDK 指标。
+- **无代理 SSH 集群（`⌘2`）**：自动解析 `~/.ssh/config`（含 `Include`、`ProxyJump`、`IdentityFile`）并通过 OpenSSH `ControlMaster` 复用连接（友好支持 MFA，远端零守护进程）；点击空闲卡即可拼装 `CUDA_VISIBLE_DEVICES`，在「实况」常驻显示 GPU 利用率和显存曲线，以及当前温度、功耗和小时费率，自动探测已在运行的远端训练日志（`live_probe.py`），并支持一键开启 `-R :8790` 让无外网集群回传 SDK 指标。
 - **自有 Google Colab（`⌘1`）**：接入你自己的 Colab 账号，提供多账号 CU 余额总览、单次 CU 上限、余额底线熔断与空闲自动休眠。
 
 <details>
@@ -187,7 +187,7 @@ flowchart LR
 ### 三栏原生工作台核心特性
 
 - **左栏 Activity Rail 与抽屉（`⌘1–⌘5`）**：**Colab**（多账号 CU + 费用保护 + 本机按需 OpenAI/Anthropic/ComfyUI 代理）、**无代理 SSH**（每卡显存/利用率/PIDs、远端 `Python/CUDA/PyTorch/Triton/vLLM` 库探测、`tmux`/SLURM、`-L`/`-R` 隧道）、**HF & 魔搭模型中心**（量化显存适配 + `vLLM`/`Ollama`/`ComfyUI` 部署）、**隧道与服务**、**机器监控与订阅**（GPU/主机/进程规则 + 通知与 Webhook），以及一键 **录屏隐私打码**。
-- **中栏本地科研驾驶舱（完整 `中 / EN` 双语）**：面向已有 SSH 任务的 **零代码主动探测**（`live_probe.py`）+ 常驻 **硬件实况曲线**（GPU 利用率、显存、温度、功耗与小时费率），LTTB 60fps 曲线（5 万+步、EMA、Log-Y、多 X 轴、HTTP `gzip`），纯 Python `tfevents`/CSV/TSV/JSONL 导入器、**Ideas 假设看板**（`@run_id` 双向关联）与 **离线论文阅读器**（`文件树 | PDF.js | Vditor`，HTTP 206 流式加载、非破坏性 Sidecar 高亮、`[p. N]` 跳转引用、KaTeX/Mermaid 与 arXiv 一键抓取）。
+- **中栏本地科研驾驶舱（完整 `中 / EN` 双语）**：面向已有 SSH 任务的 **零代码主动探测**（`live_probe.py`）+ 常驻 **硬件实况曲线**（GPU 利用率与显存），附当前温度、功耗和小时费率，LTTB 60fps 曲线（5 万+步、EMA、Log-Y、多 X 轴、HTTP `gzip`），纯 Python `tfevents`/CSV/TSV/JSONL 导入器、**Ideas 假设看板**（`@run_id` 双向关联）与 **离线论文阅读器**（`文件树 | PDF.js | Vditor`，HTTP 206 流式加载、非破坏性 Sidecar 高亮、`[p. N]` 跳转引用、KaTeX/Mermaid 与 arXiv 一键抓取）。
 - **右栏原生 Metal 终端（`libghostty`）**：内嵌 `GhosttyKit` 硬件加速与完整 Kitty 键盘协议（`Shift+Enter`、真彩色），应对 Claude Code / Codex 大段流式 Diff 零掉帧，支持一键启动 **Claude Code / Codex / 本机 Shell / SSH** 及弹入中栏大屏标签页。
 
 ---
@@ -269,7 +269,7 @@ EpochDesk 面向**使用 macOS 的个人 ML/CS 研究者与本地优先小课题
 
 - [x] **v0.1.0** — 双引擎算力（自有 Colab + 无代理 SSH）、本地优先科研驾驶舱（4 大 CS 视图、仅变项 Diff、`booktabs` LaTeX、LTTB、`tfevents` 导入）、离线 PDF.js + Vditor 阅读器、Metal `libghostty` 终端、初代 18 工具 MCP。
 - [x] **v0.1.1** — Activity Rail（`⌘1–⌘5`）、HF/魔搭模型中心、远端环境探测器、机器监控与订阅（**24 工具 MCP**）、点阵收敛 E 品牌、Experimental 离线验证结果同步、RL IQM `n < 4` 透明退回提示、Universal macOS 发布包与 GitHub CI。
-- [x] **v0.1.2（当前技术预览）** — 零代码 SSH 主动训练探测（`live_probe.py`，6 类增量日志解析器）与常驻硬件实况曲线（GPU 利用率 / 显存 / 温度 / 功耗 / 费率）、科研驾驶舱完整中英双语（与 macOS `⌘⇧L` 联动）、约 3× SQLite/LTTB/IQM + HTTP `gzip` 与 20 ms MCP 冷启动性能优化、隐私打码邮箱全屏蔽，以及 Universal macOS 预发布包。
+- [x] **v0.1.2（当前技术预览）** — 零代码 SSH 主动训练探测（`live_probe.py`，6 类增量日志解析器）与常驻硬件实况曲线（GPU 利用率和显存），附当前温度、功耗和小时费率、科研驾驶舱完整中英双语（与 macOS `⌘⇧L` 联动）、约 3× SQLite/LTTB/IQM + HTTP `gzip` 与 20 ms MCP 冷启动性能优化、原生账号栏邮箱打码，以及 Universal macOS 预发布包。
 - [ ] **v0.2.0** — Overleaf / 飞书 / Notion 真实平台 API 端到端联调、低延迟 `colab_exec` 长连接会话复用、多节点 SSH/SLURM 压测、Apple Developer ID 公证。
 
 ---
@@ -285,6 +285,7 @@ EpochDesk 面向**使用 macOS 的个人 ML/CS 研究者与本地优先小课题
 python3 -m py_compile research_server.py research_sync.py live_probe.py research_sdk.py ssh_bridge.py colab_bridge.py machine_monitor.py model_hub.py local_gateway.py epochdesk_mcp.py runtime_auth.py
 python3 -m unittest discover -s tests -v
 pytest -v tests/test_research_cockpit.py tests/test_ssh_bridge.py tests/test_machine_monitor.py tests/test_live_probe.py
+node --test tests/research_ui.test.js
 ruff check tests/test_reader_api.py tests/test_research_sync.py tests/test_machine_monitor.py tests/test_live_probe.py epochdesk_mcp.py research_sync.py machine_monitor.py model_hub.py live_probe.py
 for f in research_ui/*.js; do node --check "$f"; done
 swift build --package-path macos_app
