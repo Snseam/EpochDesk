@@ -92,7 +92,7 @@ Want a real training run with no GPU? Run `.venv-examples/bin/python examples/pp
 
 ### 3. Connect Remote GPUs (Optional)
 
-- **SSH GPU Clusters (`⌘2`)**: Reads `~/.ssh/config` (`Include`, `ProxyJump`, `IdentityFile`) over OpenSSH `ControlMaster` (MFA-friendly, zero remote daemon). Click free GPUs to set `CUDA_VISIBLE_DEVICES`, stream always-on GPU utilization / VRAM / temperature / power curves into `Live`, auto-probe already-running training logs (`live_probe.py`), and toggle `-R :8790` to stream SDK metrics out of air-gapped clusters.
+- **SSH GPU Clusters (`⌘2`)**: Reads `~/.ssh/config` (`Include`, `ProxyJump`, `IdentityFile`) over OpenSSH `ControlMaster` (MFA-friendly, zero remote daemon). Click free GPUs to set `CUDA_VISIBLE_DEVICES`, stream always-on GPU utilization and VRAM curves with temperature, power and hourly rate readings into `Live`, auto-probe already-running training logs (`live_probe.py`), and toggle `-R :8790` to stream SDK metrics out of air-gapped clusters.
 - **BYO Google Colab (`⌘1`)**: Connect your own Colab account(s) with CU balance overview, session CU cap, balance floor circuit breaker, and idle auto-stop.
 
 <details>
@@ -187,7 +187,7 @@ And in the **Hero screenshot above (`ppo-clip` · Schulman et al. 2017, ~4 min o
 ### Three-Pane Native Workbench Highlights
 
 - **Left Rail & Drawers (`⌘1–⌘5`)**: **Colab** (multi-account CU + Cost Guard + local OpenAI/Anthropic/ComfyUI gateway), **Agentless SSH** (GPU VRAM/util/PIDs, remote `Python/CUDA/PyTorch/Triton/vLLM` probe, `tmux`/SLURM, `-L`/`-R` tunnels), **HF & ModelScope Model Hub** (quantization/VRAM fit + `vLLM`/`Ollama`/`ComfyUI` deploy), **Tunnels & Services**, **Machine Monitor** (GPU/host/PID watch rules + notifications/webhooks), and 1-click **Privacy Mask**.
-- **Center Research Cockpit (Full `en / zh` Bilingual)**: Zero-code **Active Probe** (`live_probe.py`) for already-running SSH jobs + always-on **Live Hardware Curves** (GPU util, VRAM, temp, power, hourly rate), LTTB 60fps curves (50k+ steps, EMA, Log-Y, switchable X-axis, HTTP `gzip`), pure-Python `tfevents`/CSV/TSV/JSONL importer, **Ideas Kanban** (`@run_id` links), and an **Offline Paper Reader** (`File Tree | PDF.js | Vditor` with HTTP 206 streaming, sidecar highlights, `[p. N]` citations, KaTeX/Mermaid, and 1-click arXiv import).
+- **Center Research Cockpit (Full `en / zh` Bilingual)**: Zero-code **Active Probe** (`live_probe.py`) for already-running SSH jobs + always-on **Live Hardware Curves** (GPU utilization and VRAM) with current temperature, power and hourly rate, LTTB 60fps curves (50k+ steps, EMA, Log-Y, switchable X-axis, HTTP `gzip`), pure-Python `tfevents`/CSV/TSV/JSONL importer, **Ideas Kanban** (`@run_id` links), and an **Offline Paper Reader** (`File Tree | PDF.js | Vditor` with HTTP 206 streaming, sidecar highlights, `[p. N]` citations, KaTeX/Mermaid, and 1-click arXiv import).
 - **Right Metal Terminal (`libghostty`)**: GPU-accelerated `GhosttyKit` with full Kitty keyboard protocol (`Shift+Enter`, true color), zero stutter on streaming agent diffs, 1-click **Claude Code / Codex / Shell / SSH** presets, and pop-out full-width center tabs.
 
 ---
@@ -269,7 +269,7 @@ EpochDesk is built for **individual ML/CS researchers and small local-first labs
 
 - [x] **v0.1.0** — Dual Compute (BYO Colab + Agentless SSH), Local-First Research Cockpit (4 CS Domains, Changed-Only Diff, `booktabs` LaTeX, LTTB, `tfevents` import), Offline PDF.js + Vditor Reader, Metal `libghostty` Terminal, 18-tool MCP Server.
 - [x] **v0.1.1** — Activity Rail (`⌘1–⌘5`), HF/ModelScope Model Hub, Remote Environment Inspector, Machine Monitor & Subscriptions (**24-tool MCP**), Dot-Matrix Convergence brand, Experimental offline-tested Result Sync, transparent RL IQM `n < 4` fallback, Universal macOS Release + GitHub CI.
-- [x] **v0.1.2 (Current Technical Preview)** — Zero-Code Active SSH Training Probe (`live_probe.py`, 6 incremental log parsers) & Always-On Live Hardware Curves (GPU util / VRAM / temp / power / rate), full bilingual (`en / zh`) Research Cockpit synced with macOS `⌘⇧L`, ~3× SQLite/LTTB/IQM & HTTP `gzip` + 20 ms MCP startup optimizations, full Privacy Mask email redaction, and Universal macOS Pre-release.
+- [x] **v0.1.2 (Current Technical Preview)** — Zero-Code Active SSH Training Probe (`live_probe.py`, 6 incremental log parsers) & Always-On Live Hardware Curves (GPU utilization and VRAM) with current temperature, power and hourly rate, full bilingual (`en / zh`) Research Cockpit synced with macOS `⌘⇧L`, ~3× SQLite/LTTB/IQM & HTTP `gzip` + 20 ms MCP startup optimizations, native account email masking, and Universal macOS Pre-release.
 - [ ] **v0.2.0** — Live API verification for Overleaf / Feishu / Notion sync, persistent low-latency `colab_exec` session reuse, multi-node SSH/SLURM stress testing, and Apple Developer ID notarization.
 
 ---
@@ -285,6 +285,7 @@ Contributions, bug reports, and domain presets are welcome via [Issues](https://
 python3 -m py_compile research_server.py research_sync.py live_probe.py research_sdk.py ssh_bridge.py colab_bridge.py machine_monitor.py model_hub.py local_gateway.py epochdesk_mcp.py runtime_auth.py
 python3 -m unittest discover -s tests -v
 pytest -v tests/test_research_cockpit.py tests/test_ssh_bridge.py tests/test_machine_monitor.py tests/test_live_probe.py
+node --test tests/research_ui.test.js
 ruff check tests/test_reader_api.py tests/test_research_sync.py tests/test_machine_monitor.py tests/test_live_probe.py epochdesk_mcp.py research_sync.py machine_monitor.py model_hub.py live_probe.py
 for f in research_ui/*.js; do node --check "$f"; done
 swift build --package-path macos_app
