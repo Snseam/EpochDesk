@@ -298,33 +298,9 @@ def aggregate_multiseed(
     prepared = [s if (presorted or _is_sorted_x(s)) else sorted(s, key=lambda p: p[0]) for s in valid]
     min_x = min(s[0][0] for s in prepared)
     max_x = max(s[-1][0] for s in prepared)
-    if max_x <= min_x:
-        vals = [s[0][1] for s in prepared]
-        n_vals = len(vals)
-        mean_v = _fast_mean(vals)
-        iqm_v = _iqm(vals)
-        center = iqm_v if mode == "iqm" else mean_v
-        std = math.sqrt(sum((v - mean_v) ** 2 for v in vals) / n_vals) if n_vals > 1 else 0.0
-        return [
-            {
-                "x": min_x,
-                "center": center,
-                "mean": mean_v,
-                "iqm": iqm_v,
-                "iqm_fallback": n_vals < 4,
-                "std": std,
-                "low": center - std,
-                "high": center + std,
-                "min": min(vals),
-                "max": max(vals),
-                "n": n_vals,
-            }
-        ]
-
-    steps = max(10, min(num_points, 400))
     span = max_x - min_x
-    denom = float(steps - 1)
-    grid_x = [min_x + span * i / denom for i in range(steps)]
+    steps = max(10, min(num_points, 400))
+    grid_x = [min_x] if not span else [min_x + span * i / (steps - 1) for i in range(steps)]
     interpolated = [_interp_series(s, grid_x, presorted=True) for s in prepared]
 
     result: list[dict[str, Any]] = []
@@ -755,6 +731,20 @@ class SSEHub:
                     self._subs.remove(d)
 
 
+def _public_run_config(config: dict[str, Any]) -> dict[str, Any]:
+    if isinstance(config, dict) and "probe_path" in config and "probe_host" in config:
+        return {k: v for k, v in config.items() if k != "command"}
+    return config
+
+
+def _public_tick(tick: dict[str, Any]) -> dict[str, Any]:
+    if tick["source"] == "colab":
+        tick["host"] = "colab"
+        if tick["gpu_util"] == 0:
+            tick["gpu_util"] = None
+    return tick
+
+
 class ResearchStore:
     def __init__(self, workspace_root: Path, active_workspace: str = "default") -> None:
         self.workspace_root = workspace_root.expanduser().resolve()
@@ -762,7 +752,6 @@ class ResearchStore:
         self.registry_file = self.workspace_root / "_workspaces.json"
         self._lock = threading.RLock()
         self._conns: dict[str, sqlite3.Connection] = {}
-        self._telemetry_window: list[dict[str, Any]] = []
         self._stdout_step_counter: dict[str, int] = {}
         self.sse = SSEHub()
         self.webhook_url = os.environ.get("EPOCHDESK_ALERT_WEBHOOK", "").strip()
@@ -1033,7 +1022,7 @@ class ResearchStore:
             "currency": row["currency"] or "CU",
             "duration_sec": float(row["duration_sec"] or 0.0),
             "summary": row["summary"] or "",
-            "config": json.loads(row["config_json"] or "{}"),
+            "config": _public_run_config(json.loads(row["config_json"] or "{}")),
             "summary_metrics": json.loads(row["summary_metrics_json"] or "{}"),
             "env": json.loads(row["env_json"] or "{}"),
             "tags": json.loads(row["tags_json"] or "[]"),
@@ -1310,7 +1299,29 @@ class ResearchStore:
             if art_dir.is_dir():
                 shutil.rmtree(art_dir, ignore_errors=True)
             self.sync_results_tsv(ws)
-            return cur.rowcount > 0
+            deleted = cur.rowcount > 0
+        if deleted and self.probe_manager is not None:
+            self.probe_manager.run_deleted(run_id, ws)
+        return deleted
+
+    def commit_probe(
+        self, run_id: str, items: list[dict[str, Any]], alerts: list[dict[str, str]], *, ws_name: str, status: str | None
+    ) -> int | None:
+        # Lock order is probe -> store. Never notify the probe inside this critical section.
+        with self._lock:
+            run = self.get_run(run_id, ws_name=ws_name)
+            if run is None:
+                return None
+            count = self.log_metrics(run_id, items, ws_name=ws_name) if items else 0
+            for alert in alerts:
+                if alert["kind"] in ("oom", "nan"):
+                    self.create_alert(
+                        level="error", kind=alert["kind"], title=f"{alert['kind'].upper()} detected in {run['name']}",
+                        body=alert["line"], run_id=run_id, ws_name=ws_name,
+                    )
+            if status:
+                self.update_run(run_id, {"status": status}, ws_name=ws_name)
+            return count
 
     # ---- Metrics ----
 
@@ -1908,7 +1919,7 @@ class ResearchStore:
                 "source": str(payload.get("source") or "colab"),
                 "host": str(payload.get("host") or ""),
                 "gpu_name": str(payload.get("gpu_name") or ""),
-                "gpu_util": float(payload.get("gpu_util") or 0.0),
+                "gpu_util": float(payload["gpu_util"]) if payload.get("gpu_util") is not None else None,
                 "vram_used_gb": float(payload.get("vram_used_gb") or 0.0),
                 "vram_total_gb": float(payload.get("vram_total_gb") or 0.0),
                 "ram_used_gb": float(payload.get("ram_used_gb") or 0.0),
@@ -1921,6 +1932,7 @@ class ResearchStore:
                 "power_w": float(payload.get("power_w") or 0.0),
                 "ts": now,
             }
+            _public_tick(tick)
             conn.execute(
                 """
                 INSERT INTO hardware_ticks (
@@ -1962,55 +1974,45 @@ class ResearchStore:
                 )
                 conn.commit()
 
-            self._telemetry_window.append(tick)
-            if len(self._telemetry_window) > 60:
-                self._telemetry_window = self._telemetry_window[-60:]
-
-            diagnosis = self._diagnose_bottleneck()
-            tick["diagnosis"] = diagnosis
+            tick["diagnosis"] = self._diagnose_bottleneck(self._recent_ticks(conn, 60))
             self._emit("telemetry", tick, ws)
-            if tick["source"] == "ssh" and tick["host"] and self.probe_manager is not None:
-                self.probe_manager.note_active_host(tick["host"], ws)
-            return tick
+        if tick["source"] == "ssh" and tick["host"] and self.probe_manager is not None:
+            self.probe_manager.note_active_host(tick["host"], ws)
+        return tick
 
-    def _diagnose_bottleneck(self) -> dict[str, Any]:
-        recent = self._telemetry_window[-10:]
+    @staticmethod
+    def _recent_ticks(conn: sqlite3.Connection, limit: int) -> list[dict[str, Any]]:
+        rows = conn.execute("SELECT * FROM hardware_ticks ORDER BY ts DESC, id DESC LIMIT ?", (limit,)).fetchall()
+        return [_public_tick(dict(row)) for row in reversed(rows)]
+
+    @staticmethod
+    def _diagnose_bottleneck(ticks: list[dict[str, Any]]) -> dict[str, Any]:
+        if not ticks:
+            return {"status": "ok"}
+        latest = ticks[-1]
+        recent = [t for t in ticks if all(t[k] == latest[k] for k in ("source", "host", "gpu_name"))][-10:]
         if len(recent) < 4:
-            return {"status": "ok", "message": "Collecting hardware samples..."}
-        utils = [t["gpu_util"] for t in recent]
-        vram_ratios = [
-            (t["vram_used_gb"] / t["vram_total_gb"])
-            for t in recent
-            if t["vram_total_gb"] > 0
-        ]
-        avg_u = statistics.mean(utils)
-        std_u = statistics.stdev(utils) if len(utils) > 1 else 0.0
-        avg_vram = statistics.mean(vram_ratios) if vram_ratios else 0.0
-
-        if avg_vram > 0.35 and avg_u < 35.0:
-            return {
-                "status": "io_bottleneck",
-                "message": f"GPU 利用率偏低 ({avg_u:.0f}%) 但显存已占 {avg_vram*100:.0f}% — 可能存在 DataLoader / Drive IO / CPU 预处理瓶颈",
-            }
-        if avg_vram > 0.30 and std_u > 28.0:
-            return {
-                "status": "sawtooth",
-                "message": f"GPU 利用率剧烈锯齿波动 (均值 {avg_u:.0f}%, σ={std_u:.0f}%) — 建议增大 num_workers 或开启 pin_memory/prefetch",
-            }
+            return {"status": "ok"}
+        utils = [t["gpu_util"] for t in recent if t["gpu_util"] is not None]
+        ratios = [t["vram_used_gb"] / t["vram_total_gb"] for t in recent if t["vram_total_gb"] > 0]
+        avg_vram = statistics.mean(ratios) if ratios else 0.0
+        result = {"status": "healthy", "vram_pct": round(avg_vram * 100)}
+        if len(utils) >= 4:
+            avg, std = statistics.mean(utils), statistics.stdev(utils)
+            result.update(avg_util=round(avg), std_util=round(std))
+            if avg_vram > 0.35 and avg < 35:
+                return {**result, "status": "io_bottleneck"}
+            if avg_vram > 0.30 and std > 28:
+                return {**result, "status": "sawtooth"}
         if avg_vram > 0.92:
-            return {
-                "status": "vram_high",
-                "message": f"显存占用接近上限 ({avg_vram*100:.0f}%) — 注意 OOM 风险，可开启 gradient checkpointing",
-            }
-        return {"status": "healthy", "message": f"GPU 负载平稳 (均值 {avg_u:.0f}%, 显存 {avg_vram*100:.0f}%)"}
+            result["status"] = "vram_high"
+        return result
 
     def get_recent_telemetry(self, limit: int = 80, ws_name: str | None = None) -> dict[str, Any]:
         with self._lock:
-            ws = ws_name or self.active_workspace
-            conn = self._get_conn(ws)
-            rows = conn.execute("SELECT * FROM hardware_ticks ORDER BY ts DESC LIMIT ?", (limit,)).fetchall()
-            ticks = [dict(r) for r in reversed(rows)]
-            return {"ok": True, "ticks": ticks, "diagnosis": self._diagnose_bottleneck()}
+            limit = max(0, limit)
+            ticks = self._recent_ticks(self._get_conn(ws_name), max(limit, 60))
+            return {"ok": True, "ticks": ticks[-limit:] if limit else [], "diagnosis": self._diagnose_bottleneck(ticks[-60:])}
 
     # ---- Alerts ----
 
@@ -2959,6 +2961,16 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
                     art_root = (store.workspace_dir(ws_name) / "artifacts").resolve()
                     target = (art_root / bucket / rel).resolve()
                     if str(target).startswith(str(art_root)):
+                        if target.name == "config.json" and target.is_file() and target.parent.parent == art_root:
+                            try:
+                                doc = json.loads(target.read_text(encoding="utf-8"))
+                            except (OSError, ValueError):
+                                self._send_json({"ok": False, "error": "Cannot read config.json. Check the artifact."}, 422)
+                                return
+                            if isinstance(doc, dict) and "config" in doc:
+                                doc["config"] = _public_run_config(doc["config"])
+                                self._send_json(doc)
+                                return
                         self._send_file(target)
                         return
                 self._send_json({"ok": False, "error": "Artifact not found"}, 404)

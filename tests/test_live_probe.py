@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import base64
 import json
+import os
+import runpy
 import struct
+import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -489,3 +493,250 @@ def test_probe_http_endpoints_manual_dir_attach_ignore_and_origin_guard(tmp_path
         store.stop_probe()
         httpd.shutdown()
         httpd.server_close()
+
+
+
+def _probe(tmp_path):
+    store = research_server.ResearchStore(tmp_path)
+    store.webhook_url = ""
+    fake = FakeRemoteHost()
+    path = "/workspace/metrics.csv"
+    fake.files[path] = b"step,loss\n1,0.9\n"
+    fake.processes = [{
+        "pid": 12345, "process_start": "123", "category": "training", "short_name": "train.py",
+        "best_artifact": {"path": path, "kind": "csv", "score": 120},
+    }]
+    mgr = store.get_probe_manager()
+    mgr.deps = live_probe.ProbeDeps(lambda: ["lab"], fake.handle_python, lambda: fake.now_ts)
+    return mgr, fake, path
+
+
+def test_probe_telemetry_and_attach_lock_order(tmp_path, monkeypatch):
+    mgr, _, path = _probe(tmp_path)
+    barrier = threading.Barrier(2, timeout=4)
+    results = []
+
+    def synchronized(fn):
+        def run(*args, **kwargs):
+            barrier.wait()
+            return fn(*args, **kwargs)
+        return run
+
+    monkeypatch.setattr(mgr, "note_active_host", synchronized(mgr.note_active_host))
+    monkeypatch.setattr(mgr.store, "create_run", synchronized(mgr.store.create_run))
+    workers = [
+        threading.Thread(target=lambda: results.append(mgr.store.record_telemetry({"host": "lab", "source": "ssh"})), daemon=True),
+        threading.Thread(target=lambda: results.append(mgr.attach_watcher(host="lab", remote_path=path)), daemon=True),
+    ]
+    for thread in workers:
+        thread.start()
+    for thread in workers:
+        thread.join(5)
+        assert not thread.is_alive()
+    assert len(results) == 2
+
+
+def test_probe_redacts_arguments_logs_and_legacy_state(tmp_path):
+    mgr, fake, path = _probe(tmp_path)
+    marker = "SYNTHETIC_PRIVATE_VALUE"
+    command = f"python train.py --hub_token {marker}"
+    fake.processes[0]["cmd"] = command
+    scan = mgr.scan_all_connected()
+    run_id = scan["watchers"][0]["run_id"]
+    assert marker not in str(scan)
+    assert marker not in str(mgr.store.get_run(run_id))
+    fake.tmux_text = f"{command}\nAPI_KEY={marker}\nstep=5 loss=1.0\n"
+    mgr.attach_watcher(host="lab", remote_path="demo:0.0", artifact_kind="tmux_pane")
+    assert marker not in str(mgr.get_status())
+    for file in tmp_path.rglob("*.json"):
+        assert marker not in file.read_text()
+    state_file = mgr._state_file("default")
+    state = json.loads(state_file.read_text())
+    state["watchers"][0].update(cmd=command, tail_lines=[command], last_error=command)
+    state_file.write_text(json.dumps(state))
+    mgr._ws_states.clear()
+    assert marker not in str(mgr.get_status())
+    mgr.update_config(auto_track=False)
+    assert marker not in state_file.read_text()
+    legacy = mgr.store.create_run({"config": {"probe_host": "lab", "probe_path": path, "command": command}})
+    assert "command" not in legacy["config"]
+
+
+def test_delete_and_detach_during_poll(tmp_path):
+    for action in ("delete", "pause"):
+        mgr, fake, path = _probe(tmp_path / action)
+        w = mgr.scan_all_connected()["watchers"][0]
+        fake.files[path] += b"2,0.4\n"
+
+        def delayed(*args, fake=fake, mgr=mgr, action=action, w=w):
+            result = fake.handle_python(*args)
+            if action == "delete":
+                assert mgr.store.delete_run(w["run_id"])
+            else:
+                mgr.detach_watcher(w["id"])
+            return result
+
+        mgr.deps.run_remote_python = delayed
+        assert not mgr.poll_watcher(w["id"])["ok"]
+        mgr.deps.run_remote_python = fake.handle_python
+        assert not mgr.scan_host("lab")["auto_attached"]
+        run = mgr.store.get_run(w["run_id"])
+        if action == "delete":
+            assert run is None
+            assert mgr.store.commit_probe(w["run_id"], [], [], ws_name="default", status=None) is None
+        else:
+            assert run["summary_metrics"]["loss"] == 0.9
+            resumed = mgr.attach_watcher(host="lab", pid=12345)["watcher"]
+            assert resumed["run_id"] == w["run_id"] and resumed["points_ingested"] == 2
+
+
+def test_finished_run_never_reused_for_new_pid_or_recycled_pid(tmp_path):
+    for pid in (12345, 12346):
+        mgr, fake, path = _probe(tmp_path / str(pid))
+        old = mgr.scan_all_connected()["watchers"][0]
+        fake.alive_pids.discard(12345)
+        mgr.poll_watcher(old["id"])
+        assert mgr.poll_watcher(old["id"])["finished"] == "done"
+        fake.processes[0].update(pid=pid, process_start="456")
+        fake.alive_pids.add(pid)
+        fake.files[path] = b"step,loss\n1,0.2\n"
+        new = mgr.scan_all_connected()["watchers"][0]
+        assert new["run_id"] != old["run_id"] and new["points_ingested"] == 1
+        assert mgr.store.get_run(old["run_id"])["summary_metrics"]["loss"] == 0.9
+        assert mgr.store.get_run(new["run_id"])["summary_metrics"]["loss"] == 0.2
+        assert mgr.store.get_run(new["run_id"])["status"] == "running"
+
+
+def test_discover_prefers_live_fd_and_rejects_stale_file(tmp_path, monkeypatch, capsys):
+    import io
+    log = tmp_path / "train.log"
+    log.write_text("loss=0.8\n")
+    old = tmp_path / "events.out.tfevents.old"
+    old.write_bytes(b"old")
+    os.utime(old, (time.time() - 7200,) * 2)
+    recent = tmp_path / "events.out.tfevents.other"
+    recent.write_bytes(b"other")
+    realpath, listdir, readlink = os.path.realpath, os.listdir, os.readlink
+
+    def fake_run(args, **kwargs):
+        gpu = "id,12345,123,train.py" if "compute-apps" in args[1] else "0,id,A100,90,110,120"
+        output = {"nvidia-smi": gpu, "ps": "12345 demo 60 pts/0 1"}
+        return subprocess.CompletedProcess(args, 0, stdout=output.get(args[0], ""))
+
+    script = tmp_path / "discover.py"
+    script.write_text(live_probe._REMOTE_DISCOVER_PY)
+    monkeypatch.setattr(sys, "stdin", io.StringIO("{}"))
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(os.path, "realpath", lambda x, **kw: str(tmp_path) if x == "/proc/12345/cwd" else realpath(x, **kw))
+    monkeypatch.setattr(os, "listdir", lambda x: ["1"] if x == "/proc/12345/fd" else listdir(x))
+    monkeypatch.setattr(os, "readlink", lambda x: str(log) if x == "/proc/12345/fd/1" else readlink(x))
+    runpy.run_path(str(script))
+    proc = json.loads(capsys.readouterr().out)["processes"][0]
+    assert proc["best_artifact"]["path"] == str(log.resolve())
+    assert str(old.resolve()) not in str(proc["artifacts"])
+    assert len(proc["artifacts"]) == 2
+    assert "cmd" not in proc
+
+
+def _local_reader(host, script, request, timeout):
+    assert script == live_probe._REMOTE_READ_PY
+    output = subprocess.check_output([sys.executable, "-I", "-c", script], input=json.dumps(request).encode(), timeout=timeout)
+    return json.loads(output)
+
+
+def test_embedded_reader_large_records_and_replacement(tmp_path):
+    mgr, _, _ = _probe(tmp_path)
+    mgr.deps.run_remote_python = _local_reader
+    payload = b"\x22" + _varint(512000) + b"x" * 512000
+    large = struct.pack("<QI", len(payload), 0) + payload + bytes(4)
+    before = _make_tfevents_v1([(1, "loss", 0.75)])
+    after = _make_tfevents_v1([(2, "loss", 0.25)])
+    records = {
+        "events.out.tfevents.test": before + large + after,
+        "metrics.jsonl": b'{"loss":0.75,"text":"' + b"x" * 300000 + b'"}\n{"loss":0.25}\n',
+    }
+    for name, data in records.items():
+        path = tmp_path / name
+        path.write_bytes(data)
+        w = mgr.attach_watcher(host="lab", remote_path=str(path))["watcher"]
+        assert w["points_ingested"] == 2
+        assert mgr.store.get_run(w["run_id"])["summary_metrics"]["loss"] == 0.25
+        assert mgr.poll_watcher(w["id"])["ingested"] == 0
+        replacement = tmp_path / "next"
+        replacement.write_bytes(data)
+        replacement.replace(path)
+        assert mgr.poll_watcher(w["id"])["finished"] == "done"
+        assert mgr.attach_watcher(host="lab", remote_path=str(path))["watcher"]["run_id"] != w["run_id"]
+
+
+def test_embedded_reader_large_trainer_state_and_retry(tmp_path):
+    mgr, _, _ = _probe(tmp_path)
+    mgr.deps.run_remote_python = _local_reader
+    path = tmp_path / "trainer_state.json"
+    path.write_text('{"log_history":[')
+    w = mgr.attach_watcher(host="lab", remote_path=str(path))["watcher"]
+    assert w["last_error"] and w["points_ingested"] == 0
+    history = [{"step": i, "loss": i, "text": "x" * 1024} for i in range(2200)]
+    path.write_text(json.dumps({"log_history": history}))
+    assert path.stat().st_size > live_probe.MAX_WHOLE_FILE_BYTES
+    first = mgr.poll_watcher(w["id"])
+    assert first["has_more"]
+    second = mgr.poll_watcher(w["id"])
+    assert first["ingested"] + second["ingested"] == len(history)
+    assert mgr.poll_watcher(w["id"])["ingested"] == 0
+    assert mgr.store.get_run(w["run_id"])["summary_metrics"]["loss"] == 2199
+    history.append({"step": 2200, "loss": 0.2})
+    path.write_text(json.dumps({"log_history": history}))
+    assert mgr.poll_watcher(w["id"])["ingested"] == 1
+
+
+
+def test_incomplete_frame_reports_stall_and_recovers(tmp_path):
+    mgr, _, _ = _probe(tmp_path)
+    mgr.deps.run_remote_python = _local_reader
+    path = tmp_path / "events.out.tfevents.partial"
+    frame = _make_tfevents_v1([(3, "loss", 0.75)])
+    path.write_bytes(frame[:-3])
+    w = mgr.attach_watcher(host="lab", remote_path=str(path))["watcher"]
+    mgr.poll_watcher(w["id"])
+    stalled = mgr.poll_watcher(w["id"])
+    assert not stalled["ok"] and "Incomplete TensorBoard" in stalled["error"]
+    with path.open("ab") as stream:
+        stream.write(frame[-3:])
+    assert mgr.poll_watcher(w["id"])["ingested"] == 1
+    assert not mgr.get_status()["watchers"][0]["last_error"]
+
+
+def test_ambiguous_artifact_requires_manual_choice(tmp_path):
+    mgr, fake, path = _probe(tmp_path)
+    fake.processes[0]["ambiguous"] = True
+    scan = mgr.scan_all_connected()
+    assert not scan["watchers"] and len(scan["candidates"]) == 1
+    attached = mgr.attach_watcher(host="lab", pid=12345, remote_path=path)
+    assert attached["watcher"]["points_ingested"] == 1
+    mgr.detach_watcher(attached["watcher"]["id"], mark_done=True)
+    fake.processes[0]["ambiguous"] = False
+    assert not mgr.scan_host("lab")["auto_attached"]
+    fake.processes[0]["process_start"] = "789"
+    assert mgr.scan_host("lab")["auto_attached"]
+
+
+def test_legacy_probe_config_download_masks_command_without_modifying_artifact(tmp_path):
+    server, store = research_server.create_server(port=0, workspace_root=tmp_path)
+    run = store.create_run({"config": {"probe_host": "lab", "probe_path": "metrics.csv", "command": "private"}})
+    path = store.workspace_dir() / "artifacts" / run["id"] / "config.json"
+    original = path.read_bytes()
+    assert b"private" in original
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_port}"
+        for route in (f"/artifacts/default/{run['id']}/config.json", f"/api/runs/{run['id']}"):
+            with urllib.request.urlopen(base + route, timeout=3) as response:
+                data = response.read()
+            assert b"private" not in data and b"metrics.csv" in data
+        assert path.read_bytes() == original
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(2)
