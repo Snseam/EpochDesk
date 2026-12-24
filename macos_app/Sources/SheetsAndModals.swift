@@ -727,7 +727,7 @@ struct HFModelDetailMacOverlayView: View {
                             .padding(.vertical, 6)
                     } else {
                         ScrollView(.vertical, showsIndicators: true) {
-                            VStack(spacing: 4) {
+                            LazyVStack(spacing: 4) {
                                 ForEach(d.weight_files) { wf in
                                     let isCurPat = vm.customIncludePatternInput == wf.filename
                                     HStack(spacing: 8) {

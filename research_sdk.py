@@ -17,25 +17,126 @@ from __future__ import annotations
 import argparse
 import atexit
 import base64
+import gzip
+import http.client
+import io
 import json
 import math
 import os
 import platform
 import queue
 import random
+import re
 import socket
+import ssl
 import subprocess
 import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+import weakref
 from pathlib import Path
 from typing import Any
 
 
 DEFAULT_SERVER_URL = os.environ.get("EPOCHDESK_RESEARCH_URL", "http://127.0.0.1:8790").rstrip("/")
 SPOOL_DIR = Path(os.path.expanduser("~/.epochdesk_lab_spool"))
+
+_ORIG_URLOPEN = urllib.request.urlopen
+_TLS_HTTP = threading.local()
+_SDK_HOLDERS: weakref.WeakSet[Any] = weakref.WeakSet()
+_SDK_HOLDERS_LOCK = threading.Lock()
+_SSL_CTX: ssl.SSLContext | None = None
+
+
+def _close_conns_dict(conns: dict[Any, http.client.HTTPConnection]) -> None:
+    for conn in list(conns.values()):
+        try:
+            conn.close()
+        except Exception:
+            pass
+    conns.clear()
+
+
+class _ConnPoolHolder:
+    def __init__(self) -> None:
+        self.conns: dict[tuple[str, str, int], http.client.HTTPConnection] = {}
+        weakref.finalize(self, _close_conns_dict, self.conns)
+
+
+def _close_all_sdk_conns() -> None:
+    with _SDK_HOLDERS_LOCK:
+        holders = list(_SDK_HOLDERS)
+    for holder in holders:
+        _close_conns_dict(holder.conns)
+
+
+atexit.register(_close_all_sdk_conns)
+
+
+def _get_ssl_context() -> ssl.SSLContext:
+    global _SSL_CTX
+    if _SSL_CTX is None:
+        _SSL_CTX = ssl.create_default_context()
+    return _SSL_CTX
+
+
+def _get_sdk_conns() -> dict[tuple[str, str, int], http.client.HTTPConnection]:
+    holder: _ConnPoolHolder | None = getattr(_TLS_HTTP, "holder", None)
+    if holder is None:
+        holder = _ConnPoolHolder()
+        _TLS_HTTP.holder = holder
+        with _SDK_HOLDERS_LOCK:
+            _SDK_HOLDERS.add(holder)
+    return holder.conns
+
+
+def _get_pooled_conn(scheme: str, host: str, port: int, timeout: float) -> http.client.HTTPConnection:
+    conns = _get_sdk_conns()
+    key = (scheme, host, port)
+    conn = conns.get(key)
+    if conn is not None:
+        conn.timeout = timeout
+        if conn.sock is not None:
+            try:
+                conn.sock.settimeout(timeout)
+            except OSError:
+                conns.pop(key, None)
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                conn = None
+    if conn is None:
+        if scheme == "https":
+            conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=_get_ssl_context())
+        else:
+            conn = http.client.HTTPConnection(host, port, timeout=timeout)
+        conns[key] = conn
+    return conn
+
+
+def _drop_pooled_conn(scheme: str, host: str, port: int) -> None:
+    holder: _ConnPoolHolder | None = getattr(_TLS_HTTP, "holder", None)
+    if holder is not None:
+        conn = holder.conns.pop((scheme, host, port), None)
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _http_json_urllib(url: str, method: str, data: bytes | None, headers: dict[str, str], timeout: float) -> dict[str, Any]:
+    req_headers = {k: v for k, v in headers.items() if k.lower() != "connection"}
+    req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read()
+        if (resp.headers.get("Content-Encoding") or "").lower() == "gzip" and raw:
+            raw = gzip.decompress(raw)
+        return json.loads(raw.decode("utf-8"))
 
 
 def _http_json(
@@ -47,15 +148,68 @@ def _http_json(
     *,
     workspace: str = "",
 ) -> dict[str, Any]:
-    data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
-    headers = {"Content-Type": "application/json"}
+    data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8") if payload is not None else None
+    headers = {
+        "Content-Type": "application/json",
+        "Accept-Encoding": "gzip",
+        "Connection": "keep-alive",
+    }
     if token:
         headers["Authorization"] = f"Bearer {token}"
     if workspace:
         headers["X-EpochDesk-Workspace"] = workspace
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+
+    parsed = urllib.parse.urlparse(url)
+    scheme = (parsed.scheme or "http").lower()
+    upper_method = method.upper()
+    if urllib.request.urlopen is not _ORIG_URLOPEN or scheme not in ("http", "https") or urllib.request.getproxies():
+        return _http_json_urllib(url, upper_method, data, headers, timeout)
+
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port or (443 if scheme == "https" else 80)
+    target = parsed.path or "/"
+    if parsed.query:
+        target = f"{target}?{parsed.query}"
+
+    last_exc: Exception | None = None
+    for attempt in range(2):
+        conn = _get_pooled_conn(scheme, host, port, timeout)
+        reused = conn.sock is not None
+        try:
+            conn.request(upper_method, target, body=data, headers=headers)
+            resp = conn.getresponse()
+            raw = resp.read()
+            status = resp.status
+            enc = (resp.getheader("Content-Encoding") or "").lower()
+            if enc == "gzip" and raw:
+                raw = gzip.decompress(raw)
+            if (resp.getheader("Connection") or "").lower() == "close":
+                _drop_pooled_conn(scheme, host, port)
+            if status in (301, 302, 303, 307, 308):
+                return _http_json_urllib(url, upper_method, data, headers, timeout)
+            if status >= 400:
+                _drop_pooled_conn(scheme, host, port)
+                raise urllib.error.HTTPError(url, status, resp.reason, resp.headers, io.BytesIO(raw))
+            return json.loads(raw.decode("utf-8"))
+        except (
+            http.client.RemoteDisconnected,
+            http.client.BadStatusLine,
+            http.client.CannotSendRequest,
+            BrokenPipeError,
+            ConnectionResetError,
+        ) as exc:
+            _drop_pooled_conn(scheme, host, port)
+            last_exc = exc
+            if attempt == 0 and (reused or upper_method in ("GET", "HEAD", "OPTIONS")):
+                continue
+            raise
+        except urllib.error.HTTPError:
+            raise
+        except Exception:
+            _drop_pooled_conn(scheme, host, port)
+            raise
+    assert last_exc is not None
+    raise last_exc
 
 
 def capture_git_info(cwd: str | None = None) -> dict[str, Any]:
@@ -98,16 +252,17 @@ def capture_env_fingerprint() -> dict[str, Any]:
         "arch": platform.machine(),
         "hostname": socket.gethostname(),
     }
-    try:
-        import torch  # type: ignore
-
-        env["pytorch"] = getattr(torch, "__version__", "")
-        env["cuda"] = getattr(torch.version, "cuda", "") or ""
-        if torch.cuda.is_available():
-            env["gpu_name"] = torch.cuda.get_device_name(0)
-            env["gpu_count"] = torch.cuda.device_count()
-    except Exception:
-        pass
+    # Only inspect torch when already loaded by the training script to avoid 1-3s cold import & 300MB+ RAM.
+    torch = sys.modules.get("torch")
+    if torch is not None:
+        try:
+            env["pytorch"] = getattr(torch, "__version__", "")
+            env["cuda"] = getattr(getattr(torch, "version", None), "cuda", "") or ""
+            if torch.cuda.is_available():
+                env["gpu_name"] = torch.cuda.get_device_name(0)
+                env["gpu_count"] = torch.cuda.device_count()
+        except Exception:
+            pass
     return env
 
 
@@ -185,8 +340,10 @@ class Run:
         self._step = 0
         self._closed = False
         self._queue: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=4096)
+        self._spool_lock = threading.Lock()
         self._stop_evt = threading.Event()
         self.offline = False
+        self._offline_until = 0.0
         self._crash_reason = ""
 
         git_info = capture_git_info() if capture_git else {"git_commit": "", "git_dirty": False, "git_diff": ""}
@@ -267,34 +424,57 @@ class Run:
 
     def _spool(self, record: dict[str, Any]) -> None:
         try:
-            SPOOL_DIR.mkdir(parents=True, exist_ok=True)
-            p = SPOOL_DIR / f"{self.id}.jsonl"
-            with p.open("a", encoding="utf-8") as f:
-                f.write(json.dumps({**record, "workspace": self.project}, ensure_ascii=False) + "\n")
+            with self._spool_lock:
+                SPOOL_DIR.mkdir(parents=True, exist_ok=True)
+                p = SPOOL_DIR / f"{self.id}.jsonl"
+                with p.open("a", encoding="utf-8") as f:
+                    f.write(json.dumps({**record, "workspace": self.project}, ensure_ascii=False) + "\n")
         except Exception:
             pass
 
     def _flush_loop(self) -> None:
         batch: list[dict[str, Any]] = []
-        last_flush = time.time()
-        while not self._stop_evt.is_set() or not self._queue.empty():
-            try:
-                item = self._queue.get(timeout=0.25)
-                batch.append(item)
-            except queue.Empty:
-                pass
-            now = time.time()
-            if batch and (len(batch) >= 32 or (now - last_flush) >= 0.6 or self._stop_evt.is_set()):
+        last_flush = time.monotonic()
+        while not self._stop_evt.is_set() or not self._queue.empty() or batch:
+            stopping = self._stop_evt.is_set()
+            if stopping:
+                while len(batch) < 256:
+                    try:
+                        batch.append(self._queue.get_nowait())
+                    except queue.Empty:
+                        break
+            else:
+                timeout = 0.5 if not batch else max(0.05, 0.6 - (time.monotonic() - last_flush))
+                try:
+                    item = self._queue.get(timeout=timeout)
+                    batch.append(item)
+                    # Drain any immediately buffered items into the same HTTP batch (fixes 1-item-per-POST shutdown drain).
+                    while len(batch) < 256:
+                        try:
+                            batch.append(self._queue.get_nowait())
+                        except queue.Empty:
+                            break
+                except queue.Empty:
+                    pass
+            now = time.monotonic()
+            if batch and (len(batch) >= 64 or (now - last_flush) >= 0.6 or stopping or self._stop_evt.is_set()):
                 self._send_metrics_batch(batch)
                 batch = []
                 last_flush = now
 
     def _send_metrics_batch(self, batch: list[dict[str, Any]]) -> None:
+        now = time.monotonic()
+        if self.offline and now < self._offline_until:
+            self._spool({"op": "metrics", "run_id": self.id, "items": batch})
+            return
         try:
-            self._request(f"/api/runs/{self.id}/metrics", "POST", {"items": batch}, timeout=6.0)
+            req_timeout = 2.0 if self._stop_evt.is_set() else 6.0
+            self._request(f"/api/runs/{self.id}/metrics", "POST", {"items": batch}, timeout=req_timeout)
             self.offline = False
+            self._offline_until = 0.0
         except Exception:
             self.offline = True
+            self._offline_until = now + 5.0
             self._spool({"op": "metrics", "run_id": self.id, "items": batch})
 
     def log(
@@ -323,7 +503,7 @@ class Run:
         try:
             self._queue.put_nowait(item)
         except queue.Full:
-            self._send_metrics_batch([item])
+            self._spool({"op": "metrics", "run_id": self.id, "items": [item]})
 
     def log_benchmark(self, suite: str, scores: dict[str, Any], meta: dict[str, Any] | None = None) -> None:
         payload = {"suite": suite, "scores": scores, "meta": meta or {}}
@@ -405,6 +585,7 @@ class Run:
         if self._closed:
             return
         self._closed = True
+        atexit.unregister(self._atexit_flush)
         self._stop_evt.set()
         self._worker.join(timeout=5.0)
         patch: dict[str, Any] = {
@@ -480,6 +661,39 @@ def finish(**kwargs: Any) -> None:
 # Zero-Code-Change Wrapper (`python research_sdk.py wrap -- python train.py`)
 # ---------------------------------------------------------------------------
 
+_WRAP_METRIC_RE = re.compile(
+    r"\b(loss|train_loss|val_loss|eval_loss|lr|learning_rate|acc|accuracy|val_acc|grad_norm|"
+    r"reward|reward_total|kl|kl_div|bpb|val_bpb|ppl|perplexity|fid|clip|lpips|tokens_per_sec|"
+    r"tok_s|mfu|throughput|latency_ms)\s*[:=]\s*([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)",
+    re.IGNORECASE,
+)
+_WRAP_STEP_RE = re.compile(r"\b(?:step|iter|iteration|global_step)\s*[:=/]?\s*(\d+)", re.IGNORECASE)
+_WRAP_EPOCH_RE = re.compile(r"\bepoch\s*[:=/]?\s*([-+]?\d*\.?\d+)", re.IGNORECASE)
+_WRAP_OOM_RE = re.compile(r"(CUDA out of memory|OutOfMemoryError|RuntimeError:.*memory)", re.IGNORECASE)
+_WRAP_NAN_RE = re.compile(r"\b(?:loss|grad_norm)\s*[:=]\s*(nan|inf|-inf)\b", re.IGNORECASE)
+
+
+def _parse_wrap_line(line: str) -> tuple[dict[str, float], int | None, float | None, str | None]:
+    metrics: dict[str, float] = {}
+    for m in _WRAP_METRIC_RE.finditer(line):
+        try:
+            v = float(m.group(2))
+            if math.isfinite(v):
+                metrics[m.group(1).lower()] = v
+        except ValueError:
+            pass
+    step_m = _WRAP_STEP_RE.search(line)
+    step = int(step_m.group(1)) if step_m else None
+    ep_m = _WRAP_EPOCH_RE.search(line)
+    epoch = float(ep_m.group(1)) if ep_m else None
+    alert_kind = None
+    if _WRAP_OOM_RE.search(line):
+        alert_kind = "oom"
+    elif _WRAP_NAN_RE.search(line):
+        alert_kind = "nan"
+    return metrics, step, epoch, alert_kind
+
+
 def wrap_command(
     cmd: list[str],
     *,
@@ -509,16 +723,38 @@ def wrap_command(
     )
     assert proc.stdout is not None
     last_lines: list[str] = []
+    auto_step = 0
     for line in proc.stdout:
         sys.stdout.write(line)
         sys.stdout.flush()
         last_lines.append(line.rstrip())
         if len(last_lines) > 20:
             last_lines = last_lines[-20:]
-        try:
-            run._request("/api/ingest/stdout", "POST", {"run_id": run.id, "line": line}, timeout=2.0)
-        except Exception:
-            pass
+        # Parse locally & enqueue into async batcher so high-rate stdout never blocks training.
+        metrics, step, epoch, alert_kind = _parse_wrap_line(line)
+        if alert_kind:
+            try:
+                run._request(
+                    "/api/alerts",
+                    "POST",
+                    {
+                        "level": "error",
+                        "kind": alert_kind,
+                        "title": f"{alert_kind.upper()} detected in {run.id}",
+                        "body": line.strip()[:300],
+                        "run_id": run.id,
+                    },
+                    timeout=2.0,
+                )
+            except Exception:
+                pass
+        if metrics:
+            if step is None:
+                auto_step += 1
+                step = auto_step
+            else:
+                auto_step = step
+            run.log(metrics, step=step, epoch=epoch or 0.0)
     rc = proc.wait()
     if rc == 0:
         run.finish(status="done", summary=f"Wrapped command exited 0: {' '.join(cmd)[:80]}")
@@ -858,13 +1094,42 @@ def sync_spool(server_url: str = DEFAULT_SERVER_URL, token: str = "") -> dict[st
     files = sorted(SPOOL_DIR.glob("*.jsonl")) if SPOOL_DIR.is_dir() else []
     replayed = 0
     pending: dict[str, str] = {}
+    base = server_url.rstrip("/")
     for path in files:
         lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
         done = 0
         try:
-            for ln in lines:
-                _replay_spool_record(server_url.rstrip("/"), token, json.loads(ln), path.stem)
-                done += 1
+            i = 0
+            n_lines = len(lines)
+            while i < n_lines:
+                rec = json.loads(lines[i])
+                if rec.get("op") == "metrics":
+                    # Coalesce consecutive metrics records for the same (workspace, run_id)
+                    ws = str(rec.get("workspace") or "")
+                    rid = str(rec.get("run_id") or path.stem)
+                    merged_items = list(rec.get("items") or [])
+                    j = i + 1
+                    while j < n_lines and len(merged_items) < 512:
+                        try:
+                            nxt = json.loads(lines[j])
+                        except json.JSONDecodeError:
+                            break
+                        if (
+                            nxt.get("op") == "metrics"
+                            and str(nxt.get("workspace") or "") == ws
+                            and str(nxt.get("run_id") or path.stem) == rid
+                        ):
+                            merged_items.extend(nxt.get("items") or [])
+                            j += 1
+                        else:
+                            break
+                    _replay_spool_record(base, token, {"op": "metrics", "run_id": rid, "workspace": ws, "items": merged_items}, path.stem)
+                    done = j
+                    i = j
+                else:
+                    _replay_spool_record(base, token, rec, path.stem)
+                    done = i + 1
+                    i += 1
         except Exception as exc:
             pending[path.name] = f"{type(exc).__name__}: {exc}"
         replayed += done

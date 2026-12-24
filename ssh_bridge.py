@@ -31,6 +31,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -50,7 +51,15 @@ FORWARDS_STATE_FILE = APP_SUPPORT_DIR / "ssh_forwards.json"
 CONTROL_DIR = Path(os.environ.get("EPOCHDESK_SSH_CTL_DIR", "/tmp/epochdesk_ssh_ctl"))
 
 
+_ENSURED_DIRS: set[tuple[Path, Path, Path]] = set()
+_HOSTS_CACHE_LOCK = threading.Lock()
+_HOSTS_CACHE: tuple[tuple[Any, ...], list[dict[str, Any]]] | None = None
+
+
 def _ensure_dirs() -> None:
+    key = (CONFIG_DIR, APP_SUPPORT_DIR, CONTROL_DIR)
+    if key in _ENSURED_DIRS and CONFIG_DIR.is_dir() and APP_SUPPORT_DIR.is_dir() and CONTROL_DIR.is_dir():
+        return
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     APP_SUPPORT_DIR.mkdir(parents=True, exist_ok=True)
     CONTROL_DIR.mkdir(parents=True, exist_ok=True)
@@ -58,6 +67,7 @@ def _ensure_dirs() -> None:
         os.chmod(CONTROL_DIR, 0o700)
     except OSError:
         pass
+    _ENSURED_DIRS.add(key)
 
 
 def _json_out(payload: dict[str, Any], exit_code: int = 0) -> int:
@@ -161,14 +171,21 @@ def _parse_ssh_config_line(raw: str) -> tuple[str, str] | None:
     return key, val
 
 
-def _expand_ssh_config_includes(val: str, base_dir: Path, visited: set[Path]) -> list[dict[str, Any]]:
+def _expand_ssh_config_includes(
+    val: str,
+    base_dir: Path,
+    visited: set[Path],
+    include_patterns: list[str] | None = None,
+) -> list[dict[str, Any]]:
     hosts: list[dict[str, Any]] = []
     for pattern in val.split():
         inc_pattern = os.path.expanduser(pattern)
         if not os.path.isabs(inc_pattern):
             inc_pattern = str(base_dir / inc_pattern)
+        if include_patterns is not None:
+            include_patterns.append(inc_pattern)
         for matched in sorted(glob.glob(inc_pattern)):
-            hosts.extend(_parse_ssh_config_file(Path(matched), visited))
+            hosts.extend(_parse_ssh_config_file(Path(matched), visited, include_patterns))
     return hosts
 
 
@@ -186,7 +203,11 @@ def _read_unvisited_ssh_config_lines(path: Path, visited: set[Path]) -> tuple[Pa
         return None, []
 
 
-def _parse_ssh_config_file(path: Path, visited: set[Path] | None = None) -> list[dict[str, Any]]:
+def _parse_ssh_config_file(
+    path: Path,
+    visited: set[Path] | None = None,
+    include_patterns: list[str] | None = None,
+) -> list[dict[str, Any]]:
     seen = set() if visited is None else visited
     resolved, lines = _read_unvisited_ssh_config_lines(path, seen)
     if resolved is None:
@@ -206,7 +227,7 @@ def _parse_ssh_config_file(path: Path, visited: set[Path] | None = None) -> list
             current_aliases = [a for a in val.split() if a] if key == "host" else []
             current_attrs = {}
             if key == "include":
-                hosts.extend(_expand_ssh_config_includes(val, resolved.parent, seen))
+                hosts.extend(_expand_ssh_config_includes(val, resolved.parent, seen, include_patterns))
         elif current_aliases and key not in current_attrs:
             current_attrs[key] = val
 
@@ -230,14 +251,48 @@ def load_custom_hosts() -> dict[str, dict[str, Any]]:
 
 
 def save_custom_hosts(hosts_map: dict[str, dict[str, Any]]) -> None:
+    global _HOSTS_CACHE
     _ensure_dirs()
     ordered = sorted(hosts_map.values(), key=lambda x: str(x.get("alias", "")).lower())
     CUSTOM_HOSTS_FILE.write_text(json.dumps(ordered, ensure_ascii=False, indent=2), encoding="utf-8")
+    with _HOSTS_CACHE_LOCK:
+        _HOSTS_CACHE = None
+
+
+def _file_sig(path: Path) -> tuple[str, int, int, int]:
+    try:
+        expanded = path.expanduser()
+        st = expanded.stat()
+        return (str(expanded), st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (str(path), -1, -1, -1)
+
+
+def _compute_hosts_cache_key(
+    cfg: Path,
+    include_patterns: tuple[str, ...],
+) -> tuple[Any, ...]:
+    inc_sigs: list[tuple[str, tuple[tuple[str, int, int, int], ...]]] = []
+    for pat in include_patterns:
+        matched_sigs = tuple(_file_sig(Path(m)) for m in sorted(glob.glob(pat)))
+        inc_sigs.append((pat, matched_sigs))
+    return (_file_sig(cfg), _file_sig(CUSTOM_HOSTS_FILE), tuple(inc_sigs))
 
 
 def list_hosts(ssh_config_path: str | None = None) -> list[dict[str, Any]]:
+    global _HOSTS_CACHE
     cfg = Path(ssh_config_path or os.environ.get("EPOCHDESK_SSH_CONFIG", "~/.ssh/config"))
-    parsed = _parse_ssh_config_file(cfg)
+    with _HOSTS_CACHE_LOCK:
+        cached = _HOSTS_CACHE
+    if cached is not None:
+        cached_meta, cached_val = cached
+        cached_patterns: tuple[str, ...] = cached_meta[0]
+        cached_key = cached_meta[1]
+        if _compute_hosts_cache_key(cfg, cached_patterns) == cached_key:
+            return [dict(item) for item in cached_val]
+
+    include_patterns: list[str] = []
+    parsed = _parse_ssh_config_file(cfg, include_patterns=include_patterns)
     custom = load_custom_hosts()
 
     merged: dict[str, dict[str, Any]] = {}
@@ -271,7 +326,12 @@ def list_hosts(ssh_config_path: str | None = None) -> list[dict[str, Any]]:
                 "default_model_dir": str(citem.get("default_model_dir", "") or ""),
             }
 
-    return sorted(merged.values(), key=lambda h: (0 if h.get("source") == "custom" else 1, h["alias"].lower()))
+    ordered = sorted(merged.values(), key=lambda h: (0 if h.get("source") == "custom" else 1, h["alias"].lower()))
+    pat_tuple = tuple(dict.fromkeys(include_patterns))
+    cache_key = _compute_hosts_cache_key(cfg, pat_tuple)
+    with _HOSTS_CACHE_LOCK:
+        _HOSTS_CACHE = ((pat_tuple, cache_key), [dict(item) for item in ordered])
+    return ordered
 
 
 def get_host_spec(alias: str, ssh_config_path: str | None = None) -> dict[str, Any]:
@@ -429,16 +489,19 @@ echo "===HOSTNAME==="
 hostname 2>/dev/null || echo unknown
 echo "===CWD==="
 pwd 2>/dev/null || echo ""
+_GPU_PROCS=""
 echo "===GPUS==="
 if command -v nvidia-smi >/dev/null 2>&1; then
   nvidia-smi --query-gpu=index,uuid,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw --format=csv,noheader,nounits 2>/dev/null || true
+  _GPU_PROCS=$(nvidia-smi --query-compute-apps=gpu_uuid,pid,used_memory,process_name --format=csv,noheader,nounits 2>/dev/null || true)
 fi
 echo "===GPU_PROCS==="
-if command -v nvidia-smi >/dev/null 2>&1; then
-  nvidia-smi --query-compute-apps=gpu_uuid,pid,used_memory,process_name --format=csv,noheader,nounits 2>/dev/null || true
-fi
+[ -n "$_GPU_PROCS" ] && printf '%s\n' "$_GPU_PROCS"
 echo "===PS_USERS==="
-ps -eo pid=,user=,args= 2>/dev/null | head -n 400 || true
+if [ -n "$_GPU_PROCS" ]; then
+  _PIDS=$(printf '%s\n' "$_GPU_PROCS" | awk -F',' 'NF>=2 {gsub(/ /,"",$2); if ($2 ~ /^[0-9]+$/) p = (p ? p "," $2 : $2)} END {print p}')
+  [ -n "$_PIDS" ] && ps -o pid=,user=,args= -p "$_PIDS" 2>/dev/null || true
+fi
 echo "===MEM==="
 free -m 2>/dev/null | awk '/^Mem:/ {print $3, $2}' || true
 echo "===DISK==="
@@ -452,11 +515,48 @@ if command -v squeue >/dev/null 2>&1; then
   squeue --me -h -o "%i	%j	%t	%M	%N" 2>/dev/null || true
 fi
 echo "===CONDA==="
-if command -v conda >/dev/null 2>&1; then
+_FOUND_ENVS=0
+_HAS_CUSTOM_CONDARC=0
+if [ -f "$HOME/.condarc" ] && grep -q "envs_dirs" "$HOME/.condarc" 2>/dev/null; then
+  _HAS_CUSTOM_CONDARC=1
+fi
+if [ "$_HAS_CUSTOM_CONDARC" = "0" ]; then
+  _BASE_PRINTED=0
+  for _cd in "$HOME/miniconda3" "$HOME/anaconda3" "$HOME/miniforge3" "$HOME/mambaforge" "/opt/conda" "${CONDA_PREFIX%/envs/*}"; do
+    if [ -n "$_cd" ] && [ -d "$_cd/envs" ]; then
+      if [ "$_BASE_PRINTED" = "0" ] && [ -d "$_cd/conda-meta" ]; then
+        echo "base"
+        _BASE_PRINTED=1
+      fi
+      for _e in "$_cd/envs"/*/; do
+        [ -d "$_e" ] || continue
+        _en="${_e%/}"
+        echo "${_en##*/}"
+        _FOUND_ENVS=1
+      done
+    fi
+  done
+  if [ -f "$HOME/.conda/environments.txt" ]; then
+    while IFS= read -r _p; do
+      _p="${_p%/}"
+      [ -n "$_p" ] && [ -d "$_p" ] || continue
+      case "$_p" in
+        */envs/*)
+          echo "${_p##*/}"
+          _FOUND_ENVS=1
+          ;;
+        *)
+          if [ "$_BASE_PRINTED" = "0" ] && [ -d "$_p/conda-meta" ]; then
+            echo "base"
+            _BASE_PRINTED=1
+          fi
+          ;;
+      esac
+    done < "$HOME/.conda/environments.txt"
+  fi
+fi
+if [ "$_FOUND_ENVS" = "0" ] && command -v conda >/dev/null 2>&1; then
   conda env list 2>/dev/null | awk '!/^#/ && NF>0 {print $1}' || true
-elif [ -d "$HOME/miniconda3/envs" ] || [ -d "$HOME/anaconda3/envs" ]; then
-  echo "base"
-  ls -1 "$HOME/miniconda3/envs" "$HOME/anaconda3/envs" 2>/dev/null || true
 fi
 echo "===END==="
 """.strip()

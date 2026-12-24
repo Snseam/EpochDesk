@@ -80,6 +80,29 @@ extension StudioViewModel {
         return try? JSONDecoder().decode(MonitorPayload.self, from: data)
     }
 
+    private func monitorServerHTTP(
+        path: String,
+        method: String = "GET",
+        bodyData: Data? = nil,
+        timeoutSec: TimeInterval = 45
+    ) async -> MonitorPayload? {
+        guard researchServerRunning,
+              let url = URL(string: "\(researchServerBaseURL)\(path)") else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.timeoutInterval = timeoutSec
+        if let bodyData {
+            req.httpBody = bodyData
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse,
+              (200...299).contains(http.statusCode) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(MonitorPayload.self, from: data)
+    }
+
     func rescheduleMachineMonitorTimer() {
         stopMachineMonitorPolling()
         guard monitorConfig.enabled else { return }
@@ -90,6 +113,7 @@ extension StudioViewModel {
                 await self.pollMachineMonitor(manual: false)
             }
         }
+        monitorPollTimer?.tolerance = 2.0
     }
 
     func stopMachineMonitorPolling() {
@@ -101,8 +125,12 @@ extension StudioViewModel {
 
     func loadMonitorState() async {
         let startSeq = monitorActionSeq
-        let out = await runMachineMonitorCommand(["state"], timeoutSec: 20)
-        guard let payload = decodeMonitorPayload(from: out) else {
+        var payload = await monitorServerHTTP(path: "/api/monitor/state", method: "GET", timeoutSec: 10)
+        if payload == nil {
+            let out = await runMachineMonitorCommand(["state"], timeoutSec: 20)
+            payload = decodeMonitorPayload(from: out)
+        }
+        guard let payload else {
             rescheduleMachineMonitorTimer()
             return
         }
@@ -123,16 +151,40 @@ extension StudioViewModel {
         let hasWatchedColabProcess = monitorConfig.watched_processes.contains {
             $0.backend == "colab" && $0.alive
         }
-        var args = ["poll"]
-        if isConnected, let colabStatusJSON = buildConnectedColabStatusJSON() {
-            args.append("--colab-status-json=\(colabStatusJSON)")
-            if !hasWatchedColabProcess {
-                args.append("--skip-colab-telemetry")
+        let colabDict = isConnected ? buildConnectedColabStatusDict() : nil
+        let skipColabTelem = (colabDict != nil) && !hasWatchedColabProcess
+
+        var payload: MonitorPayload? = nil
+        if researchServerRunning {
+            var bodyObj: [String: Any] = ["skip_colab_telemetry": skipColabTelem]
+            if let colabDict {
+                bodyObj["colab_status"] = colabDict
+            }
+            if let bodyData = try? JSONSerialization.data(withJSONObject: bodyObj) {
+                payload = await monitorServerHTTP(
+                    path: "/api/monitor/poll",
+                    method: "POST",
+                    bodyData: bodyData,
+                    timeoutSec: 60
+                )
             }
         }
 
-        let out = await runMachineMonitorCommand(args, timeoutSec: 60)
-        guard let payload = decodeMonitorPayload(from: out) else {
+        if payload == nil {
+            var args = ["poll"]
+            if let colabDict,
+               let data = try? JSONSerialization.data(withJSONObject: colabDict),
+               let colabStatusJSON = String(data: data, encoding: .utf8) {
+                args.append("--colab-status-json=\(colabStatusJSON)")
+                if skipColabTelem {
+                    args.append("--skip-colab-telemetry")
+                }
+            }
+            let out = await runMachineMonitorCommand(args, timeoutSec: 60)
+            payload = decodeMonitorPayload(from: out)
+        }
+
+        guard let payload else {
             if manual {
                 let msg = L("监控轮询未返回有效数据（请检查 machine_monitor.py）", "Monitor poll returned no valid payload")
                 appendLocalLog(source: .system, level: .warning, message: msg)
@@ -152,7 +204,7 @@ extension StudioViewModel {
         )
     }
 
-    private func buildConnectedColabStatusJSON() -> String? {
+    private func buildConnectedColabStatusDict() -> [String: Any]? {
         guard isConnected else { return nil }
         let vramUsedMB = max(0.0, vramUsedGB * 1024.0)
         let vramTotalMB = max(0.0, vramTotalGB * 1024.0)
@@ -166,7 +218,7 @@ extension StudioViewModel {
             "vram_total_mb": vramTotalMB,
         ]
 
-        let payload: [String: Any] = [
+        return [
             "ok": true,
             "connected": true,
             "logged_in": cliLoggedIn,
@@ -187,11 +239,6 @@ extension StudioViewModel {
             "is_generating": isGenerating,
             "gpus": [gpuEntry],
         ]
-        guard let data = try? JSONSerialization.data(withJSONObject: payload),
-              let str = String(data: data, encoding: .utf8) else {
-            return nil
-        }
-        return str
     }
 
     private func applyMonitorPayload(
@@ -203,37 +250,35 @@ extension StudioViewModel {
         let prevInterval = monitorConfig.poll_interval_sec
 
         if allowConfigAndAlertOverwrite {
-            monitorConfig = payload.config
-            monitorAlerts = payload.alerts
-            monitorUnreadCount = payload.unread_count
+            setIfChanged(&monitorConfig, payload.config)
+            setIfChanged(&monitorAlerts, payload.alerts)
+            setIfChanged(&monitorUnreadCount, payload.unread_count)
         } else if !payload.new_alerts.isEmpty {
             let existingIDs = Set(monitorAlerts.map(\.id))
             let fresh = payload.new_alerts.filter { !existingIDs.contains($0.id) }
             if !fresh.isEmpty {
                 monitorAlerts.insert(contentsOf: fresh, at: 0)
-                monitorUnreadCount = monitorAlerts.filter { !$0.acknowledged }.count
+                setIfChanged(&monitorUnreadCount, monitorAlerts.filter { !$0.acknowledged }.count)
             }
         }
 
         if let colabSnap = payload.colab_snapshot {
-            monitorColabSnapshot = colabSnap
+            setIfChanged(&monitorColabSnapshot, colabSnap)
             if allowConfigAndAlertOverwrite && colabSnap.ok && colabSnap.logged_in {
-                if !cliLoggedIn {
-                    cliLoggedIn = true
-                }
+                setIfChanged(&cliLoggedIn, true)
                 if accountEmail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                    let snapEmail = colabSnap.email?.trimmingCharacters(in: .whitespacesAndNewlines),
                    !snapEmail.isEmpty {
-                    accountEmail = snapEmail
+                    setIfChanged(&accountEmail, snapEmail)
                 }
                 if let bal = colabSnap.paid_balance {
-                    officialCUBalance = bal
+                    setIfChanged(&officialCUBalance, bal)
                 }
                 if let rate = colabSnap.burn_rate_hourly {
-                    officialBurnRate = rate
+                    setIfChanged(&officialBurnRate, rate)
                 }
                 if let vms = colabSnap.active_assignments {
-                    activeVMCount = vms
+                    setIfChanged(&activeVMCount, vms)
                 }
             }
         }
@@ -241,17 +286,17 @@ extension StudioViewModel {
         let activeSSHAliases = Set(monitorConfig.ssh_hosts.filter(\.enabled).map(\.alias))
         if allowConfigAndAlertOverwrite {
             if !payload.ssh_snapshots.isEmpty || activeSSHAliases.isEmpty {
-                monitorSSHSnapshots = payload.ssh_snapshots
+                setIfChanged(&monitorSSHSnapshots, payload.ssh_snapshots)
             }
         } else {
             let filtered = payload.ssh_snapshots.filter { activeSSHAliases.contains($0.alias) }
             if !filtered.isEmpty || activeSSHAliases.isEmpty {
-                monitorSSHSnapshots = filtered
+                setIfChanged(&monitorSSHSnapshots, filtered)
             }
         }
 
         if let polledAt = payload.last_poll_at, !polledAt.isEmpty {
-            monitorLastPollAt = polledAt
+            setIfChanged(&monitorLastPollAt, polledAt)
         }
 
         if allowConfigAndAlertOverwrite && (prevEnabled != monitorConfig.enabled || prevInterval != monitorConfig.poll_interval_sec) {
@@ -340,14 +385,22 @@ extension StudioViewModel {
             rescheduleMachineMonitorTimer()
         }
 
-        let out = await enqueueMonitorMutation {
-            await self.runMachineMonitorCommand(
+        let payload: MonitorPayload? = await enqueueMonitorMutation {
+            if let httpPayload = await self.monitorServerHTTP(
+                path: "/api/monitor/config",
+                method: "POST",
+                bodyData: data,
+                timeoutSec: 15
+            ) {
+                return httpPayload
+            }
+            let out = await self.runMachineMonitorCommand(
                 ["save_config", "--json", "-"],
                 timeoutSec: 20,
                 stdinData: data
             )
+            return self.decodeMonitorPayload(from: out)
         }
-        let payload = decodeMonitorPayload(from: out)
         guard let payload, payload.ok else {
             if seq == monitorActionSeq {
                 monitorConfig = prevConfig

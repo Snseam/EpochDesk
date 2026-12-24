@@ -24,13 +24,16 @@ const I18n = (() => {
   }
 
   let current = initialLang();
+  let appliedLang = "";
 
   const getLang = () => current;
   const isEN = () => current === "en";
   const L = (zh, en) => (current === "en" ? en : zh);
   const locale = () => (current === "en" ? "en-US" : "zh-CN");
 
-  function applyDom() {
+  function applyDom(force = false) {
+    if (!force && appliedLang === current) return;
+    appliedLang = current;
     document.documentElement.lang = current === "en" ? "en" : "zh-CN";
     document.querySelectorAll("[data-i18n-zh]").forEach((el) => {
       el.textContent = current === "en" ? el.dataset.i18nEn : el.dataset.i18nZh;
@@ -80,7 +83,7 @@ const I18n = (() => {
   };
 
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", applyDom, { once: true });
+    document.addEventListener("DOMContentLoaded", () => applyDom(), { once: true });
   } else {
     applyDom();
   }

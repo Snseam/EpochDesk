@@ -22,6 +22,7 @@ Features:
 import argparse
 import base64
 import html
+import http.cookiejar
 import json
 import os
 import secrets
@@ -34,13 +35,41 @@ import sys
 import threading
 import time
 import urllib.parse
+import weakref
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 import requests
+from requests.adapters import HTTPAdapter
 
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+_WS_SSL_CTX: ssl.SSLContext | None = None
+
+
+def _get_ws_ssl_ctx() -> ssl.SSLContext:
+    global _WS_SSL_CTX
+    if _WS_SSL_CTX is None:
+        _WS_SSL_CTX = ssl.create_default_context()
+    return _WS_SSL_CTX
+
+
+def _build_pooled_session() -> requests.Session:
+    sess = requests.Session()
+    sess.cookies.set_policy(http.cookiejar.DefaultCookiePolicy(allowed_domains=[]))
+    adapter = HTTPAdapter(pool_connections=16, pool_maxsize=32)
+    sess.mount("http://", adapter)
+    sess.mount("https://", adapter)
+    return sess
+
+
+class _SessionHolder:
+    def __init__(self) -> None:
+        self.session = _build_pooled_session()
+        self._finalizer = weakref.finalize(self, self.session.close)
+
+    def close(self) -> None:
+        self._finalizer()
 
 
 class GatewayState:
@@ -98,6 +127,21 @@ class GatewayState:
         self._wake_lock = threading.Lock()
         self._comfy_wake_lock = threading.Lock()
         self._stop_event = threading.Event()
+        self._session_tls = threading.local()
+        self._session_holders: weakref.WeakSet[_SessionHolder] = weakref.WeakSet()
+        self._session_holders_lock = threading.Lock()
+        self._upstream_healthy_until: float = 0.0
+        self._comfy_healthy_until: float = 0.0
+        self._health_ttl_sec: float = 12.0
+
+    def _get_session(self) -> requests.Session:
+        holder = getattr(self._session_tls, "holder", None)
+        if holder is None:
+            holder = _SessionHolder()
+            self._session_tls.holder = holder
+            with self._session_holders_lock:
+                self._session_holders.add(holder)
+        return holder.session
 
     def _log(self, msg: str):
         ts = time.strftime("%H:%M:%S")
@@ -129,47 +173,92 @@ class GatewayState:
             cmd += ["--account", acct]
         return cmd
 
-    def is_upstream_healthy(self, timeout: float = 4.0) -> bool:
+    def _note_upstream_healthy(self, expected_url: str = "") -> None:
+        now = time.monotonic()
+        with self._lock:
+            if expected_url and self.upstream_url != expected_url:
+                return
+            self._upstream_healthy_until = now + self._health_ttl_sec
+
+    def _invalidate_upstream_health(self) -> None:
+        with self._lock:
+            self._upstream_healthy_until = 0.0
+
+    def _note_comfy_healthy(self, expected_url: str = "") -> None:
+        now = time.monotonic()
+        with self._lock:
+            if expected_url and self.comfy_url != expected_url:
+                return
+            self._comfy_healthy_until = now + self._health_ttl_sec
+            self.comfy_ready = True
+
+    def _invalidate_comfy_health(self) -> None:
+        with self._lock:
+            self._comfy_healthy_until = 0.0
+
+    def _touch_request_ts(self, *, now: float | None = None) -> None:
+        ts = time.time() if now is None else now
+        if ts - self.last_request_ts >= 1.0:
+            with self._lock:
+                self.last_request_ts = ts
+
+    def is_upstream_healthy(self, timeout: float = 4.0, *, bypass_cache: bool = False) -> bool:
         with self._lock:
             url = self.upstream_url
+            healthy_until = self._upstream_healthy_until
         if not url:
             return False
+        if not bypass_cache and time.monotonic() < healthy_until:
+            return True
         headers = self._admin_headers(url)
+        sess = self._get_session()
         try:
             if headers:
-                r = requests.get(f"{url}/minimax_api/status", headers=headers, timeout=timeout)
+                r = sess.get(f"{url}/minimax_api/status", headers=headers, timeout=timeout)
                 if r.status_code == 200:
+                    self._note_upstream_healthy(url)
                     return True
-            r = requests.get(f"{url}/v1/models", timeout=timeout)
-            return r.status_code in (200, 401, 403)
+            r = sess.get(f"{url}/v1/models", timeout=timeout)
+            if r.status_code in (200, 401, 403):
+                self._note_upstream_healthy(url)
+                return True
+            self._invalidate_upstream_health()
+            return False
         except Exception:
+            self._invalidate_upstream_health()
             return False
 
-    def is_comfy_healthy(self, timeout: float = 4.0) -> bool:
+    def is_comfy_healthy(self, timeout: float = 4.0, *, bypass_cache: bool = False) -> bool:
         with self._lock:
             curl = self.comfy_url
+            healthy_until = self._comfy_healthy_until
         if not curl:
             return False
+        if not bypass_cache and time.monotonic() < healthy_until:
+            return True
         headers = self._admin_headers(curl) if curl.startswith("https://") else {}
+        sess = self._get_session()
         try:
-            r = requests.get(f"{curl}/system_stats", headers=headers, timeout=timeout)
+            r = sess.get(f"{curl}/system_stats", headers=headers, timeout=timeout)
             if r.status_code == 200:
-                with self._lock:
-                    self.comfy_ready = True
+                self._note_comfy_healthy(curl)
                 return True
+            self._invalidate_comfy_health()
         except Exception:
-            pass
+            self._invalidate_comfy_health()
         return False
 
     def update_config(self, payload: dict[str, Any]):
         with self._lock:
             if "upstream_url" in payload:
                 self.upstream_url = str(payload["upstream_url"] or "").strip().rstrip("/")
+                self._upstream_healthy_until = 0.0
                 if self.upstream_url:
                     self.last_request_ts = max(self.last_request_ts, time.time())
             if "comfy_url" in payload:
                 self.comfy_url = str(payload["comfy_url"] or "").strip().rstrip("/")
                 self.comfy_ready = bool(self.comfy_url)
+                self._comfy_healthy_until = 0.0
                 if self.comfy_url:
                     self.last_request_ts = max(self.last_request_ts, time.time())
             if "admin_password" in payload:
@@ -327,9 +416,10 @@ class GatewayState:
                 headers["Content-Type"] = "application/json"
 
                 # Check if ComfyUI is already running on the woken Colab VM
+                sess = self._get_session()
                 comfy_url = ""
                 try:
-                    st_r = requests.get(f"{base_url}/minimax_api/comfyui/status", headers=headers, timeout=8)
+                    st_r = sess.get(f"{base_url}/minimax_api/comfyui/status", headers=headers, timeout=8)
                     if st_r.status_code == 200:
                         cinfo = st_r.json().get("comfyui") or {}
                         if cinfo.get("is_running") and cinfo.get("public_url"):
@@ -339,7 +429,7 @@ class GatewayState:
 
                 if not comfy_url:
                     self._log("ComfyUI on-demand wake: requesting remote ComfyUI start...")
-                    requests.post(
+                    sess.post(
                         f"{base_url}/minimax_api/comfyui/start",
                         headers=headers,
                         json={"unload_existing": False, "force_restart": False},
@@ -348,7 +438,7 @@ class GatewayState:
                     deadline = time.time() + 420.0
                     while time.time() < deadline and not self._stop_event.is_set():
                         try:
-                            sr = requests.get(f"{base_url}/minimax_api/comfyui/status", headers=headers, timeout=8)
+                            sr = sess.get(f"{base_url}/minimax_api/comfyui/status", headers=headers, timeout=8)
                             if sr.status_code == 200:
                                 cinfo = sr.json().get("comfyui") or {}
                                 status_msg = str(cinfo.get("message") or "").strip()
@@ -372,6 +462,7 @@ class GatewayState:
                     self.comfy_url = comfy_url
                     self.comfy_ready = True
                     self.last_request_ts = time.time()
+                self._note_comfy_healthy(comfy_url)
                 self._log(f"ComfyUI online and proxied: {comfy_url}")
                 return comfy_url
             except Exception as e:
@@ -403,10 +494,12 @@ class GatewayState:
         if parsed.scheme == "https" and parsed.netloc:
             headers["Origin"] = f"https://{parsed.netloc}"
 
+        sess = self._get_session()
         for _ in range(15):
             try:
-                r = requests.get(f"{base_url}/minimax_api/status", headers=headers, timeout=5)
+                r = sess.get(f"{base_url}/minimax_api/status", headers=headers, timeout=5)
                 if r.status_code == 200:
+                    self._note_upstream_healthy(base_url)
                     break
             except Exception:
                 pass
@@ -414,7 +507,7 @@ class GatewayState:
 
         if api_key:
             try:
-                requests.post(
+                sess.post(
                     f"{base_url}/minimax_api/config_api_key",
                     headers=headers,
                     json={"api_key": api_key, "initialize_only": False},
@@ -427,7 +520,7 @@ class GatewayState:
         if auto_model:
             try:
                 self._log(f"Requesting remote auto-load for model: {auto_model}...")
-                requests.post(
+                sess.post(
                     f"{base_url}/minimax_api/load_model",
                     headers=headers,
                     json={"model_id": auto_model},
@@ -435,7 +528,7 @@ class GatewayState:
                 )
                 deadline = time.time() + 180
                 while time.time() < deadline:
-                    st = requests.get(f"{base_url}/minimax_api/status", headers=headers, timeout=6).json()
+                    st = sess.get(f"{base_url}/minimax_api/status", headers=headers, timeout=6).json()
                     loaded = st.get("loaded_model_ids") or []
                     if auto_model in loaded:
                         self._log(f"Model {auto_model} is loaded in VRAM and ready.")
@@ -450,9 +543,10 @@ class GatewayState:
         with self._lock:
             base_url = self.upstream_url
             curl = self.comfy_url
+        sess = self._get_session()
         if base_url:
             try:
-                r = requests.get(
+                r = sess.get(
                     f"{base_url}/minimax_api/comfyui/status",
                     headers=self._admin_headers(base_url),
                     timeout=5,
@@ -471,7 +565,7 @@ class GatewayState:
         if curl:
             try:
                 hdrs = self._admin_headers(curl) if curl.startswith("https://") else {}
-                r = requests.get(f"{curl}/queue", headers=hdrs, timeout=4)
+                r = sess.get(f"{curl}/queue", headers=hdrs, timeout=4)
                 if r.status_code == 200:
                     qdata = r.json()
                     qr = len(qdata.get("queue_running") or [])
@@ -495,6 +589,8 @@ class GatewayState:
                 self.upstream_url = ""
                 self.comfy_url = ""
                 self.comfy_ready = False
+                self._upstream_healthy_until = 0.0
+                self._comfy_healthy_until = 0.0
                 self.comfy_queue_running = 0
                 self.comfy_queue_pending = 0
                 self.active_gpu = ""
@@ -533,6 +629,13 @@ class GatewayState:
 
     def stop(self):
         self._stop_event.set()
+        with self._session_holders_lock:
+            holders = list(self._session_holders)
+        for holder in holders:
+            try:
+                holder.close()
+            except Exception:
+                pass
 
     def status_dict(self) -> dict[str, Any]:
         with self._lock:
@@ -663,9 +766,12 @@ def _relay_websocket_upgrade(handler: BaseHTTPRequestHandler, target_base: str, 
     req_path = f"{base_path}{handler.path}"
 
     raw_sock = socket.create_connection((host, port), timeout=15)
+    try:
+        raw_sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    except OSError:
+        pass
     if use_tls:
-        ctx = ssl.create_default_context()
-        up_sock = ctx.wrap_socket(raw_sock, server_hostname=host)
+        up_sock = _get_ws_ssl_ctx().wrap_socket(raw_sock, server_hostname=host)
     else:
         up_sock = raw_sock
 
@@ -701,8 +807,7 @@ def _relay_websocket_upgrade(handler: BaseHTTPRequestHandler, target_base: str, 
                     return
                 dst = up_sock if s is client_sock else client_sock
                 dst.sendall(data)
-                with state._lock:
-                    state.last_request_ts = time.time()
+                state._touch_request_ts()
     finally:
         try:
             up_sock.close()
@@ -713,6 +818,7 @@ def _relay_websocket_upgrade(handler: BaseHTTPRequestHandler, target_base: str, 
 def make_handler(state: GatewayState):
     class ProxyHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
 
         def log_message(self, format, *args):
             pass
@@ -796,8 +902,9 @@ def make_handler(state: GatewayState):
                     forward_headers["Authorization"] = f"Bearer {configured_key}"
 
             target_url = f"{base_url}{self.path}"
+            headers_sent = False
             try:
-                with requests.request(
+                with state._get_session().request(
                     method=method,
                     url=target_url,
                     headers=forward_headers,
@@ -805,27 +912,73 @@ def make_handler(state: GatewayState):
                     stream=True,
                     timeout=(30, 600),
                 ) as resp:
-                    self.send_response(resp.status_code)
+                    if resp.status_code < 500:
+                        state._note_upstream_healthy(base_url)
+                    elif resp.status_code in (502, 503, 504, 530):
+                        state._invalidate_upstream_health()
                     ctype = resp.headers.get("Content-Type", "application/json")
-                    self.send_header("Content-Type", ctype)
-                    self.send_header("Access-Control-Allow-Origin", "*")
                     is_stream = "text/event-stream" in ctype.lower() or resp.headers.get("Transfer-Encoding", "").lower() == "chunked"
                     if is_stream:
+                        self.close_connection = True
+                        headers_sent = True
+                        self.send_response(resp.status_code)
+                        self.send_header("Content-Type", ctype)
+                        self.send_header("Access-Control-Allow-Origin", "*")
                         self.send_header("Cache-Control", "no-cache")
                         self.send_header("Connection", "close")
                         self.end_headers()
-                        for chunk in resp.iter_content(chunk_size=1024):
+                        stream_chunk = None if getattr(resp.raw, "chunked", False) else 1024
+                        for chunk in resp.iter_content(chunk_size=stream_chunk):
                             if chunk:
-                                self.wfile.write(chunk)
-                                self.wfile.flush()
-                                with state._lock:
-                                    state.last_request_ts = time.time()
+                                try:
+                                    self.wfile.write(chunk)
+                                    self.wfile.flush()
+                                except (BrokenPipeError, ConnectionResetError):
+                                    self.close_connection = True
+                                    return
+                                state._touch_request_ts()
                     else:
-                        content = resp.content
-                        self.send_header("Content-Length", str(len(content)))
-                        self.end_headers()
-                        self.wfile.write(content)
+                        clen = resp.headers.get("Content-Length")
+                        if clen and clen.isdigit() and not resp.headers.get("Content-Encoding"):
+                            expected_len = int(clen)
+                            bytes_sent = 0
+                            headers_sent = True
+                            self.send_response(resp.status_code)
+                            self.send_header("Content-Type", ctype)
+                            self.send_header("Access-Control-Allow-Origin", "*")
+                            self.send_header("Content-Length", clen)
+                            self.end_headers()
+                            for chunk in resp.iter_content(chunk_size=65536):
+                                if chunk:
+                                    try:
+                                        self.wfile.write(chunk)
+                                    except (BrokenPipeError, ConnectionResetError):
+                                        self.close_connection = True
+                                        return
+                                    bytes_sent += len(chunk)
+                            if bytes_sent != expected_len:
+                                self.close_connection = True
+                        else:
+                            content = resp.content
+                            headers_sent = True
+                            self.send_response(resp.status_code)
+                            self.send_header("Content-Type", ctype)
+                            self.send_header("Access-Control-Allow-Origin", "*")
+                            self.send_header("Content-Length", str(len(content)))
+                            self.end_headers()
+                            try:
+                                self.wfile.write(content)
+                            except (BrokenPipeError, ConnectionResetError):
+                                self.close_connection = True
+                                return
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True
+                return
             except Exception as e:
+                state._invalidate_upstream_health()
+                if headers_sent:
+                    self.close_connection = True
+                    return
                 self._send_json(
                     502,
                     {
@@ -842,6 +995,7 @@ def make_handler(state: GatewayState):
 def make_comfy_handler(state: GatewayState):
     class ComfyProxyHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
 
         def log_message(self, format, *args):
             pass
@@ -942,8 +1096,9 @@ def make_comfy_handler(state: GatewayState):
                 fwd_headers.update(state._admin_headers(cur_comfy))
 
             target_url = f"{cur_comfy}{self.path}"
+            headers_sent = False
             try:
-                with requests.request(
+                with state._get_session().request(
                     method=method,
                     url=target_url,
                     headers=fwd_headers,
@@ -951,17 +1106,57 @@ def make_comfy_handler(state: GatewayState):
                     stream=True,
                     timeout=(20, 600),
                 ) as resp:
-                    self.send_response(resp.status_code)
-                    for hk in ("Content-Type", "Content-Disposition", "Cache-Control"):
-                        hv = resp.headers.get(hk)
-                        if hv:
-                            self.send_header(hk, hv)
-                    self.send_header("Access-Control-Allow-Origin", "*")
-                    content = resp.content
-                    self.send_header("Content-Length", str(len(content)))
-                    self.end_headers()
-                    self.wfile.write(content)
+                    if resp.status_code < 500:
+                        state._note_comfy_healthy(cur_comfy)
+                    elif resp.status_code in (502, 503, 504, 530):
+                        state._invalidate_comfy_health()
+                    clen = resp.headers.get("Content-Length")
+                    if clen and clen.isdigit() and not resp.headers.get("Content-Encoding"):
+                        expected_len = int(clen)
+                        bytes_sent = 0
+                        headers_sent = True
+                        self.send_response(resp.status_code)
+                        for hk in ("Content-Type", "Content-Disposition", "Cache-Control"):
+                            hv = resp.headers.get(hk)
+                            if hv:
+                                self.send_header(hk, hv)
+                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self.send_header("Content-Length", clen)
+                        self.end_headers()
+                        for chunk in resp.iter_content(chunk_size=65536):
+                            if chunk:
+                                try:
+                                    self.wfile.write(chunk)
+                                except (BrokenPipeError, ConnectionResetError):
+                                    self.close_connection = True
+                                    return
+                                bytes_sent += len(chunk)
+                        if bytes_sent != expected_len:
+                            self.close_connection = True
+                    else:
+                        content = resp.content
+                        headers_sent = True
+                        self.send_response(resp.status_code)
+                        for hk in ("Content-Type", "Content-Disposition", "Cache-Control"):
+                            hv = resp.headers.get(hk)
+                            if hv:
+                                self.send_header(hk, hv)
+                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self.send_header("Content-Length", str(len(content)))
+                        self.end_headers()
+                        try:
+                            self.wfile.write(content)
+                        except (BrokenPipeError, ConnectionResetError):
+                            self.close_connection = True
+                            return
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True
+                return
             except Exception as e:
+                state._invalidate_comfy_health()
+                if headers_sent:
+                    self.close_connection = True
+                    return
                 self._send_json(502, {"ok": False, "error": f"ComfyUI upstream proxy error: {e}"})
 
     return ComfyProxyHandler

@@ -1517,7 +1517,7 @@ extension MainStudioView {
                 }
                 .frame(maxWidth: .infinity, minHeight: 240)
             } else {
-                VStack(alignment: .leading, spacing: 12) {
+                LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(vm.chatHistory) { turn in
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 6) {
@@ -1704,7 +1704,7 @@ extension MainStudioView {
                     .frame(maxWidth: .infinity, minHeight: 290)
             } else {
                 ScrollView {
-                    VStack(spacing: 3) {
+                    LazyVStack(spacing: 3) {
                         ForEach(vm.localMediaItems) { item in
                             let selected = vm.currentMediaURL == item.url
                             Button {

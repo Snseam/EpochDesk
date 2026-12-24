@@ -58,8 +58,8 @@ extension StudioViewModel {
         let cleaned = stripEmoji(message).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return }
         localLogEntries.append(ConsoleLogEntry(source: source, level: level, message: cleaned, isRemoteStream: false))
-        if localLogEntries.count > 600 {
-            localLogEntries.removeFirst(localLogEntries.count - 600)
+        if localLogEntries.count > 750 {
+            localLogEntries = Array(localLogEntries.suffix(600))
         }
     }
 
@@ -86,10 +86,33 @@ extension StudioViewModel {
         var updated: [ConsoleLogEntry] = []
         updated.reserveCapacity(visible.count)
         let existing = remoteColabLogEntries
+        // Detect ring-buffer shift (suffix of `existing` matches prefix of `visible`) to preserve SwiftUI row UUIDs.
+        var shiftOffset = 0
+        if !existing.isEmpty && !visible.isEmpty && existing[0].message != visible[0] {
+            let maxShift = min(existing.count, 32)
+            for s in 1..<maxShift {
+                let overlap = min(existing.count - s, visible.count)
+                if overlap >= 2 && existing[s].message == visible[0] {
+                    var matched = true
+                    let checkLen = min(overlap, 6)
+                    for k in 1..<checkLen {
+                        if existing[s + k].message != visible[k] {
+                            matched = false
+                            break
+                        }
+                    }
+                    if matched {
+                        shiftOffset = s
+                        break
+                    }
+                }
+            }
+        }
         var prefixMatches = true
         for (idx, line) in visible.enumerated() {
-            if prefixMatches && idx < existing.count && existing[idx].message == line {
-                updated.append(existing[idx])
+            let srcIdx = idx + shiftOffset
+            if prefixMatches && srcIdx < existing.count && existing[srcIdx].message == line {
+                updated.append(existing[srcIdx])
             } else {
                 prefixMatches = false
                 updated.append(

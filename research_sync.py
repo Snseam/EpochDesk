@@ -14,8 +14,11 @@ the macOS Keychain. Every HTTP and git call goes through `SyncDeps`, so tests ru
 
 from __future__ import annotations
 
+import atexit
 import base64
+import contextlib
 import email.utils
+import gzip
 import hashlib
 import http.client
 import json
@@ -23,6 +26,7 @@ import math
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -31,6 +35,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import weakref
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -166,10 +171,138 @@ def _read_http_error_body(exc: urllib.error.HTTPError) -> bytes:
         exc.close()
 
 
+_ORIG_URLOPEN = urllib.request.urlopen
+_SYNC_HTTP_TLS = threading.local()
+_SYNC_HOLDERS: weakref.WeakSet[Any] = weakref.WeakSet()
+_SYNC_HOLDERS_LOCK = threading.Lock()
+_SYNC_SSL_CTX: ssl.SSLContext | None = None
+_FEISHU_TOKEN_CACHE: dict[tuple[str, str, str], tuple[str, float]] = {}
+_FEISHU_TOKEN_LOCK = threading.Lock()
+_FEISHU_INVALID_TOKEN_CODES = frozenset({99991661, 99991663, 99991664})
+
+
+def _close_sync_conns_dict(conns: dict[tuple[str, str, int], http.client.HTTPConnection]) -> None:
+    for conn in list(conns.values()):
+        with contextlib.suppress(OSError, http.client.HTTPException):
+            conn.close()
+    conns.clear()
+
+
+class _SyncPoolHolder:
+    def __init__(self) -> None:
+        self.conns: dict[tuple[str, str, int], http.client.HTTPConnection] = {}
+        weakref.finalize(self, _close_sync_conns_dict, self.conns)
+
+
+def _close_all_sync_conns() -> None:
+    with _SYNC_HOLDERS_LOCK:
+        holders = list(_SYNC_HOLDERS)
+    for holder in holders:
+        _close_sync_conns_dict(holder.conns)
+
+
+atexit.register(_close_all_sync_conns)
+
+
+def _sync_ssl_context() -> ssl.SSLContext:
+    global _SYNC_SSL_CTX
+    if _SYNC_SSL_CTX is None:
+        _SYNC_SSL_CTX = ssl.create_default_context()
+    return _SYNC_SSL_CTX
+
+
+def _get_sync_conns() -> dict[tuple[str, str, int], http.client.HTTPConnection]:
+    holder: _SyncPoolHolder | None = getattr(_SYNC_HTTP_TLS, "holder", None)
+    if holder is None:
+        holder = _SyncPoolHolder()
+        _SYNC_HTTP_TLS.holder = holder
+        with _SYNC_HOLDERS_LOCK:
+            _SYNC_HOLDERS.add(holder)
+    return holder.conns
+
+
+def _get_sync_conn(scheme: str, host: str, port: int, timeout: float) -> http.client.HTTPConnection:
+    conns = _get_sync_conns()
+    key = (scheme, host, port)
+    conn = conns.get(key)
+    if conn is not None:
+        conn.timeout = timeout
+        if conn.sock is not None:
+            try:
+                conn.sock.settimeout(timeout)
+            except OSError:
+                conns.pop(key, None)
+                with contextlib.suppress(OSError, http.client.HTTPException):
+                    conn.close()
+                conn = None
+    if conn is None:
+        if scheme == "https":
+            conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=_sync_ssl_context())
+        else:
+            conn = http.client.HTTPConnection(host, port, timeout=timeout)
+        conns[key] = conn
+    return conn
+
+
+def _drop_sync_conn(scheme: str, host: str, port: int) -> None:
+    holder: _SyncPoolHolder | None = getattr(_SYNC_HTTP_TLS, "holder", None)
+    if holder is not None:
+        conn = holder.conns.pop((scheme, host, port), None)
+        if conn is not None:
+            with contextlib.suppress(OSError, http.client.HTTPException):
+                conn.close()
+
+
 def urllib_transport(method: str, url: str, headers: dict[str, str], body: Any, timeout: float) -> HttpResponse:
-    data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
+    data = None if body is None else json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    parsed = urllib.parse.urlparse(url)
+    host = parsed.netloc
+    scheme = (parsed.scheme or "https").lower()
+    upper_method = method.upper()
+
+    # Use persistent HTTP/1.1 keep-alive connections when no proxies or urlopen mocks are active.
+    if urllib.request.urlopen is _ORIG_URLOPEN and scheme in ("http", "https") and not urllib.request.getproxies():
+        hostname = parsed.hostname or ""
+        port = parsed.port or (443 if scheme == "https" else 80)
+        target = parsed.path or "/"
+        if parsed.query:
+            target = f"{target}?{parsed.query}"
+        req_headers = {"Accept-Encoding": "gzip", "Connection": "keep-alive", **headers}
+        for attempt in range(2):
+            conn = _get_sync_conn(scheme, hostname, port, timeout)
+            reused = conn.sock is not None
+            try:
+                conn.request(upper_method, target, body=data, headers=req_headers)
+                resp = conn.getresponse()
+                raw = resp.read()
+                resp_headers = _lower_headers(resp.headers)
+                if resp_headers.get("connection", "").lower() == "close":
+                    _drop_sync_conn(scheme, hostname, port)
+                if int(resp.status) in (301, 302, 303, 307, 308):
+                    break  # fall through to urllib.request.urlopen for redirect handling
+                if resp_headers.get("content-encoding", "").lower() == "gzip" and raw:
+                    raw = gzip.decompress(raw)
+                return HttpResponse(int(resp.status), resp_headers, _decode_body(raw))
+            except (
+                http.client.RemoteDisconnected,
+                http.client.BadStatusLine,
+                http.client.CannotSendRequest,
+                BrokenPipeError,
+                ConnectionResetError,
+            ) as exc:
+                _drop_sync_conn(scheme, hostname, port)
+                if attempt == 0 and (reused or upper_method in ("GET", "HEAD", "OPTIONS")):
+                    continue
+                raise SyncError(
+                    f"Could not reach {host} ({method}): {exc}. Check the network or proxy settings and retry.", 502
+                ) from exc
+            except (http.client.HTTPException, OSError) as exc:
+                _drop_sync_conn(scheme, hostname, port)
+                raise SyncError(
+                    f"Could not reach {host} ({method}): {exc}. Check the network or proxy settings and retry.", 502
+                ) from exc
+
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
-    host = urllib.parse.urlparse(url).netloc
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return HttpResponse(resp.status, _lower_headers(resp.headers), _decode_body(resp.read()))
@@ -735,14 +868,19 @@ def list_bindings(ws_dir: Path) -> dict[str, Any]:
 
 def _select_runs(store: Any, ws: str | None, select: dict[str, Any]) -> list[dict[str, Any]]:
     if "ids" in select:
-        found = {rid: store.get_run(rid, ws_name=ws) for rid in select["ids"]}
-        missing = [rid for rid, run in found.items() if run is None]
+        ids = select["ids"]
+        if hasattr(store, "get_runs_by_ids"):
+            fetched = store.get_runs_by_ids(ids, ws_name=ws)
+            found = {r["id"]: r for r in fetched}
+        else:
+            found = {rid: r for rid in ids if (r := store.get_run(rid, ws_name=ws)) is not None}
+        missing = [rid for rid in ids if rid not in found]
         if missing:
             raise SyncError(
                 f"Runs not found in this workspace: {', '.join(missing)}. Fix select.ids in sync_bindings.json "
                 "(GET /api/runs lists the ids)."
             )
-        return list(found.values())
+        return [found[rid] for rid in ids]
     flt = {"group_id": select["group"]} if "group" in select else dict(select["filter"])
     runs = store.list_runs(ws_name=ws, **flt)
     return sorted(runs, key=lambda r: (r.get("created_at") or 0.0, r["id"]))
@@ -1205,29 +1343,58 @@ def _feishu_error(resp: HttpResponse, action: str, binding: dict[str, Any]) -> S
 class FeishuClient:
     def __init__(self, ctx: SyncContext) -> None:
         target = ctx.binding["target"]
+        self.ctx = ctx
         self.binding = ctx.binding
-        base = FEISHU_HOSTS[target["domain"]] + "/open-apis"
-        auth = ApiClient(ctx.deps, base, {"Content-Type": "application/json; charset=utf-8"}, retry_codes=FEISHU_RETRY_CODES)
-        secret = require_secret(ctx.binding, ctx.deps)
-        resp = auth.send("POST", "/auth/v3/tenant_access_token/internal", {"app_id": target["app_id"], "app_secret": secret})
-        error = _feishu_error(resp, "get tenant_access_token", ctx.binding)
+        self.base = FEISHU_HOSTS[target["domain"]] + "/open-apis"
+        self._app_id = target["app_id"]
+        self._secret = require_secret(ctx.binding, ctx.deps)
+        self._use_cache = ctx.deps.http is urllib_transport and urllib.request.urlopen is _ORIG_URLOPEN
+        self._cache_key = (target["domain"], self._app_id, hashlib.sha256(self._secret.encode("utf-8")).hexdigest()[:16])
+        token = self._obtain_token(allow_cache=True)
+        self._set_api_token(token)
+        app = urllib.parse.quote(target["app_token"], safe="")
+        table = urllib.parse.quote(target["table_id"], safe="")
+        self.table_path = f"/bitable/v1/apps/{app}/tables/{table}"
+
+    def _set_api_token(self, token: str) -> None:
+        headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=utf-8"}
+        self.api = ApiClient(self.ctx.deps, self.base, headers, min_interval=FEISHU_MIN_INTERVAL_SEC, retry_codes=FEISHU_RETRY_CODES)
+
+    def _obtain_token(self, *, allow_cache: bool) -> str:
+        if allow_cache and self._use_cache:
+            now_wall = time.time()
+            with _FEISHU_TOKEN_LOCK:
+                cached = _FEISHU_TOKEN_CACHE.get(self._cache_key)
+                if cached is not None and cached[1] > now_wall:
+                    return cached[0]
+        auth = ApiClient(self.ctx.deps, self.base, {"Content-Type": "application/json; charset=utf-8"}, retry_codes=FEISHU_RETRY_CODES)
+        resp = auth.send("POST", "/auth/v3/tenant_access_token/internal", {"app_id": self._app_id, "app_secret": self._secret})
+        error = _feishu_error(resp, "get tenant_access_token", self.binding)
         if error:
             raise error
         token = str(resp.body.get("tenant_access_token") or "").strip()
         if not token:
             raise SyncError(
                 f"Feishu get tenant_access_token returned an empty token. Check target.app_id and the app secret "
-                f"in the Keychain ({keychain_add_command(ctx.binding['platform'])}).",
+                f"in the Keychain ({keychain_add_command(self.binding['platform'])}).",
                 502,
             )
-        headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=utf-8"}
-        self.api = ApiClient(ctx.deps, base, headers, min_interval=FEISHU_MIN_INTERVAL_SEC, retry_codes=FEISHU_RETRY_CODES)
-        app = urllib.parse.quote(target["app_token"], safe="")
-        table = urllib.parse.quote(target["table_id"], safe="")
-        self.table_path = f"/bitable/v1/apps/{app}/tables/{table}"
+        if self._use_cache:
+            expire_s = float(resp.body.get("expire") or 7200)
+            ttl = expire_s - 120.0
+            if ttl > 10.0:
+                with _FEISHU_TOKEN_LOCK:
+                    _FEISHU_TOKEN_CACHE[self._cache_key] = (token, time.time() + ttl)
+        return token
 
     def call(self, method: str, path: str, body: Any, action: str) -> dict[str, Any]:
         resp = self.api.send(method, self.table_path + path, body)
+        code = resp.body.get("code") if isinstance(resp.body, dict) else None
+        if self._use_cache and (resp.status == 401 or code in _FEISHU_INVALID_TOKEN_CODES):
+            with _FEISHU_TOKEN_LOCK:
+                _FEISHU_TOKEN_CACHE.pop(self._cache_key, None)
+            self._set_api_token(self._obtain_token(allow_cache=False))
+            resp = self.api.send(method, self.table_path + path, body)
         error = _feishu_error(resp, action, self.binding)
         if error:
             raise error

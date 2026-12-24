@@ -142,6 +142,20 @@ const State = {
   alerts: [],
   probe: defaultProbeState(),
   benchByRun: {},
+  runsById: new Map(),
+  runMetricsCache: new WeakMap(),
+  metricsCacheEpoch: 0,
+  metricsCache: new Map(),
+  cvMetricsCache: new Map(),
+  rlMetricsCache: new Map(),
+  lastLiveMetrics: null,
+  liveAbort: null,
+  liveEmaRaf: 0,
+  runsQueryTimer: null,
+  runsRefreshTimer: null,
+  ideaDraftTimer: null,
+  ideaDraftPending: null,
+  telemetryDirty: false,
   runColors: {},
   groupColors: {},
   selectedRunIds: new Set(),
@@ -165,7 +179,8 @@ const Modal = { kind: "", arg: "", opener: null };
 // Small helpers
 // ---------------------------------------------------------------------------
 
-const runById = (id) => State.runs.find((r) => r.id === id);
+const runById = (id) =>
+  State.runsById.get(id) || State.runs.find((r) => r.id === id);
 const byCreatedDesc = (a, b) => (b.created_at || 0) - (a.created_at || 0);
 const workspaceMeta = () =>
   State.workspaces.find((w) => w.name === State.activeWorkspace) || {};
@@ -240,10 +255,29 @@ function runCountSummary(runs) {
 
 // ---- Metrics ----
 
+function invalidateMetricCaches() {
+  State.metricsCacheEpoch += 1;
+  State.metricsCache.clear();
+  State.cvMetricsCache.clear();
+  State.rlMetricsCache.clear();
+}
+
+function rebuildRunIndexes({ clearMetrics = true } = {}) {
+  const byId = new Map();
+  for (const r of State.runs) byId.set(r.id, r);
+  State.runsById = byId;
+  State.runMetricsCache = new WeakMap();
+  if (clearMetrics) invalidateMetricCaches();
+}
+
 function runMetrics(run) {
+  if (!run) return {};
+  const cached = State.runMetricsCache.get(run);
+  if (cached) return cached;
   const out = { ...(run.summary_metrics || {}) };
   for (const b of State.benchByRun[run.id] || [])
     out[`${b.suite}/${b.metric_name}`] = b.score;
+  State.runMetricsCache.set(run, out);
   return out;
 }
 
@@ -457,9 +491,7 @@ function updateNav() {
 // Data loading
 // ---------------------------------------------------------------------------
 
-async function loadWorkspaces() {
-  const res = await Utils.api("/api/workspaces");
-  if (!res.ok) return res;
+function applyWorkspacesPayload(res) {
   State.workspaces = res.workspaces || [];
   const wanted = State.activeWorkspace;
   if (!wanted || !State.workspaces.some((w) => w.name === wanted)) {
@@ -474,10 +506,57 @@ async function loadWorkspaces() {
   }
   Utils.setWorkspace(State.activeWorkspace);
   renderWorkspacePicker();
+}
+
+async function loadWorkspaces() {
+  const res = await Utils.api("/api/workspaces");
+  if (!res.ok) return res;
+  applyWorkspacesPayload(res);
   return res;
 }
 
+function hydrateBootstrapData(boot) {
+  State.runs = boot.runs || [];
+  State.ideas = boot.ideas || [];
+  State.benchmarks = boot.benchmarks || [];
+  State.samples = boot.samples || [];
+  State.reports = boot.reports || [];
+  State.telemetry = boot.telemetry
+    ? {
+        ticks: boot.telemetry.ticks || [],
+        diagnosis: boot.telemetry.diagnosis || null,
+      }
+    : { ticks: [], diagnosis: null };
+  State.alerts = boot.alerts || [];
+  State.probe = boot.probe || defaultProbeState();
+  State.benchByRun = {};
+  for (const b of State.benchmarks) (State.benchByRun[b.run_id] ||= []).push(b);
+  rebuildRunIndexes();
+  assignColors();
+  syncRunSelections();
+}
+
 async function loadAllData() {
+  const requestedWs = State.activeWorkspace;
+  const bootPath = requestedWs
+    ? `/api/bootstrap?workspace=${enc(requestedWs)}`
+    : "/api/bootstrap";
+  let boot = await Utils.api(bootPath, { noWorkspace: true });
+  if (requestedWs !== State.activeWorkspace) return { ok: false, stale: true };
+  if (boot.ok && Array.isArray(boot.workspaces)) {
+    applyWorkspacesPayload(boot);
+    if (boot.workspace && boot.workspace !== State.activeWorkspace) {
+      const ws = State.activeWorkspace;
+      boot = await Utils.api(`/api/bootstrap?workspace=${enc(ws)}`, {
+        noWorkspace: true,
+      });
+      if (ws !== State.activeWorkspace) return { ok: false, stale: true };
+      if (!boot.ok) return boot;
+    }
+    hydrateBootstrapData(boot);
+    return { ok: true };
+  }
+  if (boot.httpStatus && boot.httpStatus !== 404) return boot;
   const wsRes = await loadWorkspaces();
   if (!wsRes.ok) return wsRes;
   const ws = State.activeWorkspace;
@@ -491,6 +570,7 @@ async function loadAllData() {
   });
   State.benchByRun = {};
   for (const b of State.benchmarks) (State.benchByRun[b.run_id] ||= []).push(b);
+  rebuildRunIndexes();
   assignColors();
   syncRunSelections();
   return { ok: true };
@@ -538,6 +618,7 @@ function syncRunSelections() {
 }
 
 async function refreshAll() {
+  State.staleData = false;
   const res = await loadAllData();
   if (res.stale) return;
   if (!res.ok) {
@@ -563,9 +644,28 @@ function scheduleRefresh(delay = 800) {
 }
 
 function onVisibilityChange() {
-  if (!document.hidden && State.refreshDeferred) {
+  if (document.hidden) return;
+  if (State.refreshDeferred || State.staleData) {
     State.refreshDeferred = false;
+    State.staleData = false;
+    State.telemetryDirty = false;
     refreshAll();
+    return;
+  }
+  if (State.telemetryDirty) {
+    State.telemetryDirty = false;
+    if (State.view === "live") {
+      const strip = $("telemetryStrip");
+      if (!strip || strip.hidden || (hasProbePanelData() && !$("probePanel"))) {
+        renderLiveBody();
+      } else {
+        strip.outerHTML = telemetryStripHtml();
+        if (State.telemetry.ticks.length >= 2) {
+          if (!$("hwChartsSection")) renderLiveBody();
+          else drawHardwareLiveCharts();
+        }
+      }
+    }
   }
 }
 
@@ -625,10 +725,14 @@ function connectSSE() {
   };
   on("metric", (d) => forActiveWorkspace(d, onMetricEvent));
   on("run_updated", (d) => forActiveWorkspace(d, () => scheduleRefresh(800)));
-  on("idea_updated", (d) => forActiveWorkspace(d, () => scheduleRefresh(800)));
+  on("idea_updated", (d) => forActiveWorkspace(d, onIdeaUpdatedEvent));
   on("telemetry", (d) => forActiveWorkspace(d, () => onTelemetry(d)));
   on("probe_updated", (d) =>
     forActiveWorkspace(d, () => {
+      if (document.hidden) {
+        State.refreshDeferred = true;
+        return;
+      }
       refreshProbeOnly();
       if (
         d.reason === "attached" ||
@@ -640,7 +744,10 @@ function connectSSE() {
   );
   on("open_report", (d) => forActiveWorkspace(d, () => onReport(d)));
   on("alert", onAlert);
-  on("workspace_changed", () => loadWorkspaces());
+  on("workspace_changed", () => {
+    if (document.hidden) State.refreshDeferred = true;
+    else loadWorkspaces();
+  });
 }
 
 function onSseOpen() {
@@ -681,22 +788,75 @@ function scheduleLiveMetricsRefresh(delay = 2000) {
     const res = await Utils.api("/api/runs");
     if (!res.ok || ws !== State.activeWorkspace) return;
     State.runs = res.runs || [];
+    rebuildRunIndexes();
     assignColors();
     syncRunSelections();
     updateNav();
-    refreshLiveView();
+    if (State.view === "live") refreshLiveView();
+    else State.staleData = true;
   }, delay);
 }
 
+function scheduleRunsMetricsRefresh(delay = 2000) {
+  if (State.runsRefreshTimer || State.refreshTimer) return;
+  State.runsRefreshTimer = setTimeout(async () => {
+    State.runsRefreshTimer = null;
+    if (document.hidden) {
+      State.refreshDeferred = true;
+      return;
+    }
+    if (State.view !== "runs") {
+      State.staleData = true;
+      return;
+    }
+    const ws = State.activeWorkspace;
+    const [runsRes, benchRes] = await Promise.all([
+      Utils.api("/api/runs"),
+      Utils.api("/api/benchmarks"),
+    ]);
+    if (!runsRes.ok || ws !== State.activeWorkspace) return;
+    State.runs = runsRes.runs || [];
+    if (benchRes.ok) {
+      State.benchmarks = benchRes.benchmarks || [];
+      State.benchByRun = {};
+      for (const b of State.benchmarks)
+        (State.benchByRun[b.run_id] ||= []).push(b);
+    }
+    rebuildRunIndexes();
+    assignColors();
+    syncRunSelections();
+    updateNav();
+    if (State.view === "runs") refreshRunsView();
+    else State.staleData = true;
+  }, delay);
+}
+
+async function onIdeaUpdatedEvent() {
+  if (document.hidden) {
+    State.refreshDeferred = true;
+    return;
+  }
+  const ws = State.activeWorkspace;
+  const res = await Utils.api("/api/ideas");
+  if (!res.ok || ws !== State.activeWorkspace) return;
+  State.ideas = res.ideas || [];
+  if (State.view === "ideas") refreshIdeasView();
+}
+
 function onMetricEvent() {
+  invalidateMetricCaches();
   if (State.view === "live") scheduleLiveMetricsRefresh(2000);
-  else if (State.view === "runs") scheduleRefresh(2000);
+  else if (State.view === "runs") scheduleRunsMetricsRefresh(2000);
   else State.staleData = true;
 }
 
 function onTelemetry(tick) {
   State.telemetry.ticks = [...(State.telemetry.ticks || []).slice(-59), tick];
   if (tick.diagnosis) State.telemetry.diagnosis = tick.diagnosis;
+  if (document.hidden) {
+    State.telemetryDirty = true;
+    return;
+  }
   if (State.view !== "live") return;
   const strip = $("telemetryStrip");
   if (
@@ -716,12 +876,21 @@ function onTelemetry(tick) {
   }
 }
 
-function onReport(rep) {
+async function onReport(rep) {
   Utils.toast(
     L(`新报告：${rep.title || rep.filename}`, `New report: ${rep.title || rep.filename}`),
   );
   if (State.view === "reports") State.activeReportUrl = rep.url;
-  scheduleRefresh(300);
+  if (document.hidden) {
+    State.refreshDeferred = true;
+    return;
+  }
+  const ws = State.activeWorkspace;
+  const res = await Utils.api("/api/reports");
+  if (!res.ok || ws !== State.activeWorkspace) return;
+  State.reports = res.reports || [];
+  if (State.view === "reports") refreshReportsView();
+  else if (State.view === "cv") renderCurrentView();
 }
 
 function alertKindLabel(kind) {
@@ -759,7 +928,24 @@ function onAlert(alert) {
 function tickClock() {
   if (document.hidden) return;
   const strip = $("telemetryStrip");
-  if (strip && !strip.hidden) strip.outerHTML = telemetryStripHtml();
+  if (strip && !strip.hidden) {
+    const ticks = State.telemetry.ticks || [];
+    const t = ticks[ticks.length - 1];
+    const age = t ? Date.now() / 1000 - Number(t.ts || 0) : Infinity;
+    const anyRunning = State.runs.some((r) => r.status === "running");
+    const ageEl = strip.querySelector?.("[data-telemetry-age]");
+    if (!t || (age > 600 && !anyRunning)) {
+      strip.outerHTML = telemetryStripHtml();
+    } else if (ageEl) {
+      const isStale = age > 90;
+      ageEl.className = isStale ? "stale" : "meta";
+      ageEl.textContent = isStale
+        ? L(`遥测停在 ${Utils.fmtAgo(t.ts)}`, `Telemetry stalled ${Utils.fmtAgo(t.ts)}`)
+        : Utils.fmtAgo(t.ts);
+    } else {
+      strip.outerHTML = telemetryStripHtml();
+    }
+  }
   document.querySelectorAll("[data-duration-run]").forEach((el) => {
     const run = runById(el.dataset.durationRun);
     if (run) el.textContent = Utils.fmtDur(Utils.runDuration(run));
@@ -785,6 +971,16 @@ function renderWorkspacePicker() {
 
 function resetWorkspaceState() {
   const { xAxis, ema, logY } = State.liveConfig;
+  State.liveAbort?.abort();
+  State.liveAbort = null;
+  State.lastLiveMetrics = null;
+  clearTimeout(State.runsQueryTimer);
+  State.runsQueryTimer = null;
+  clearTimeout(State.runsRefreshTimer);
+  State.runsRefreshTimer = null;
+  clearTimeout(State.ideaDraftTimer);
+  State.ideaDraftTimer = null;
+  State.ideaDraftPending = null;
   Object.assign(State, freshViewConfigs());
   Object.assign(State.liveConfig, { xAxis, ema, logY });
   State.selectedRunIds.clear();
@@ -796,6 +992,7 @@ function resetWorkspaceState() {
           ? defaultProbeState()
           : [];
   State.benchByRun = {};
+  rebuildRunIndexes();
 }
 
 async function switchWorkspace(name, { fromRoute = false } = {}) {
@@ -1184,19 +1381,86 @@ function renderLiveView(root) {
   root.innerHTML = `${viewHeader(L("实况", "Live"), controls, State.runs.length ? runCountSummary(State.runs) : "")}<div id="liveBody"></div>`;
   $("liveXAxis")?.addEventListener("change", (ev) => {
     cfg.xAxis = ev.target.value;
-    renderLiveBody();
+    refreshLiveChartsOnly();
   });
   $("liveEma")?.addEventListener("input", (ev) => {
     cfg.ema = Number(ev.target.value);
     $("liveEmaVal").textContent = cfg.ema.toFixed(2);
-    renderLiveBody();
+    scheduleLocalLiveChartRedraw();
   });
   $("liveLogY")?.addEventListener("change", (ev) => {
     cfg.logY = ev.target.checked;
-    renderLiveBody();
+    redrawLiveChartsLocal();
   });
   State.viewRefresh = refreshLiveView;
   renderLiveBody();
+}
+
+function scheduleLocalLiveChartRedraw() {
+  if (State.liveEmaRaf) return;
+  const run = () => {
+    State.liveEmaRaf = 0;
+    redrawLiveChartsLocal();
+  };
+  State.liveEmaRaf =
+    typeof requestAnimationFrame === "function"
+      ? requestAnimationFrame(run)
+      : setTimeout(run, 16);
+}
+
+function redrawLiveChartsLocal() {
+  if (State.liveAbort) return;
+  const chartsHost = $("liveCharts");
+  if (!chartsHost) {
+    renderLiveBody();
+    return;
+  }
+  renderLiveCharts(chartsHost, State.lastLiveMetrics);
+}
+
+async function fetchLiveMetricsCached(ids, xAxis) {
+  if (!ids.length) {
+    State.liveAbort?.abort();
+    State.liveAbort = null;
+    return null;
+  }
+  const ws = State.activeWorkspace;
+  const sortedIds = [...ids].sort().join(",");
+  const cacheKey = `${ws}|${sortedIds}|${xAxis}`;
+  const cached = State.metricsCache.get(cacheKey);
+  if (cached) return cached;
+  const epoch = State.metricsCacheEpoch;
+  State.liveAbort?.abort();
+  const ac = typeof AbortController === "function" ? new AbortController() : null;
+  State.liveAbort = ac;
+  const res = await Utils.api(
+    `/api/metrics?run_ids=${enc(ids.join(","))}&x_axis=${enc(xAxis)}&max_points=600`,
+    ac ? { signal: ac.signal } : {},
+  );
+  if (State.liveAbort === ac) State.liveAbort = null;
+  if (res.aborted) return { aborted: true };
+  if (res.ok && epoch === State.metricsCacheEpoch && ws === State.activeWorkspace) {
+    if (State.metricsCache.size >= 24) {
+      State.metricsCache.delete(State.metricsCache.keys().next().value);
+    }
+    State.metricsCache.set(cacheKey, res);
+  }
+  return res;
+}
+
+async function refreshLiveChartsOnly() {
+  const chartsHost = $("liveCharts");
+  if (!chartsHost) {
+    renderLiveBody();
+    return;
+  }
+  const seq = ++State.liveSeq;
+  const cfg = State.liveConfig;
+  const ids = [...cfg.activeRuns];
+  const res = await fetchLiveMetricsCached(ids, cfg.xAxis);
+  if (res?.aborted || seq !== State.liveSeq || !$("liveCharts")) return;
+  State.lastLiveMetrics = res;
+  renderLiveCharts($("liveCharts"), res);
 }
 
 function refreshLiveView() {
@@ -1230,6 +1494,7 @@ async function renderLiveBody() {
   const host = $("liveBody");
   if (!host) return;
   if (!State.runs.length) {
+    State.lastLiveMetrics = null;
     if (hasActiveTelemetry() || hasProbePanelData()) {
       host.innerHTML = `${telemetryStripHtml()}${hardwareLiveHtml()}${probePanelHtml()}${liveEmptyCompactHtml()}`;
       drawHardwareLiveCharts();
@@ -1241,13 +1506,35 @@ async function renderLiveBody() {
   const seq = ++State.liveSeq;
   const cfg = State.liveConfig;
   const ids = [...cfg.activeRuns];
-  const res = ids.length
-    ? await Utils.api(
-        `/api/metrics?run_ids=${enc(ids.join(","))}&x_axis=${enc(cfg.xAxis)}`,
-      )
-    : null;
-  if (seq !== State.liveSeq || !$("liveBody")) return;
-  host.innerHTML = `${telemetryStripHtml()}${hardwareLiveHtml()}${probePanelHtml()}${runChipsHtml()}<div id="liveCharts" data-testid="live-charts"></div>`;
+  const res = await fetchLiveMetricsCached(ids, cfg.xAxis);
+  if (res?.aborted || seq !== State.liveSeq || !$("liveBody")) return;
+  State.lastLiveMetrics = res;
+  if ($("liveCharts") && $("liveRunsWrap")) {
+    const strip = $("telemetryStrip");
+    if (strip) strip.outerHTML = telemetryStripHtml();
+    const hw = $("hwChartsSection");
+    const wantHw = Boolean(hardwareLiveHtml());
+    if (hw && wantHw) drawHardwareLiveCharts();
+    else if (Boolean(hw) !== wantHw) {
+      host.innerHTML = `${telemetryStripHtml()}${hardwareLiveHtml()}${probePanelHtml()}<div id="liveRunsWrap">${runChipsHtml()}</div><div id="liveCharts" data-testid="live-charts"></div>`;
+      drawHardwareLiveCharts();
+      renderLiveCharts($("liveCharts"), res);
+      return;
+    }
+    const probe = $("probePanel");
+    const wantProbe = hasProbePanelData();
+    if (probe && wantProbe) probe.outerHTML = probePanelHtml();
+    else if (Boolean(probe) !== wantProbe) {
+      host.innerHTML = `${telemetryStripHtml()}${hardwareLiveHtml()}${probePanelHtml()}<div id="liveRunsWrap">${runChipsHtml()}</div><div id="liveCharts" data-testid="live-charts"></div>`;
+      drawHardwareLiveCharts();
+      renderLiveCharts($("liveCharts"), res);
+      return;
+    }
+    $("liveRunsWrap").innerHTML = runChipsHtml();
+    renderLiveCharts($("liveCharts"), res);
+    return;
+  }
+  host.innerHTML = `${telemetryStripHtml()}${hardwareLiveHtml()}${probePanelHtml()}<div id="liveRunsWrap">${runChipsHtml()}</div><div id="liveCharts" data-testid="live-charts"></div>`;
   drawHardwareLiveCharts();
   renderLiveCharts($("liveCharts"), res);
 }
@@ -1313,8 +1600,8 @@ function telemetryStripHtml() {
       : "";
   const ageHtml =
     age > 90
-      ? `<span class="stale">${L(`遥测停在 ${Utils.fmtAgo(t.ts)}`, `Telemetry stalled ${Utils.fmtAgo(t.ts)}`)}</span>`
-      : `<span class="meta">${Utils.fmtAgo(t.ts)}</span>`;
+      ? `<span class="stale" data-telemetry-age="1">${L(`遥测停在 ${Utils.fmtAgo(t.ts)}`, `Telemetry stalled ${Utils.fmtAgo(t.ts)}`)}</span>`
+      : `<span class="meta" data-telemetry-age="1">${Utils.fmtAgo(t.ts)}</span>`;
   const statHtml = stats
     .map(
       ([k, v]) =>
@@ -1360,7 +1647,13 @@ function toggleLiveRun(id) {
   const set = State.liveConfig.activeRuns;
   if (set.has(id)) set.delete(id);
   else set.add(id);
-  renderLiveBody();
+  const wrap = $("liveRunsWrap");
+  if (wrap && $("liveCharts")) {
+    wrap.innerHTML = runChipsHtml();
+    refreshLiveChartsOnly();
+  } else {
+    renderLiveBody();
+  }
 }
 
 function pickLiveRuns(mode) {
@@ -1373,7 +1666,13 @@ function pickLiveRuns(mode) {
         ? State.runs.filter((r) => r.status === "running")
         : [];
   pick.forEach((r) => set.add(r.id));
-  renderLiveBody();
+  const wrap = $("liveRunsWrap");
+  if (wrap && $("liveCharts")) {
+    wrap.innerHTML = runChipsHtml();
+    refreshLiveChartsOnly();
+  } else {
+    renderLiveBody();
+  }
 }
 
 function groupKeysBySection(keys) {
@@ -1425,15 +1724,20 @@ function renderLiveCharts(host, res) {
   host.innerHTML = sections
     .map(([name, keys]) => liveSectionHtml(name, keys))
     .join("");
-  const draw = (details) =>
-    details.querySelectorAll(".chart-box[data-chart-key]").forEach((box) => {
+  const draw = (details) => {
+    const boxes = details.querySelectorAll(".chart-box[data-chart-key]");
+    if (!boxes.length) return;
+    const sharedW = Math.round(boxes[0].clientWidth || 0);
+    boxes.forEach((box) => {
       if (!box.firstChild)
         drawLiveChart(
           box,
           box.dataset.chartKey,
           bySeries.get(box.dataset.chartKey) || [],
+          sharedW,
         );
     });
+  };
   host.querySelectorAll("details.metric-section").forEach((details) => {
     if (details.open) draw(details);
     details.addEventListener("toggle", () => {
@@ -1445,7 +1749,7 @@ function renderLiveCharts(host, res) {
   });
 }
 
-function drawLiveChart(box, key, series) {
+function drawLiveChart(box, key, series, width = 0) {
   const cfg = State.liveConfig;
   const list = series.map((s) => ({
     label: s.run_name || s.run_id,
@@ -1453,6 +1757,7 @@ function drawLiveChart(box, key, series) {
     points: s.points,
   }));
   Charts.renderLineChart(box, list, {
+    ...(width >= 240 ? { width } : {}),
     legend: false,
     metricKey: key,
     ema: cfg.ema,
@@ -1564,7 +1869,11 @@ function renderRunsView(root) {
   root.innerHTML = `${viewHeader(L("实验", "Runs"), runsToolbarHtml(), runCountSummary(State.runs))}<div id="runsSelection"></div><div id="runsTable"></div>`;
   $("runsQuery").addEventListener("input", (ev) => {
     cfg.query = ev.target.value;
-    drawRunsTable();
+    clearTimeout(State.runsQueryTimer);
+    State.runsQueryTimer = setTimeout(() => {
+      State.runsQueryTimer = null;
+      drawRunsTable();
+    }, 120);
   });
   $("runsStatus").addEventListener("change", (ev) => {
     cfg.status = ev.target.value;
@@ -1835,6 +2144,28 @@ function setRunsSelected(ids, on) {
   ids.forEach((id) =>
     on ? State.selectedRunIds.add(id) : State.selectedRunIds.delete(id),
   );
+  const table = $("runsTable")?.querySelector?.('[data-testid="runs-table"]');
+  if (table && !State.runsConfig.groupBy) {
+    const idSet = new Set(ids);
+    table.querySelectorAll("tbody tr[data-run-id]").forEach((tr) => {
+      const rid = tr.dataset.runId;
+      if (!idSet.has(rid)) return;
+      tr.classList.toggle("selected", on);
+      const cb = tr.querySelector('input[data-action="select-run"]');
+      if (cb) cb.checked = on;
+    });
+    const visible = filteredRuns();
+    const allSel =
+      visible.length > 0 && visible.every((r) => State.selectedRunIds.has(r.id));
+    const someSel = visible.some((r) => State.selectedRunIds.has(r.id));
+    const headerCb = table.querySelector('input[data-action="select-all-runs"]');
+    if (headerCb) {
+      headerCb.checked = allSel;
+      headerCb.indeterminate = someSel && !allSel;
+    }
+    drawSelectionBar();
+    return;
+  }
   drawRunsTable();
 }
 
@@ -2021,6 +2352,7 @@ function ideaFilterSeg() {
 }
 
 function renderIdeasView(root) {
+  destroyIdeaEditor();
   const controls = `${State.ideas.length ? ideaFilterSeg() : ""}<button type="button" class="btn btn-primary btn-xs" data-action="new-idea" data-testid="idea-new">${L("新建假设", "New Idea")}</button>`;
   const header = viewHeader(
     L("假设", "Ideas"),
@@ -2116,7 +2448,19 @@ async function mountIdeaEditor(idea, body) {
   IdeaEditor.instance = editor;
 }
 
+function flushIdeaDraft() {
+  if (!State.ideaDraftTimer) return;
+  clearTimeout(State.ideaDraftTimer);
+  State.ideaDraftTimer = null;
+  const idea = State.ideaDraftPending;
+  State.ideaDraftPending = null;
+  if (idea && $("ideaForm")) {
+    State.ideaDrafts.set(draftKey(idea.id), collectIdeaForm(idea));
+  }
+}
+
 function destroyIdeaEditor() {
+  flushIdeaDraft();
   IdeaEditor.token += 1;
   MdEditor.destroy(IdeaEditor.instance);
   IdeaEditor.instance = null;
@@ -2243,12 +2587,21 @@ function collectIdeaForm(idea) {
 function onIdeaInput(idea) {
   const key = draftKey(idea.id);
   const wasDirty = State.ideaDrafts.has(key);
-  State.ideaDrafts.set(key, collectIdeaForm(idea));
-  $("ideaDirtyNote").textContent = L("有未保存的修改", "Unsaved changes");
-  if (!wasDirty) drawIdeaList();
+  const note = $("ideaDirtyNote");
+  const dirtyText = L("有未保存的修改", "Unsaved changes");
+  if (note && note.textContent !== dirtyText) note.textContent = dirtyText;
+  if (!wasDirty) {
+    State.ideaDrafts.set(key, collectIdeaForm(idea));
+    drawIdeaList();
+    return;
+  }
+  State.ideaDraftPending = idea;
+  clearTimeout(State.ideaDraftTimer);
+  State.ideaDraftTimer = setTimeout(flushIdeaDraft, 150);
 }
 
 async function saveIdea(idea) {
+  flushIdeaDraft();
   const form = collectIdeaForm(idea);
   const payload = {
     ...form,
@@ -2325,6 +2678,11 @@ async function deleteIdea(id) {
     Utils.toast(L(`删除失败：${res.error}`, `Delete failed: ${res.error}`));
     return;
   }
+  if (State.ideaDraftPending?.id === id) {
+    clearTimeout(State.ideaDraftTimer);
+    State.ideaDraftTimer = null;
+    State.ideaDraftPending = null;
+  }
   State.ideaDrafts.delete(draftKey(id));
   State.selectedIdeaId = null;
   history.replaceState(null, "", routeHash("ideas"));
@@ -2349,6 +2707,7 @@ async function insertArxiv() {
   const authors = res.authors || [];
   const who = `${authors.slice(0, 3).join(", ")}${authors.length > 3 ? L(" 等", " et al.") : ""}`;
   const quote = `\n\n> **${res.title}** (${res.published}) — ${who}\n> ${res.url}\n`;
+  flushIdeaDraft();
   const draft = collectIdeaForm(idea);
   draft.body += quote;
   IdeaEditor.instance?.setValue(draft.body);
@@ -2653,12 +3012,14 @@ function drawSampleBody(keys, index, rerender) {
     </div>`;
   $("llmSampleKey").addEventListener("change", (ev) => {
     cfg.sampleKey = ev.target.value;
-    rerender();
+    drawSampleBody(keys, index, rerender);
   });
   State.llmStep = (delta) => {
     const next = keys[Math.min(keys.length - 1, Math.max(0, i + delta))];
-    if (next) cfg.sampleKey = next;
-    rerender();
+    if (next && next !== cfg.sampleKey) {
+      cfg.sampleKey = next;
+      drawSampleBody(keys, index, rerender);
+    }
   };
 }
 
@@ -2698,11 +3059,21 @@ async function renderCvView(root) {
   }
   const cfg = State.cvConfig;
   const seq = State.renderSeq;
-  const res = runs.length
-    ? await Utils.api(
-        `/api/metrics?run_ids=${enc(runs.map((r) => r.id).join(","))}&x_axis=${enc(cfg.xAxis)}`,
-      )
-    : { ok: true, series: [], available_keys: [] };
+  const ws = State.activeWorkspace;
+  const epoch = State.metricsCacheEpoch;
+  const runIdsStr = runs.map((r) => r.id).join(",");
+  const cvCacheKey = `${ws}|${runIdsStr}|${cfg.xAxis}`;
+  let res = State.cvMetricsCache.get(cvCacheKey);
+  if (!res) {
+    res = runs.length
+      ? await Utils.api(
+          `/api/metrics?run_ids=${enc(runIdsStr)}&x_axis=${enc(cfg.xAxis)}`,
+        )
+      : { ok: true, series: [], available_keys: [] };
+    if (res.ok && epoch === State.metricsCacheEpoch && ws === State.activeWorkspace) {
+      State.cvMetricsCache.set(cvCacheKey, res);
+    }
+  }
   if (seq !== State.renderSeq) return;
   const keys = res.available_keys || [];
   cfg.metric = pickMetric(cfg.metric, keys, /^val|top1|err|acc|fid|clip/i);
@@ -2869,12 +3240,21 @@ function drawCvSlider(images) {
 // 6. RL (multi-seed bands + final performance statistics)
 // ---------------------------------------------------------------------------
 
-function fetchRlMetrics(runs, xAxis) {
+async function fetchRlMetrics(runs, xAxis) {
   const cfg = State.rlConfig;
-  const ids = enc(runs.map((r) => r.id).join(","));
-  return Utils.api(
-    `/api/metrics?run_ids=${ids}&x_axis=${enc(xAxis)}&group_by=group_id&agg=${enc(cfg.mode)}`,
+  const ws = State.activeWorkspace;
+  const epoch = State.metricsCacheEpoch;
+  const rawIds = runs.map((r) => r.id).join(",");
+  const cacheKey = `${ws}|${rawIds}|${xAxis}|${cfg.mode}`;
+  const cached = State.rlMetricsCache.get(cacheKey);
+  if (cached) return cached;
+  const res = await Utils.api(
+    `/api/metrics?run_ids=${enc(rawIds)}&x_axis=${enc(xAxis)}&group_by=group_id&agg=${enc(cfg.mode)}`,
   );
+  if (res.ok && epoch === State.metricsCacheEpoch && ws === State.activeWorkspace) {
+    State.rlMetricsCache.set(cacheKey, res);
+  }
+  return res;
 }
 
 async function loadRlData(runs) {
@@ -3366,12 +3746,40 @@ function renderReportsView(root) {
   State.viewRefresh = refreshReportsView;
 }
 
+function syncReportFrame(rep) {
+  const frame = document.querySelector?.('[data-testid="report-frame"]');
+  const list = $("reportList");
+  if (!frame || !list || !rep) return false;
+  const title = rep.title || rep.filename;
+  if (frame.getAttribute("src") !== rep.url) {
+    const next = document.createElement("iframe");
+    next.className = "report-frame";
+    next.src = rep.url;
+    next.title = title;
+    next.setAttribute("data-testid", "report-frame");
+    frame.replaceWith(next);
+  } else {
+    frame.title = title;
+  }
+  const heading = list.closest?.(".split")?.querySelector?.("section .card-title");
+  if (heading) heading.textContent = title;
+  const summary = document.querySelector?.('[data-testid="view-summary"]');
+  if (summary) {
+    const n = State.reports.length;
+    summary.textContent = n
+      ? L(`${n} 份报告`, `${n} ${n === 1 ? "report" : "reports"}`)
+      : "";
+  }
+  list.querySelectorAll('[data-action="select-report"]').forEach((btn) => {
+    btn.setAttribute("aria-current", String(btn.dataset.arg === rep.url));
+  });
+  return true;
+}
+
 function refreshReportsView() {
   const list = $("reportList");
-  const stillActive = State.reports.some(
-    (r) => r.url === State.activeReportUrl,
-  );
-  if (!list || !stillActive) {
+  const active = State.reports.find((r) => r.url === State.activeReportUrl);
+  if (!list || !active) {
     renderCurrentView();
     return;
   }
@@ -3379,6 +3787,7 @@ function refreshReportsView() {
     .sort(byCreatedDesc)
     .map(reportItemHtml)
     .join("");
+  syncReportFrame(active);
 }
 
 // ---------------------------------------------------------------------------
@@ -3700,6 +4109,8 @@ const ACTIONS = {
   },
   "select-report": (url) => {
     State.activeReportUrl = url;
+    const rep = State.reports.find((r) => r.url === url);
+    if (syncReportFrame(rep)) return;
     renderCurrentView();
   },
   "pop-report": () => {
@@ -3775,7 +4186,6 @@ function initEvents() {
     if (ev.target === $("modal")) closeModal();
   });
   $("modal").addEventListener("close", onModalClosed);
-  syncRevealButtonLabel();
   setInterval(tickClock, 15000);
 }
 
@@ -3789,7 +4199,9 @@ async function init() {
   if (route.idea) State.selectedIdeaId = route.idea;
   if (route.file) State.readerFile = route.file;
   connectSSE();
-  const res = await loadAllData();
+  let res = await loadAllData();
+  if (res.stale) res = await loadAllData();
+  if (res.stale) return;
   if (!res.ok) {
     renderServerDown(res.error);
     return;

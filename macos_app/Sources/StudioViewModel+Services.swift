@@ -13,15 +13,25 @@ final class KeepalivePipeLineBuffer: @unchecked Sendable {
     func appendAndExtractLines(_ chunk: Data) -> [String] {
         lock.lock()
         defer { lock.unlock() }
+        guard !chunk.isEmpty else { return [] }
         pending.append(chunk)
         var lines: [String] = []
-        while let nlIdx = pending.firstIndex(of: 0x0A) {
-            let lineData = pending.subdata(in: 0..<nlIdx)
-            pending.removeSubrange(0...nlIdx)
-            if let lineStr = String(data: lineData, encoding: .utf8)?
+        var cursor = pending.startIndex
+        let end = pending.endIndex
+        while cursor < end, let nlIdx = pending[cursor..<end].firstIndex(of: 0x0A) {
+            if nlIdx > cursor,
+               let lineStr = String(data: pending[cursor..<nlIdx], encoding: .utf8)?
                 .trimmingCharacters(in: .whitespacesAndNewlines),
                !lineStr.isEmpty {
                 lines.append(lineStr)
+            }
+            cursor = pending.index(after: nlIdx)
+        }
+        if cursor > pending.startIndex {
+            if cursor >= end {
+                pending.removeAll(keepingCapacity: true)
+            } else {
+                pending = Data(pending[cursor..<end])
             }
         }
         return lines
@@ -603,13 +613,30 @@ extension StudioViewModel {
             }
             var tick = 0
             var elapsedSec: Double = 0
+            var offlineProbeMod = 4
+            var lastProbedBaseURL = normalizedBaseURL
             while !Task.isCancelled {
                 let isOfflineIdle = !isConnected && normalizedBaseURL.isEmpty
-                let sleepSec: Double = isOfflineIdle ? 10.0 : 2.5
+                let isForeground = NSApp.isActive
+                let sleepSec: Double
+                if isOfflineIdle {
+                    sleepSec = 10.0
+                } else if isConnected {
+                    sleepSec = isForeground ? 2.5 : 8.0
+                } else {
+                    sleepSec = isForeground ? 4.0 : 12.0
+                }
                 try? await Task.sleep(nanoseconds: UInt64(sleepSec * 1_000_000_000))
                 elapsedSec += sleepSec
                 tick += 1
+                let currentBaseURL = normalizedBaseURL
+                let baseURLChanged = currentBaseURL != lastProbedBaseURL
+                if baseURLChanged {
+                    lastProbedBaseURL = currentBaseURL
+                    offlineProbeMod = 4
+                }
                 if isConnected {
+                    offlineProbeMod = 4
                     // 生成任务进行中由 pollColabJob 附带 telemetry 实时更新图表，仅每 15s 低频同步一次全局状态，避免争抢 Gradio 隧道
                     if !isGenerating || tick % 6 == 0 {
                         await checkColabStatus(silent: true)
@@ -621,13 +648,17 @@ extension StudioViewModel {
                     if keepaliveDaemonProcess != nil {
                         stopKeepaliveDaemon()
                     }
-                    if !normalizedBaseURL.isEmpty && tick % 4 == 0 {
+                    if !currentBaseURL.isEmpty && (baseURLChanged || tick % offlineProbeMod == 0) {
                         await checkColabStatus(silent: true)
+                        if !isConnected {
+                            offlineProbeMod = min(30, offlineProbeMod * 2)
+                        }
                     }
                 }
 
                 // 未连接云端实例时每 ~40s 低频刷新一次官方 CU 余额与活跃分配数；已连接时由常驻 keepalive_daemon 实时回传
-                if elapsedSec >= 40.0 && cliLoggedIn && !isWakingColab && !isConnected {
+                let usageInterval: Double = isForeground ? 40.0 : 120.0
+                if elapsedSec >= usageInterval && cliLoggedIn && !isWakingColab && !isConnected {
                     elapsedSec = 0
                     await refreshOfficialColabAccountUsage()
                 } else if tick % 24 == 0 && cliLoggedIn && !isWakingColab && isConnected && keepaliveDaemonProcess?.isRunning != true {
@@ -639,31 +670,40 @@ extension StudioViewModel {
 
     // MARK: - 本地历史媒体库（支持 MP4 视频与 PNG/JPG 图片）
     func refreshLocalMedia() {
-        let allURLs = (try? FileManager.default.contentsOfDirectory(
-            at: localSaveDir,
-            includingPropertiesForKeys: [.creationDateKey],
-            options: [.skipsHiddenFiles]
-        )) ?? []
+        localMediaRefreshSeq += 1
+        let seq = localMediaRefreshSeq
+        let dir = localSaveDir
+        let elapsedSnapshot = mediaElapsedMap
+        Task.detached(priority: .utility) {
+            let allURLs = (try? FileManager.default.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.creationDateKey],
+                options: [.skipsHiddenFiles]
+            )) ?? []
 
-        let validExts: Set<String> = ["mp4", "png", "jpg", "jpeg", "webp"]
-        let filtered = allURLs.filter { validExts.contains($0.pathExtension.lowercased()) }
-        let items: [LocalMediaItem] = filtered.compactMap { url in
-            let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
-            let date = (attrs?[.creationDate] as? Date) ?? Date.distantPast
-            let ext = url.pathExtension.lowercased()
-            let fname = url.lastPathComponent
-            return LocalMediaItem(
-                url: url,
-                filename: fname,
-                isImage: ext != "mp4",
-                createdAt: date,
-                elapsedSeconds: mediaElapsedMap[fname]
-            )
-        }.sorted(by: { $0.createdAt > $1.createdAt })
+            let validExts: Set<String> = ["mp4", "png", "jpg", "jpeg", "webp"]
+            let items: [LocalMediaItem] = allURLs.compactMap { url in
+                let ext = url.pathExtension.lowercased()
+                guard validExts.contains(ext) else { return nil }
+                let vals = try? url.resourceValues(forKeys: [.creationDateKey])
+                let date = vals?.creationDate ?? Date.distantPast
+                let fname = url.lastPathComponent
+                return LocalMediaItem(
+                    url: url,
+                    filename: fname,
+                    isImage: ext != "mp4",
+                    createdAt: date,
+                    elapsedSeconds: elapsedSnapshot[fname]
+                )
+            }.sorted(by: { $0.createdAt > $1.createdAt })
 
-        self.localMediaItems = items
-        if currentMediaURL == nil, let first = items.first {
-            selectMedia(first.url)
+            await MainActor.run { [weak self] in
+                guard let self, self.localMediaRefreshSeq == seq else { return }
+                self.setIfChanged(&self.localMediaItems, items)
+                if self.currentMediaURL == nil, let first = items.first {
+                    self.selectMedia(first.url)
+                }
+            }
         }
     }
 
@@ -683,58 +723,63 @@ extension StudioViewModel {
 
     func applyStatusResponse(_ decoded: ColabStatusResponse) {
         let wasConnected = isConnected
-        isConnected = true
+        setIfChanged(&isConnected, true)
         if !wasConnected {
             didAttemptColabEnvProbe = false
         }
         if !didAttemptColabEnvProbe && colabEnvInfo == nil && shouldAutoProbeEnv {
             Task { await probeColabEnvironment(force: false) }
         }
-        gpuName = decoded.gpu_name ?? "Colab GPU"
-        vramFreeGB = decoded.vram_free_gb ?? 0.0
-        vramTotalGB = decoded.vram_total_gb ?? 0.0
-        vramUsedGB = decoded.vram_used_gb ?? 0.0
-        ramTotalGB = decoded.ram_total_gb ?? ramTotalGB
-        ramUsedGB = decoded.ram_used_gb ?? ramUsedGB
-        ramFreeGB = decoded.ram_free_gb ?? ramFreeGB
-        diskTotalGB = decoded.disk_total_gb ?? diskTotalGB
-        diskUsedGB = decoded.disk_used_gb ?? diskUsedGB
-        diskFreeGB = decoded.disk_free_gb ?? diskFreeGB
-        shmTotalGB = decoded.shm_total_gb ?? shmTotalGB
-        shmUsedGB = decoded.shm_used_gb ?? shmUsedGB
-        shmFreeGB = decoded.shm_free_gb ?? shmFreeGB
-        driveTotalGB = decoded.drive_total_gb ?? driveTotalGB
-        driveUsedGB = decoded.drive_used_gb ?? driveUsedGB
-        driveFreeGB = decoded.drive_free_gb ?? driveFreeGB
+        setIfChanged(&gpuName, stripEmoji(decoded.gpu_name ?? "Colab GPU"))
+        setIfChanged(&vramFreeGB, decoded.vram_free_gb ?? 0.0)
+        setIfChanged(&vramTotalGB, decoded.vram_total_gb ?? 0.0)
+        setIfChanged(&vramUsedGB, decoded.vram_used_gb ?? 0.0)
+        setIfChanged(&ramTotalGB, decoded.ram_total_gb ?? ramTotalGB)
+        setIfChanged(&ramUsedGB, decoded.ram_used_gb ?? ramUsedGB)
+        setIfChanged(&ramFreeGB, decoded.ram_free_gb ?? ramFreeGB)
+        setIfChanged(&diskTotalGB, decoded.disk_total_gb ?? diskTotalGB)
+        setIfChanged(&diskUsedGB, decoded.disk_used_gb ?? diskUsedGB)
+        setIfChanged(&diskFreeGB, decoded.disk_free_gb ?? diskFreeGB)
+        setIfChanged(&shmTotalGB, decoded.shm_total_gb ?? shmTotalGB)
+        setIfChanged(&shmUsedGB, decoded.shm_used_gb ?? shmUsedGB)
+        setIfChanged(&shmFreeGB, decoded.shm_free_gb ?? shmFreeGB)
+        setIfChanged(&driveTotalGB, decoded.drive_total_gb ?? driveTotalGB)
+        setIfChanged(&driveUsedGB, decoded.drive_used_gb ?? driveUsedGB)
+        setIfChanged(&driveFreeGB, decoded.drive_free_gb ?? driveFreeGB)
         recordTelemetrySample()
         if let remoteCustom = decoded.custom_models {
             mergeRemoteCustomModels(remoteCustom)
         }
-        loadedModelId = decoded.loaded_model_id
+        setIfChanged(&loadedModelId, decoded.loaded_model_id)
+        let nextLoadedIds: [String]
         if let ids = decoded.loaded_model_ids {
-            loadedModelIds = ids
+            nextLoadedIds = ids
         } else if let single = decoded.loaded_model_id, decoded.model_loaded == true {
-            loadedModelIds = [single]
+            nextLoadedIds = [single]
         } else if decoded.any_model_loaded == false {
-            loadedModelIds = []
+            nextLoadedIds = []
+        } else {
+            nextLoadedIds = loadedModelIds
         }
+        setIfChanged(&loadedModelIds, nextLoadedIds)
         if let details = decoded.loaded_models_detail {
-            loadedModelsDetail = details.map { item in
+            let cleanedDetails = details.map { item in
                 var clean = item
                 clean.name = stripEmoji(item.name)
                 if let m = item.mode { clean.mode = stripEmoji(m) }
                 return clean
             }
+            setIfChanged(&loadedModelsDetail, cleanedDetails)
         } else if decoded.any_model_loaded == false {
-            loadedModelsDetail = []
+            setIfChanged(&loadedModelsDetail, [])
         }
-        modelLoaded = loadedModelIds.contains(selectedModelId) || (decoded.model_loaded ?? false)
-        currentModelName = decoded.current_model ?? L(Self.defaultModelNameZh, Self.defaultModelNameEn)
-        loadedContextLengthTokens = decoded.loaded_context_length ?? 0
+        setIfChanged(&modelLoaded, loadedModelIds.contains(selectedModelId) || (decoded.model_loaded ?? false))
+        setIfChanged(&currentModelName, stripEmoji(decoded.current_model ?? L(Self.defaultModelNameZh, Self.defaultModelNameEn)))
+        setIfChanged(&loadedContextLengthTokens, decoded.loaded_context_length ?? 0)
 
         if let remoteCtx = decoded.context_length {
             if remoteCtx == contextLengthTokens {
-                remoteContextSynced = true
+                setIfChanged(&remoteContextSynced, true)
             } else if !remoteContextSynced && Date().timeIntervalSince(lastContextSyncAttemptAt) >= 8.0 {
                 lastContextSyncAttemptAt = Date()
                 Task { await syncContextLengthToColab() }
@@ -742,33 +787,33 @@ extension StudioViewModel {
         }
 
         if let files = decoded.files, !files.isEmpty {
-            modelFiles = files
+            setIfChanged(&modelFiles, files)
         }
-        downloadedCount = decoded.downloaded_count ?? downloadedCount
-        totalFileCount = decoded.total_count ?? activeModelSpec.defaultFiles.count
-        allDownloaded = decoded.all_downloaded ?? (downloadedCount == totalFileCount && totalFileCount > 0)
-        totalDiskSizeGB = decoded.total_size_gb ?? totalDiskSizeGB
-        drivePersisted = decoded.drive_persisted ?? false
-        bf16ShardsCount = decoded.bf16_shards_count ?? 0
-        isDownloadingWeights = decoded.is_downloading ?? false
-        isLoadingModel = decoded.is_loading_vram ?? false
+        setIfChanged(&downloadedCount, decoded.downloaded_count ?? downloadedCount)
+        setIfChanged(&totalFileCount, decoded.total_count ?? activeModelSpec.defaultFiles.count)
+        setIfChanged(&allDownloaded, decoded.all_downloaded ?? (downloadedCount == totalFileCount && totalFileCount > 0))
+        setIfChanged(&totalDiskSizeGB, decoded.total_size_gb ?? totalDiskSizeGB)
+        setIfChanged(&drivePersisted, decoded.drive_persisted ?? false)
+        setIfChanged(&bf16ShardsCount, decoded.bf16_shards_count ?? 0)
+        setIfChanged(&isDownloadingWeights, decoded.is_downloading ?? false)
+        setIfChanged(&isLoadingModel, decoded.is_loading_vram ?? false)
         syncMacOSRuntimeActivityAssertion()
         if cliLoggedIn && !isWakingColab && keepaliveDaemonProcess?.isRunning != true {
             Task { await ensureKeepaliveDaemonRunning() }
         }
-        if let p = decoded.task_progress { modelTaskProgress = p }
+        if let p = decoded.task_progress { setIfChanged(&modelTaskProgress, p) }
 
-        uptimeSeconds = decoded.uptime_seconds ?? uptimeSeconds
-        cuBurnRatePerHour = decoded.cu_burn_rate_per_hour ?? cuBurnRatePerHour
-        sessionCUUsed = decoded.session_cu_used ?? sessionCUUsed
+        setIfChanged(&uptimeSeconds, decoded.uptime_seconds ?? uptimeSeconds)
+        setIfChanged(&cuBurnRatePerHour, decoded.cu_burn_rate_per_hour ?? cuBurnRatePerHour)
+        setIfChanged(&sessionCUUsed, decoded.session_cu_used ?? sessionCUUsed)
         if let rGuardEnabled = decoded.remote_cost_guard_enabled {
             let rCap = decoded.remote_session_cu_cap ?? 0.0
             let rFloor = decoded.remote_balance_floor_cu ?? 0.0
-            remoteCostGuardActive = rGuardEnabled && (rCap > 0 || rFloor > 0)
+            setIfChanged(&remoteCostGuardActive, rGuardEnabled && (rCap > 0 || rFloor > 0))
             let expectedCap = costGuardEnabled ? sessionCULimit : 0.0
             let expectedFloor = costGuardEnabled ? balanceFloorCU : 0.0
             if rGuardEnabled == costGuardEnabled && abs(rCap - expectedCap) < 0.05 && abs(rFloor - expectedFloor) < 0.05 {
-                remoteCostGuardSynced = true
+                setIfChanged(&remoteCostGuardSynced, true)
             } else if !remoteCostGuardSynced && Date().timeIntervalSince(lastCostGuardSyncAttemptAt) >= 8.0 {
                 Task { await syncCostGuardToColab() }
             }
@@ -788,18 +833,18 @@ extension StudioViewModel {
             hourlyCost: displayBurnRate,
             currency: "CU"
         )
-        idleRemainingSeconds = decoded.idle_remaining_seconds ?? idleRemainingSeconds
+        setIfChanged(&idleRemainingSeconds, decoded.idle_remaining_seconds ?? idleRemainingSeconds)
         if let remoteIdle = decoded.idle_timeout_minutes {
             if remoteIdle == idleTimeoutMinutes {
-                remoteIdleSynced = true
+                setIfChanged(&remoteIdleSynced, true)
             } else if Date().timeIntervalSince(lastIdleSyncAttemptAt) >= 8.0 {
-                remoteIdleSynced = false
+                setIfChanged(&remoteIdleSynced, false)
                 lastIdleSyncAttemptAt = Date()
                 let targetIdle = idleTimeoutMinutes
                 Task { await updateIdleTimeoutConfig(targetIdle) }
             }
         }
-        apiRequestCount = decoded.api_request_count ?? apiRequestCount
+        setIfChanged(&apiRequestCount, decoded.api_request_count ?? apiRequestCount)
         if decoded.api_key_configured == false && !remoteApiKeySynced {
             remoteApiKeySynced = true
             Task { await syncApiKeyToColab(initializeOnly: true) }
@@ -808,37 +853,38 @@ extension StudioViewModel {
             syncRemoteColabConsoleLines(lines)
         }
         if let cf = decoded.comfyui {
-            comfyRunning = cf.is_running ?? false
-            comfyStarting = cf.is_starting ?? false
-            comfySyncingDrive = cf.is_syncing_drive ?? false
-            comfyDownloadingWeight = cf.is_downloading_weight ?? false
-            comfyInstallingPackId = cf.installing_pack_id ?? ""
-            comfyProgress = cf.progress ?? 0.0
+            setIfChanged(&comfyRunning, cf.is_running ?? false)
+            setIfChanged(&comfyStarting, cf.is_starting ?? false)
+            setIfChanged(&comfySyncingDrive, cf.is_syncing_drive ?? false)
+            setIfChanged(&comfyDownloadingWeight, cf.is_downloading_weight ?? false)
+            setIfChanged(&comfyInstallingPackId, cf.installing_pack_id ?? "")
+            setIfChanged(&comfyProgress, cf.progress ?? 0.0)
             if let sm = cf.status_message, !sm.isEmpty {
-                comfyStatusMessage = sm
+                setIfChanged(&comfyStatusMessage, stripEmoji(sm))
             }
             let prevComfyURL = comfyPublicURL
-            comfyPublicURL = cf.public_url ?? ""
-            if comfyPublicURL != prevComfyURL && !comfyPublicURL.isEmpty {
+            let nextComfyURL = cf.public_url ?? ""
+            setIfChanged(&comfyPublicURL, nextComfyURL)
+            if nextComfyURL != prevComfyURL && !nextComfyURL.isEmpty {
                 syncActiveBackendToLocalGateway()
             }
-            comfyQueueRunning = cf.queue_running ?? 0
-            comfyQueuePending = cf.queue_pending ?? 0
+            setIfChanged(&comfyQueueRunning, cf.queue_running ?? 0)
+            setIfChanged(&comfyQueuePending, cf.queue_pending ?? 0)
             if let pl = cf.persistence_label, !pl.isEmpty {
-                comfyPersistenceLabel = pl
+                setIfChanged(&comfyPersistenceLabel, pl)
             }
-            comfyDrivePersisted = cf.drive_persisted ?? drivePersisted
+            setIfChanged(&comfyDrivePersisted, cf.drive_persisted ?? drivePersisted)
             if let pr = cf.persist_root, !pr.isEmpty {
-                comfyPersistRoot = pr
+                setIfChanged(&comfyPersistRoot, pr)
             }
-            comfyCustomNodesCount = cf.custom_nodes_count ?? 0
-            comfyModelsCount = cf.models_count ?? 0
-            comfyWorkflowsCount = cf.workflows_count ?? 0
+            setIfChanged(&comfyCustomNodesCount, cf.custom_nodes_count ?? 0)
+            setIfChanged(&comfyModelsCount, cf.models_count ?? 0)
+            setIfChanged(&comfyWorkflowsCount, cf.workflows_count ?? 0)
             if let outs = cf.recent_outputs {
-                comfyRecentOutputs = outs
+                setIfChanged(&comfyRecentOutputs, outs)
             }
             if let packs = cf.preset_packs, !packs.isEmpty {
-                comfyPresetPacks = packs
+                setIfChanged(&comfyPresetPacks, packs)
             }
         }
     }
@@ -901,7 +947,18 @@ extension StudioViewModel {
         let orderedIds = validRemote.map { $0.id } + customModels.map { $0.id }.filter { id in
             !catalogIds.contains(id) && !validRemote.contains(where: { $0.id == id })
         }
-        customModels = orderedIds.compactMap { existingById[$0] }
+        let nextCustom = orderedIds.compactMap { existingById[$0] }
+        let changed = nextCustom.count != customModels.count
+            || zip(nextCustom, customModels).contains { lhs, rhs in
+                lhs.id != rhs.id
+                    || lhs.repoId != rhs.repoId
+                    || lhs.nameZh != rhs.nameZh
+                    || lhs.includePattern != rhs.includePattern
+                    || lhs.approxSizeGB != rhs.approxSizeGB
+                    || lhs.modality != rhs.modality
+            }
+        guard changed else { return }
+        customModels = nextCustom
         savePersistedCustomModels()
     }
 
