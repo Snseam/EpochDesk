@@ -50,8 +50,11 @@ const Charts = (() => {
   // Draw at the container's real pixel width so axis text stays 10px instead of
   // scaling with the viewBox; full-width charts are capped at 360px tall.
   function chartSize(container, opts, defW, defH) {
-    const measured = Math.round(container.clientWidth || 0);
-    const W = opts.width || (measured >= 240 ? measured : defW);
+    let W = opts.width;
+    if (!W) {
+      const measured = Math.round(container.clientWidth || 0);
+      W = measured >= 240 ? measured : defW;
+    }
     const H =
       opts.height ||
       Math.round(Math.min(360, Math.max(defH, (W * defH) / defW)));
@@ -59,27 +62,52 @@ const Charts = (() => {
   }
 
   const redrawers = new WeakMap();
+  const pendingResizes = new Map();
+  let resizeRaf = 0;
+  function flushResizes() {
+    resizeRaf = 0;
+    for (const [target, width] of pendingResizes) {
+      const last = redrawers.get(target);
+      if (!last) continue;
+      if (!target.isConnected) {
+        resizeObserver?.unobserve(target);
+        redrawers.delete(target);
+      } else if (width >= 240 && Math.abs(width - last.width) > 24) {
+        last.redraw(width);
+      }
+    }
+    pendingResizes.clear();
+  }
   const resizeObserver =
     typeof ResizeObserver === "function"
       ? new ResizeObserver((entries) => {
-          for (const { target } of entries) {
+          for (const entry of entries) {
+            const target = entry.target;
             const last = redrawers.get(target);
             if (!last) continue;
             if (!target.isConnected) {
               resizeObserver.unobserve(target);
               redrawers.delete(target);
-            } else if (
-              target.clientWidth >= 240 &&
-              Math.abs(target.clientWidth - last.width) > 24
-            ) {
-              last.redraw();
+              continue;
             }
+            const width = Math.round(
+              entry.contentRect ? entry.contentRect.width : target.clientWidth || 0,
+            );
+            if (width >= 240 && Math.abs(width - last.width) > 24) {
+              pendingResizes.set(target, width);
+            }
+          }
+          if (pendingResizes.size && !resizeRaf) {
+            resizeRaf =
+              typeof requestAnimationFrame === "function"
+                ? requestAnimationFrame(flushResizes)
+                : setTimeout(flushResizes, 16);
           }
         })
       : null;
 
   function redrawOnResize(container, opts, width, redraw) {
-    if (!resizeObserver || opts.width) return;
+    if (!resizeObserver || opts.fixedWidth) return;
     redrawers.set(container, { width, redraw });
     resizeObserver.observe(container);
   }
@@ -181,11 +209,24 @@ const Charts = (() => {
     };
   }
 
+  let rectEpoch = 0;
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    const bumpRectEpoch = () => {
+      rectEpoch += 1;
+    };
+    window.addEventListener("scroll", bumpRectEpoch, {
+      capture: true,
+      passive: true,
+    });
+    window.addEventListener("resize", bumpRectEpoch, { passive: true });
+  }
+
   function attachHover(container, geo, rowsAt) {
     const svg = container.querySelector("svg");
     const tip = container.querySelector(".chart-tooltip");
     const cross = svg.querySelector(".crosshair");
     let rect = null;
+    let seenEpoch = -1;
     let rafId = 0;
     let pendingEv = null;
     const hide = () => {
@@ -195,6 +236,7 @@ const Charts = (() => {
       }
       pendingEv = null;
       rect = null;
+      seenEpoch = -1;
       tip.classList.add("hidden");
       cross.setAttribute("stroke-opacity", "0");
     };
@@ -202,7 +244,10 @@ const Charts = (() => {
       rafId = 0;
       const ev = pendingEv;
       if (!ev) return;
-      if (!rect) rect = svg.getBoundingClientRect();
+      if (!rect || seenEpoch !== rectEpoch) {
+        rect = svg.getBoundingClientRect();
+        seenEpoch = rectEpoch;
+      }
       const { mx, xVal } = xFromEvent(ev, svg, geo, rect);
       if (mx < geo.pad.left || mx > geo.W - geo.pad.right) return hide();
       cross.setAttribute("x1", mx.toFixed(1));
@@ -211,11 +256,15 @@ const Charts = (() => {
       tip.innerHTML = `<div class="tip-x">${Utils.esc(geo.xLabel)} ${fmtAxis(xVal)}</div>${rowsAt(xVal)}`;
       tip.classList.remove("hidden");
       const leftPct = (mx / geo.W) * 100;
-      tip.style.left = leftPct > 60 ? "auto" : `${leftPct + 2}%`;
-      tip.style.right = leftPct > 60 ? `${100 - leftPct + 2}%` : "auto";
+      const xPx = (mx / geo.W) * (rect.width || geo.W);
+      tip.style.transform =
+        leftPct > 60
+          ? `translate3d(${Math.round(xPx - 10)}px, 0, 0) translateX(-100%)`
+          : `translate3d(${Math.round(xPx + 10)}px, 0, 0)`;
     };
     svg.addEventListener("pointerenter", () => {
       rect = svg.getBoundingClientRect();
+      seenEpoch = rectEpoch;
     });
     svg.addEventListener("pointermove", (ev) => {
       pendingEv = ev;
@@ -289,8 +338,8 @@ const Charts = (() => {
 
   function renderLineChart(container, seriesList, opts = {}) {
     const size = chartSize(container, opts, 560, 220);
-    redrawOnResize(container, opts, size.W, () =>
-      renderLineChart(container, seriesList, opts),
+    redrawOnResize(container, opts, size.W, (w) =>
+      renderLineChart(container, seriesList, { ...opts, width: w }),
     );
     const pad = { top: 10, right: 12, bottom: 32, left: 50 };
     const logY = !!opts.logY;
@@ -361,8 +410,8 @@ const Charts = (() => {
 
   function renderBandChart(container, groups, opts = {}) {
     const size = chartSize(container, opts, 620, 260);
-    redrawOnResize(container, opts, size.W, () =>
-      renderBandChart(container, groups, opts),
+    redrawOnResize(container, opts, size.W, (w) =>
+      renderBandChart(container, groups, { ...opts, width: w }),
     );
     const pad = { top: 10, right: 12, bottom: 32, left: 50 };
     const xLabel = opts.xLabel || "env_step";
@@ -462,8 +511,8 @@ const Charts = (() => {
 
   function renderParetoChart(container, points, opts = {}) {
     const size = chartSize(container, opts, 620, 280);
-    redrawOnResize(container, opts, size.W, () =>
-      renderParetoChart(container, points, opts),
+    redrawOnResize(container, opts, size.W, (w) =>
+      renderParetoChart(container, points, { ...opts, width: w }),
     );
     const pad = { top: 12, right: 14, bottom: 34, left: 54 };
     const valid = points.filter(
@@ -517,10 +566,12 @@ const Charts = (() => {
     const filename = `${String(name || "chart").replace(/[^a-zA-Z0-9_-]/g, "_")}.svg`;
     const xml = new XMLSerializer().serializeToString(svgEl);
     const blob = new Blob([xml], { type: "image/svg+xml;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
+    a.href = url;
     a.download = filename;
     a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     Utils.toast(L(`已导出 ${filename}`, `Exported ${filename}`));
   }
 

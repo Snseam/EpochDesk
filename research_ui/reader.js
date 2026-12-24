@@ -34,12 +34,15 @@ const RD = {
   treeError: "",
   file: "",
   pdf: "",
+  pendingPdf: "",
+  pendingNote: "",
   pdfToken: null,
   viewer: null,
   link: null,
   task: null,
   doc: null,
   resize: null,
+  resizeTimer: null,
   pagesReady: false,
   fitWidth: true,
   pendingPage: 0,
@@ -48,6 +51,7 @@ const RD = {
   sel: null,
   dragStart: null,
   note: null,
+  notePromise: null,
   editor: null,
   dirty: false,
   touched: false,
@@ -189,10 +193,10 @@ function bindReaderShell() {
   scroll.addEventListener("scroll", hideSelBar, { passive: true });
   $("readerSelBar").addEventListener("mousedown", (ev) => ev.preventDefault());
   const note = $("readerNoteEditor");
-  note.addEventListener("keydown", onNoteKeydown);
   note.addEventListener("input", () => {
     if (RD.editor) onNoteInput();
   });
+  note.addEventListener("keydown", onNoteKeydown);
   note.addEventListener("mousedown", hideSelBar);
   syncInvertButton();
 }
@@ -250,15 +254,20 @@ function teardownReader() {
   flushNote();
   closeNoteEditor();
   closePdf();
+  clearTimeout(RD.resizeTimer);
   RD.resize?.disconnect();
   Object.assign(RD, {
     viewer: null,
     link: null,
     resize: null,
+    resizeTimer: null,
     entries: [],
     treeError: "",
     file: "",
+    pendingPdf: "",
+    pendingNote: "",
     note: null,
+    notePromise: null,
     sel: null,
     pendingPage: 0,
   });
@@ -267,14 +276,23 @@ function teardownReader() {
 function applyReaderMode() {
   const shell = $("readerShell");
   if (!shell) return;
+  const hasPdf = Boolean(RD.pdf || RD.pendingPdf);
   const stored = readStore(READER_MODE_KEY, "split");
-  const mode = RD.pdf ? stored : "note";
+  const mode = hasPdf ? stored : "note";
   shell.dataset.mode = RD.file ? mode : "empty";
   shell.querySelectorAll("#readerModeSeg button").forEach((b) => {
     b.setAttribute("aria-pressed", String(b.dataset.arg === mode));
-    b.disabled = !RD.pdf;
+    b.disabled = !hasPdf;
   });
   $("readerTitle").textContent = RD.file;
+  if (RD.file) {
+    if (mode !== "note" && RD.pendingPdf && !RD.pdfToken) {
+      openPdf(RD.pendingPdf);
+    }
+    if (mode !== "pdf" && RD.pendingNote && RD.note?.path !== RD.pendingNote) {
+      openNote(RD.pendingNote);
+    }
+  }
 }
 
 function splitIfMode(mode) {
@@ -361,15 +379,34 @@ async function openReaderFile(path, page = 0) {
     await loadReaderTree();
   }
   const pdf = isPdfPath(path) ? path : siblingPdf(path);
+  const notePath = isPdfPath(path) ? notePathFor(path) : path;
   RD.file = path;
+  RD.pendingPdf = pdf;
+  RD.pendingNote = notePath;
   State.readerFile = path;
   history.replaceState(null, "", routeHash("reader"));
   drawReaderTree();
   RD.pendingPage = 0;
-  const jobs = [
-    openPdf(pdf),
-    openNote(isPdfPath(path) ? notePathFor(path) : path),
-  ];
+  let mode = pdf ? readStore(READER_MODE_KEY, "split") : "note";
+  if (page > 0 && pdf && mode === "note") {
+    mode = "split";
+    writeStore(READER_MODE_KEY, "split");
+  }
+  const jobs = [];
+  if (mode === "note") {
+    if (RD.pdf && RD.pdf !== pdf) closePdf();
+    else if (!pdf) closePdf();
+    jobs.push(openNote(notePath));
+  } else if (mode === "pdf") {
+    if (RD.note && RD.note.path !== notePath) {
+      flushNote();
+      closeNoteEditor();
+      RD.note = null;
+    }
+    jobs.push(openPdf(pdf));
+  } else {
+    jobs.push(openPdf(pdf), openNote(notePath));
+  }
   if (page) jumpToPage(page);
   applyReaderMode();
   await Promise.all(jobs);
@@ -394,8 +431,10 @@ function loadPdfCss() {
 
 function loadPdfjs() {
   pdfjsModules ||= (async () => {
-    await loadPdfCss();
-    const lib = await import(`${PDFJS_BASE}pdf.min.mjs`);
+    const [, lib] = await Promise.all([
+      loadPdfCss(),
+      import(`${PDFJS_BASE}pdf.min.mjs`),
+    ]);
     globalThis.pdfjsLib = lib;
     lib.GlobalWorkerOptions.workerSrc = `${PDFJS_BASE}pdf.worker.min.mjs`;
     const viewer = await import(`${PDFJS_BASE}pdf_viewer.mjs`);
@@ -445,11 +484,15 @@ function ensurePdfViewer({ viewer: V }) {
   eventBus.on("pagerendered", ({ pageNumber }) =>
     drawPageHighlights(pageNumber),
   );
-  RD.resize = new ResizeObserver(() =>
-    requestAnimationFrame(() => {
-      if (RD.fitWidth) fitPdfWidth();
-    }),
-  );
+  RD.resize = new ResizeObserver(() => {
+    clearTimeout(RD.resizeTimer);
+    RD.resizeTimer = setTimeout(() => {
+      RD.resizeTimer = null;
+      requestAnimationFrame(() => {
+        if (RD.fitWidth) fitPdfWidth();
+      });
+    }, 120);
+  });
   RD.resize.observe(scroll);
   Object.assign(RD, { viewer, link });
   return viewer;
@@ -766,7 +809,8 @@ function showSelBar(html, x, y) {
 
 function hideSelBar() {
   const bar = $("readerSelBar");
-  if (bar) bar.hidden = true;
+  if (!bar || bar.hidden) return;
+  bar.hidden = true;
 }
 
 function clearPdfSelection() {
@@ -812,7 +856,11 @@ async function loadAnnotations(pdf, token) {
   if (!res.ok)
     Utils.toast(L(`读取高亮失败：${res.error}`, `Failed to load highlights: ${res.error}`));
   RD.annotations = res.ok ? res.items || [] : [];
-  for (let n = 1; n <= RD.doc.numPages; n += 1) drawPageHighlights(n);
+  if (!RD.annotations.length) return;
+  const pages = new Set(RD.annotations.map((a) => a.page));
+  for (const n of pages) {
+    if (RD.viewer?.getPageView(n - 1)?.div) drawPageHighlights(n);
+  }
 }
 
 function saveAnnotations() {
@@ -898,6 +946,7 @@ function closeNoteEditor() {
   MdEditor.destroy(RD.editor);
   Object.assign(RD, {
     editor: null,
+    notePromise: null,
     saveTimer: null,
     dirty: false,
     touched: false,
@@ -905,28 +954,35 @@ function closeNoteEditor() {
   });
 }
 
-async function openNote(path) {
-  if (RD.note?.path === path) return;
+function openNote(path) {
+  if (RD.note?.path === path) return RD.notePromise || Promise.resolve();
   flushNote();
   closeNoteEditor();
   const note = { ws: RD.ws, path, exists: false, mtime: null };
   RD.note = note;
   setNoteStatus("loading");
-  const res = await readerApi(note.ws, `/api/files/md?path=${enc(path)}`);
-  if (RD.note !== note) return;
-  if (!res.ok && !/not found/i.test(res.error || "")) {
-    setNoteStatus(
-      "error",
-      L(
-        `读取笔记失败：${res.error}。切换文件后再打开可重试。`,
-        `Failed to load note: ${res.error}. Switch files and reopen to retry.`,
-      ),
-    );
-    return;
-  }
-  note.exists = !!res.ok;
-  note.mtime = res.ok ? res.mtime : null;
-  await mountNoteEditor(note, res.ok ? res.content : "");
+  const p = (async () => {
+    const res = await readerApi(note.ws, `/api/files/md?path=${enc(path)}`);
+    if (RD.note !== note) return;
+    if (!res.ok && !/not found/i.test(res.error || "")) {
+      setNoteStatus(
+        "error",
+        L(
+          `读取笔记失败：${res.error}。切换文件后再打开可重试。`,
+          `Failed to load note: ${res.error}. Switch files and reopen to retry.`,
+        ),
+      );
+      return;
+    }
+    note.exists = !!res.ok;
+    note.mtime = res.ok ? res.mtime : null;
+    await mountNoteEditor(note, res.ok ? res.content : "");
+  })();
+  RD.notePromise = p;
+  p.finally(() => {
+    if (RD.notePromise === p) RD.notePromise = null;
+  });
+  return p;
 }
 
 async function mountNoteEditor(note, content) {
@@ -969,7 +1025,8 @@ async function mountNoteEditor(note, content) {
 
 function onNoteInput() {
   RD.dirty = true;
-  if (RD.conflict === null) setNoteStatus("dirty");
+  if (RD.conflict === null && $("readerNoteStatus")?.dataset.kind !== "dirty")
+    setNoteStatus("dirty");
   clearTimeout(RD.saveTimer);
   RD.saveTimer = setTimeout(flushNote, NOTE_SAVE_DELAY);
 }
@@ -1064,11 +1121,14 @@ function onNoteLink(href) {
     return;
   }
   const page = Number(m[2]);
-  const target = m[1] ? resolveNoteLink(RD.note?.path || "", m[1]) : RD.pdf;
-  if (target && target !== RD.pdf) {
+  const activePdf = RD.pdf || RD.pendingPdf;
+  const target = m[1] ? resolveNoteLink(RD.note?.path || "", m[1]) : activePdf;
+  if (target && target !== activePdf) {
+    splitIfMode("note");
     openReaderFile(target, page);
     return;
   }
+  if (!RD.pagesReady) RD.pendingPage = page;
   splitIfMode("note");
   jumpToPage(page);
 }
@@ -1081,8 +1141,14 @@ function quoteMarkdown(sel) {
   return `> ${text}\n>\n> — [p. ${sel.page}](${file}#page=${sel.page})\n\n`;
 }
 
-function quoteSelection(sel) {
+async function quoteSelection(sel) {
   if (!sel || !RD.pdf) return;
+  const pdf = RD.pdf;
+  splitIfMode("pdf");
+  const pending =
+    RD.notePromise || (!RD.editor && RD.pendingNote ? openNote(RD.pendingNote) : null);
+  if (pending) await pending;
+  if (RD.pdf !== pdf) return;
   if (!RD.editor) {
     Utils.toast(
       L("笔记编辑器还没准备好，稍后再试", "Note editor is still loading; try again in a moment"),
@@ -1090,7 +1156,6 @@ function quoteSelection(sel) {
     return;
   }
   const md = quoteMarkdown(sel);
-  splitIfMode("pdf");
   if (RD.touched) {
     RD.editor.focus();
     RD.editor.insertValue(`\n${md}`);

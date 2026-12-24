@@ -237,7 +237,7 @@ enum EpochDeskKeychain {
 // MARK: - AI Agent Skill 模板加载与一键安装 (~/.claude/skills/epochdesk-gpu/SKILL.md)
 
 enum AgentSkillStore {
-    static func loadSkillMarkdown() -> String {
+    private static let cachedSkillMarkdown: String = {
         if let path = LocalRuntimePaths.resolveBundledOrRepoConfig("epochdesk_agent_skill.md"),
            let txt = try? String(contentsOfFile: path, encoding: .utf8),
            !txt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -255,6 +255,10 @@ enum AgentSkillStore {
         3. Use `colab_upload`, `colab_exec`, and `colab_download` to run remote GPU tasks and pull artifacts.
         4. Call `colab_stop_all` when done to stop CU billing.
         """
+    }()
+
+    static func loadSkillMarkdown() -> String {
+        cachedSkillMarkdown
     }
 
     static func installToClaudeSkills() throws -> String {

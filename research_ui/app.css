@@ -732,8 +732,10 @@ label.field {
 }
 .chart-tooltip {
   position: absolute;
+  left: 0;
   top: 8px;
   pointer-events: none;
+  will-change: transform;
   background: var(--bg-elev);
   border: 1px solid var(--border-strong);
   border-radius: 7px;
@@ -1052,6 +1054,8 @@ html:root {
 }
 .reader-tree li {
   margin-left: calc(var(--depth, 0) * 12px);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 32px;
 }
 .reader-tree-dir {
   padding: 8px 6px 2px;
@@ -1298,6 +1302,8 @@ html:root {
 }
 .sample-tile {
   background: var(--bg-input);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 180px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   overflow: hidden;

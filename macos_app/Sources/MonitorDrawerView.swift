@@ -747,7 +747,7 @@ struct MonitorDrawerView: View {
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 2)
                 } else {
-                    VStack(spacing: 6) {
+                    LazyVStack(spacing: 6) {
                         ForEach(vm.monitorAlerts.prefix(25)) { alert in
                             alertRow(alert)
                         }

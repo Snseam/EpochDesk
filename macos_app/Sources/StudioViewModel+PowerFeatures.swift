@@ -6,9 +6,8 @@ import SwiftUI
 
 extension StudioViewModel {
     static func currentMonthKey() -> String {
-        let fmt = DateFormatter()
-        fmt.dateFormat = "yyyy-MM"
-        return fmt.string(from: Date())
+        let comps = Calendar.current.dateComponents([.year, .month], from: Date())
+        return String(format: "%04d-%02d", comps.year ?? 2026, comps.month ?? 1)
     }
 
     static func monthlySpendDefaultsKey() -> String {
@@ -251,7 +250,7 @@ extension StudioViewModel {
                 balanceFloorCU
             )
             warnings.insert(floorMsg, at: 0)
-            costGuardWarningMessage = warnings.joined(separator: " · ")
+            setIfChanged(&costGuardWarningMessage, warnings.joined(separator: " · "))
 
             if !balanceFloorTriggered && (isConnected || activeVMCount > 0) {
                 balanceFloorTriggered = true
@@ -270,7 +269,7 @@ extension StudioViewModel {
                 sessionCULimit
             )
             warnings.insert(capMsg, at: 0)
-            costGuardWarningMessage = warnings.joined(separator: " · ")
+            setIfChanged(&costGuardWarningMessage, warnings.joined(separator: " · "))
 
             if !sessionCapTriggered && (isConnected || activeVMCount > 0) {
                 sessionCapTriggered = true
@@ -283,7 +282,7 @@ extension StudioViewModel {
             return
         }
 
-        costGuardWarningMessage = warnings.joined(separator: " · ")
+        setIfChanged(&costGuardWarningMessage, warnings.joined(separator: " · "))
     }
 
     func syncCostGuardToColab() async {
@@ -985,6 +984,7 @@ extension StudioViewModel {
         powerW: Double = 0.0,
         runId: String = ""
     ) {
+        guard researchServerRunning else { return }
         let now = Date()
         if source == "colab" {
             guard now.timeIntervalSince(lastColabTelemetryPushAt) >= 3.0 else { return }
@@ -1179,9 +1179,6 @@ extension StudioViewModel {
         sshPollTimer = Timer.scheduledTimer(withTimeInterval: 10.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.sshConnected else { return }
-                if let connectedAt = self.sshConnectedAt {
-                    self.sshUptimeSeconds = Int(Date().timeIntervalSince(connectedAt))
-                }
                 // Adaptive polling: 10s while active in foreground, 30s while backgrounded.
                 if !NSApp.isActive {
                     self.sshBackgroundTickCount += 1
@@ -1191,9 +1188,13 @@ extension StudioViewModel {
                 } else {
                     self.sshBackgroundTickCount = 0
                 }
+                if let connectedAt = self.sshConnectedAt {
+                    self.setIfChanged(&self.sshUptimeSeconds, Int(Date().timeIntervalSince(connectedAt)))
+                }
                 await self.pollSSHHostStatus()
             }
         }
+        sshPollTimer?.tolerance = 1.5
     }
 
     func stopSSHStatusPolling() {
@@ -1219,25 +1220,28 @@ extension StudioViewModel {
             }
             return
         }
-        sshConnected = decoded.connected ?? true
+        setIfChanged(&sshConnected, decoded.connected ?? true)
         if let connectedAt = sshConnectedAt {
-            sshUptimeSeconds = Int(Date().timeIntervalSince(connectedAt))
+            setIfChanged(&sshUptimeSeconds, Int(Date().timeIntervalSince(connectedAt)))
         }
-        sshGPUs = decoded.gpus ?? []
-        sshRamUsedGB = decoded.ram_used_gb ?? 0.0
-        sshRamTotalGB = decoded.ram_total_gb ?? 0.0
-        sshDiskFreeGB = decoded.disk_free_gb ?? 0.0
-        sshDiskTotalGB = decoded.disk_total_gb ?? 0.0
-        sshTmuxSessions = decoded.tmux_sessions ?? []
+        setIfChanged(&sshGPUs, decoded.gpus ?? [])
+        setIfChanged(&sshRamUsedGB, decoded.ram_used_gb ?? 0.0)
+        setIfChanged(&sshRamTotalGB, decoded.ram_total_gb ?? 0.0)
+        setIfChanged(&sshDiskFreeGB, decoded.disk_free_gb ?? 0.0)
+        setIfChanged(&sshDiskTotalGB, decoded.disk_total_gb ?? 0.0)
+        setIfChanged(&sshTmuxSessions, decoded.tmux_sessions ?? [])
         if let activeTmux = decoded.tmux_sessions {
             let activeNames = Set(activeTmux.map(\.name))
-            sshServeSessions.removeAll { sess in
-                sess.host == host && !activeNames.contains(sess.tmux_session)
+            let filteredSessions = sshServeSessions.filter { sess in
+                !(sess.host == host && !activeNames.contains(sess.tmux_session))
+            }
+            if filteredSessions.count != sshServeSessions.count {
+                sshServeSessions = filteredSessions
             }
         }
-        sshSlurmJobs = decoded.slurm_jobs ?? []
+        setIfChanged(&sshSlurmJobs, decoded.slurm_jobs ?? [])
         if let envs = decoded.conda_envs {
-            sshCondaEnvs = envs
+            setIfChanged(&sshCondaEnvs, envs)
         }
         if sshWorkingDir.isEmpty, let cwd = decoded.cwd, !cwd.isEmpty {
             sshWorkingDir = cwd

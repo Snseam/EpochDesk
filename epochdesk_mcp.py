@@ -21,14 +21,20 @@ Allows local AI coding agents (Claude Code, Codex, Cursor, T3 Code, etc.) to dir
     (`monitor_status`, `monitor_subscribe`, `monitor_alerts`)
 """
 
+import atexit
+import contextlib
+import gzip
+import http.client
 import json
 import os
 import secrets
 import subprocess
 import sys
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+import weakref
 from typing import Any
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -665,6 +671,74 @@ def _parse_ssh_target(target: str) -> str | None:
     return None
 
 
+_LOCAL_HTTP_TLS = threading.local()
+_LOCAL_HOLDERS: weakref.WeakSet[Any] = weakref.WeakSet()
+_LOCAL_HOLDERS_LOCK = threading.Lock()
+_JSON_CFG_CACHE: dict[str, tuple[int, int, Any]] = {}
+
+
+def _close_local_conns_dict(conns: dict[tuple[str, int], http.client.HTTPConnection]) -> None:
+    for conn in list(conns.values()):
+        with contextlib.suppress(OSError, http.client.HTTPException):
+            conn.close()
+    conns.clear()
+
+
+class _LocalPoolHolder:
+    def __init__(self) -> None:
+        self.conns: dict[tuple[str, int], http.client.HTTPConnection] = {}
+        weakref.finalize(self, _close_local_conns_dict, self.conns)
+
+
+def _close_all_local_conns() -> None:
+    with _LOCAL_HOLDERS_LOCK:
+        holders = list(_LOCAL_HOLDERS)
+    for holder in holders:
+        _close_local_conns_dict(holder.conns)
+
+
+atexit.register(_close_all_local_conns)
+
+
+def _get_local_conns() -> dict[tuple[str, int], http.client.HTTPConnection]:
+    holder: _LocalPoolHolder | None = getattr(_LOCAL_HTTP_TLS, "holder", None)
+    if holder is None:
+        holder = _LocalPoolHolder()
+        _LOCAL_HTTP_TLS.holder = holder
+        with _LOCAL_HOLDERS_LOCK:
+            _LOCAL_HOLDERS.add(holder)
+    return holder.conns
+
+
+def _get_local_conn(host: str, port: int, timeout: float) -> http.client.HTTPConnection:
+    conns = _get_local_conns()
+    key = (host, port)
+    conn = conns.get(key)
+    if conn is not None:
+        conn.timeout = timeout
+        if conn.sock is not None:
+            try:
+                conn.sock.settimeout(timeout)
+            except OSError:
+                conns.pop(key, None)
+                with contextlib.suppress(OSError, http.client.HTTPException):
+                    conn.close()
+                conn = None
+    if conn is None:
+        conn = http.client.HTTPConnection(host, port, timeout=timeout)
+        conns[key] = conn
+    return conn
+
+
+def _drop_local_conn(host: str, port: int) -> None:
+    holder: _LocalPoolHolder | None = getattr(_LOCAL_HTTP_TLS, "holder", None)
+    if holder is not None:
+        conn = holder.conns.pop((host, port), None)
+        if conn is not None:
+            with contextlib.suppress(OSError, http.client.HTTPException):
+                conn.close()
+
+
 def _http_json_local(
     method: str,
     url: str,
@@ -674,30 +748,84 @@ def _http_json_local(
     headers: dict[str, str] | None = None,
     timeout: float = 20.0,
 ) -> tuple[int, Any, str]:
-    """Zero-overhead stdlib HTTP client for local loopback endpoints (avoids eager `requests` import)."""
+    """Zero-overhead stdlib HTTP/1.1 keep-alive client for local loopback endpoints."""
     if params:
         clean_params = {k: v for k, v in params.items() if v is not None}
         if clean_params:
             sep = "&" if "?" in url else "?"
             url = f"{url}{sep}{urllib.parse.urlencode(clean_params, doseq=True)}"
-    req_headers = dict(headers or {})
+    req_headers = {"Accept-Encoding": "gzip", "Connection": "keep-alive"}
+    if headers:
+        req_headers.update(headers)
     body: bytes | None = None
     if payload is not None:
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         req_headers.setdefault("Content-Type", "application/json")
-    req = urllib.request.Request(url, data=body, headers=req_headers, method=method.upper())
+
+    parsed = urllib.parse.urlparse(url)
+    upper_method = method.upper()
+    if parsed.scheme.lower() == "http":
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or 80
+        target = parsed.path or "/"
+        if parsed.query:
+            target = f"{target}?{parsed.query}"
+        for attempt in range(2):
+            conn = _get_local_conn(host, port, timeout)
+            reused = conn.sock is not None
+            try:
+                conn.request(upper_method, target, body=body, headers=req_headers)
+                resp = conn.getresponse()
+                status = int(resp.status)
+                raw_bytes = resp.read()
+                if (resp.getheader("Connection") or "").lower() == "close":
+                    _drop_local_conn(host, port)
+                if (resp.getheader("Content-Encoding") or "").lower() == "gzip" and raw_bytes:
+                    raw_bytes = gzip.decompress(raw_bytes)
+                raw_text = raw_bytes.decode("utf-8", errors="replace")
+                break
+            except (
+                http.client.RemoteDisconnected,
+                http.client.BadStatusLine,
+                http.client.CannotSendRequest,
+                BrokenPipeError,
+                ConnectionResetError,
+            ) as exc:
+                _drop_local_conn(host, port)
+                if attempt == 0 and (reused or upper_method in ("GET", "HEAD", "OPTIONS")):
+                    continue
+                raise urllib.error.URLError(exc) from exc
+            except http.client.HTTPException as exc:
+                _drop_local_conn(host, port)
+                raise urllib.error.URLError(exc) from exc
+            except Exception:
+                _drop_local_conn(host, port)
+                raise
+    else:
+        req_headers.pop("Connection", None)
+        req = urllib.request.Request(url, data=body, headers=req_headers, method=upper_method)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                status = int(resp.status)
+                raw_bytes = resp.read()
+                if (resp.headers.get("Content-Encoding") or "").lower() == "gzip" and raw_bytes:
+                    raw_bytes = gzip.decompress(raw_bytes)
+                raw_text = raw_bytes.decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as e:
+            status = int(e.code)
+            try:
+                err_bytes = e.read()
+                if (e.headers.get("Content-Encoding") or "").lower() == "gzip" and err_bytes:
+                    err_bytes = gzip.decompress(err_bytes)
+                raw_text = err_bytes.decode("utf-8", errors="replace")
+            finally:
+                with contextlib.suppress(OSError, http.client.HTTPException):
+                    e.close()
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            status = int(resp.status)
-            raw_text = resp.read().decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as e:
-        status = int(e.code)
-        raw_text = e.read().decode("utf-8", errors="replace")
-    try:
-        parsed = json.loads(raw_text) if raw_text else {}
+        parsed_json = json.loads(raw_text) if raw_text else {}
     except json.JSONDecodeError:
-        parsed = None
-    return status, parsed, raw_text
+        parsed_json = None
+    return status, parsed_json, raw_text
 
 
 def _check_local_gateway() -> dict[str, Any]:
@@ -818,6 +946,13 @@ def _research_overview(workspace: str, limit: int) -> dict[str, Any]:
             "ideas": [_pick(i, ("id", "title", "status", "kill_test")) for i in snap["ideas"]],
             "open_alerts": [_pick(a, ("id", "level", "title", "run_id")) for a in snap["open_alerts"]],
         }
+    overview = _research_request("GET", "/api/overview")
+    if overview.get("ok") and isinstance(overview.get("workspaces"), list):
+        return {
+            "ok": True,
+            "workspaces": overview["workspaces"],
+            "next": "Call research_overview with workspace=<name> for its runs, ideas and alerts.",
+        }
     index = _research_request("GET", "/api/workspaces")
     if not index.get("ok"):
         return index
@@ -927,7 +1062,9 @@ def _research_list_papers(_arguments: dict[str, Any], workspace: str) -> dict[st
     error = _unknown_workspace_error(workspace)
     if error:
         return error
-    tree = _research_request("GET", "/api/files/tree", params={"dir": "papers"}, workspace=workspace)
+    tree = _research_request(
+        "GET", "/api/files/tree", params={"dir": "papers", "include_annotations": "1"}, workspace=workspace
+    )
     if not tree.get("ok"):
         return tree
     entries = tree.get("entries") or []
@@ -938,8 +1075,12 @@ def _research_list_papers(_arguments: dict[str, Any], workspace: str) -> dict[st
         if entry.get("type") != "file" or not rel_path.lower().endswith(".pdf"):
             continue
         md_path = f"{rel_path[:-4]}.md"
-        ann = _research_request("GET", "/api/papers/annotations", params={"path": rel_path}, workspace=workspace)
-        ann_items = ann.get("items") if ann.get("ok") and isinstance(ann.get("items"), list) else []
+        if isinstance(entry.get("annotation_count"), int):
+            ann_count = int(entry["annotation_count"])
+        else:
+            ann = _research_request("GET", "/api/papers/annotations", params={"path": rel_path}, workspace=workspace)
+            ann_items = ann.get("items") if ann.get("ok") and isinstance(ann.get("items"), list) else []
+            ann_count = len(ann_items)
         papers.append(
             {
                 "path": rel_path,
@@ -948,7 +1089,7 @@ def _research_list_papers(_arguments: dict[str, Any], workspace: str) -> dict[st
                 "mtime": entry.get("mtime"),
                 "has_notes": md_path in md_paths,
                 "md_path": md_path if md_path in md_paths else "",
-                "annotation_count": len(ann_items),
+                "annotation_count": ann_count,
             }
         )
     return {"ok": True, "workspace": workspace, "papers": papers, "total": len(papers)}
@@ -1148,9 +1289,17 @@ RESEARCH_HANDLERS = {
 def _load_json_config(filename: str) -> Any:
     for base in (USER_CONFIG_DIR, REPO_CONFIG_DIR):
         p = os.path.join(base, filename)
-        if os.path.isfile(p):
-            with open(p, "r", encoding="utf-8") as f:
-                return {"source": p, "items": json.load(f)}
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        cached = _JSON_CFG_CACHE.get(p)
+        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            return {"source": p, "items": cached[2]}
+        with open(p, "r", encoding="utf-8") as f:
+            items = json.load(f)
+        _JSON_CFG_CACHE[p] = (st.st_mtime_ns, st.st_size, items)
+        return {"source": p, "items": items}
     return {"source": None, "items": []}
 
 

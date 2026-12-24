@@ -230,27 +230,46 @@ def _register_account_token(email: str, token_json: str, label: str = "") -> dic
     os.makedirs(ACCOUNTS_STORE_DIR, mode=0o700, exist_ok=True)
     tok_file = _account_token_filename(clean_email)
     tok_path = os.path.join(ACCOUNTS_STORE_DIR, tok_file)
-    _write_secure_file(tok_path, token_json)
+    token_changed = True
+    if os.path.exists(tok_path) and not os.path.islink(tok_path):
+        try:
+            st = os.lstat(tok_path)
+            if (st.st_mode & 0o777) == 0o600:
+                with open(tok_path, "r", encoding="utf-8") as existing_f:
+                    if existing_f.read() == token_json:
+                        token_changed = False
+        except Exception:
+            token_changed = True
+    if token_changed:
+        _write_secure_file(tok_path, token_json)
 
     accounts = _load_accounts_index()
-    now_iso = datetime.now(timezone.utc).isoformat()
+    clean_label = label.strip()
     entry = None
     for item in accounts:
         if str(item.get("email", "")).strip().lower() == clean_email:
             entry = item
             break
+    if (
+        entry is not None
+        and not token_changed
+        and entry.get("token_file") == tok_file
+        and (not clean_label or entry.get("label") == clean_label)
+    ):
+        return entry
+    now_iso = datetime.now(timezone.utc).isoformat()
     if entry is None:
         entry = {
             "email": clean_email,
-            "label": label.strip() or clean_email.split("@")[0],
+            "label": clean_label or clean_email.split("@")[0],
             "token_file": tok_file,
             "updated_at": now_iso,
         }
         accounts.append(entry)
     else:
         entry["token_file"] = tok_file
-        if label.strip():
-            entry["label"] = label.strip()
+        if clean_label:
+            entry["label"] = clean_label
         entry["updated_at"] = now_iso
     _save_accounts_index(accounts)
     return entry
@@ -1960,10 +1979,17 @@ def _open_colab_proxy_ws(s: SessionState, kernel_id: str, timeout_s: float = 15.
     )
 
 
-def _drain_proxy_ws_frames(ws: websocket.WebSocket, wait_s: float = 1.0, stop_on_msg_id: str = "") -> bool:
+def _drain_proxy_ws_frames(
+    ws: websocket.WebSocket,
+    wait_s: float = 1.0,
+    stop_on_msg_id: str = "",
+    stop_event: threading.Event | None = None,
+) -> bool:
     """排空服务端下发的 Jupyter 消息与控制帧（自动回复 Ping -> Pong，遇到 Close 立即返回 False）"""
     deadline = time.time() + max(0.05, wait_s)
     while True:
+        if stop_event is not None and stop_event.is_set():
+            return True
         rem = deadline - time.time()
         if rem <= 0:
             return True
@@ -1977,7 +2003,9 @@ def _drain_proxy_ws_frames(ws: websocket.WebSocket, wait_s: float = 1.0, stop_on
                 if stop_on_msg_id in raw_txt and '"execute_reply"' in raw_txt:
                     return True
         except websocket.WebSocketTimeoutException:
-            return True
+            if stop_on_msg_id or stop_event is None:
+                return True
+            continue
         except Exception:
             return False
 
@@ -2223,7 +2251,11 @@ def cmd_keepalive_daemon():
                             force_resync = True
                             last_warn = "ws heartbeat lost, reconnecting"
                     else:
-                        if _drain_proxy_ws_frames(cur_ws, wait_s=1.0):
+                        now_wait = time.time()
+                        next_hb = max(1.0, 25.0 - (now_wait - last_hb_ts))
+                        next_usage = max(1.0, 45.0 - (now_wait - last_usage_ts)) if last_usage_ts > 0.0 else 1.0
+                        drain_wait = max(1.0, min(8.0, next_hb, next_usage) / max(1, len(local_sessions)))
+                        if _drain_proxy_ws_frames(cur_ws, wait_s=drain_wait, stop_event=stop_event):
                             any_ws_ok = True
                         else:
                             _close_ws(ep)

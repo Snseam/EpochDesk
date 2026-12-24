@@ -21,27 +21,48 @@ final class ResearchWebViewController: NSObject, WKNavigationDelegate, WKUIDeleg
     private var webViews: [UUID: WKWebView] = [:]
     private var loadedURLs: [UUID: String] = [:]
     private var lastReloadNonces: [UUID: Int] = [:]
+    private var appliedThemes: [UUID: String] = [:]
+    private var appliedLanguages: [UUID: String] = [:]
     weak var viewModel: StudioViewModel?
     var currentTheme: String = "dark"
     var currentLanguage: String = LanguageManager.shared.lang.rawValue
 
     func webView(for tab: ResearchBrowserTab, viewModel: StudioViewModel, isDark: Bool) -> WKWebView {
         self.viewModel = viewModel
-        self.currentTheme = isDark ? "dark" : "light"
-        self.currentLanguage = LanguageManager.shared.lang.rawValue
+        let theme = isDark ? "dark" : "light"
+        let lang = LanguageManager.shared.lang.rawValue
+        self.currentTheme = theme
+        self.currentLanguage = lang
 
         if let existing = webViews[tab.id] {
             if loadedURLs[tab.id] != tab.urlString, let url = URL(string: tab.urlString) {
                 loadedURLs[tab.id] = tab.urlString
+                appliedThemes.removeValue(forKey: tab.id)
+                appliedLanguages.removeValue(forKey: tab.id)
                 existing.load(URLRequest(url: url))
             } else if lastReloadNonces[tab.id] != tab.reloadNonce {
                 lastReloadNonces[tab.id] = tab.reloadNonce
+                appliedThemes.removeValue(forKey: tab.id)
+                appliedLanguages.removeValue(forKey: tab.id)
                 if let url = URL(string: tab.urlString) {
                     if existing.url == nil {
                         existing.load(URLRequest(url: url))
                     } else {
                         existing.reload()
                     }
+                }
+            } else {
+                var jsParts: [String] = []
+                if appliedThemes[tab.id] != theme {
+                    jsParts.append("window.setEpochDeskTheme?.('\(theme)');")
+                    appliedThemes[tab.id] = theme
+                }
+                if appliedLanguages[tab.id] != lang {
+                    jsParts.append("window.setEpochDeskLang?.('\(lang)');")
+                    appliedLanguages[tab.id] = lang
+                }
+                if !jsParts.isEmpty {
+                    existing.evaluateJavaScript(jsParts.joined(separator: " "), completionHandler: nil)
                 }
             }
             return existing
@@ -78,6 +99,8 @@ final class ResearchWebViewController: NSObject, WKNavigationDelegate, WKUIDeleg
             }
             loadedURLs.removeValue(forKey: key)
             lastReloadNonces.removeValue(forKey: key)
+            appliedThemes.removeValue(forKey: key)
+            appliedLanguages.removeValue(forKey: key)
         }
     }
 
@@ -85,7 +108,8 @@ final class ResearchWebViewController: NSObject, WKNavigationDelegate, WKUIDeleg
         let theme = isDark ? "dark" : "light"
         currentTheme = theme
         let js = "window.setEpochDeskTheme?.('\(theme)');"
-        for wv in webViews.values {
+        for (id, wv) in webViews where appliedThemes[id] != theme {
+            appliedThemes[id] = theme
             wv.evaluateJavaScript(js, completionHandler: nil)
         }
     }
@@ -93,7 +117,8 @@ final class ResearchWebViewController: NSObject, WKNavigationDelegate, WKUIDeleg
     func applyLanguageToAllWebViews(lang: AppLanguage) {
         currentLanguage = lang.rawValue
         let js = "window.setEpochDeskLang?.('\(currentLanguage)');"
-        for wv in webViews.values {
+        for (id, wv) in webViews where appliedLanguages[id] != currentLanguage {
+            appliedLanguages[id] = currentLanguage
             wv.evaluateJavaScript(js, completionHandler: nil)
         }
     }
@@ -112,6 +137,10 @@ final class ResearchWebViewController: NSObject, WKNavigationDelegate, WKUIDeleg
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         currentLanguage = LanguageManager.shared.lang.rawValue
         let js = "window.setEpochDeskTheme?.('\(currentTheme)'); window.setEpochDeskLang?.('\(currentLanguage)');"
+        if let id = webViews.first(where: { $0.value === webView })?.key {
+            appliedThemes[id] = currentTheme
+            appliedLanguages[id] = currentLanguage
+        }
         webView.evaluateJavaScript(js, completionHandler: nil)
     }
 
@@ -330,7 +359,7 @@ final class ResearchWebViewController: NSObject, WKNavigationDelegate, WKUIDeleg
 
 struct ResearchWebViewRepresentable: NSViewRepresentable {
     let tab: ResearchBrowserTab
-    @ObservedObject var vm: StudioViewModel
+    let vm: StudioViewModel
     let isDark: Bool
 
     func makeNSView(context: Context) -> NSView {
@@ -345,7 +374,6 @@ struct ResearchWebViewRepresentable: NSViewRepresentable {
 
     func updateNSView(_ nsView: NSView, context: Context) {
         attachWebView(to: nsView)
-        ResearchWebViewController.shared.applyThemeToAllWebViews(isDark: isDark)
     }
 
     private func attachWebView(to container: NSView) {
@@ -397,9 +425,13 @@ struct ResearchWebWorkspaceView: View {
                                         Image(systemName: Self.tabSymbol(for: tab))
                                             .font(.system(size: 10.5, weight: .semibold))
                                             .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                                        Text(terminals.session(id: tab.terminalSessionID)?.title ?? tab.title)
-                                            .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
-                                            .lineLimit(1)
+                                        if let termSession = terminals.session(id: tab.terminalSessionID) {
+                                            ResearchTerminalTabTitle(session: termSession, isSelected: isSelected)
+                                        } else {
+                                            Text(tab.title)
+                                                .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                                                .lineLimit(1)
+                                        }
                                     }
                                 }
                                 .buttonStyle(.plain)
@@ -668,5 +700,16 @@ struct ResearchWebWorkspaceView: View {
         vm.openResearchTab(title: title.isEmpty ? (URL(string: raw)?.host ?? raw) : title, url: raw)
         customTabTitle = ""
         showCustomURLBar = false
+    }
+}
+
+private struct ResearchTerminalTabTitle: View {
+    @ObservedObject var session: TerminalSession
+    let isSelected: Bool
+
+    var body: some View {
+        Text(session.title)
+            .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+            .lineLimit(1)
     }
 }

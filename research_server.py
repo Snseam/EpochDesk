@@ -18,7 +18,10 @@ hosting the Research Cockpit HTML UI and managing local-first research workspace
 from __future__ import annotations
 
 import argparse
+import atexit
 import base64
+import bisect
+from collections import OrderedDict
 import csv
 import gzip
 import io
@@ -40,6 +43,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import weakref
 import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -86,8 +90,11 @@ def _iso_date(ts: float | None = None) -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts or _now()))
 
 
+_SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
 def _safe_name(name: str, fallback: str = "default") -> str:
-    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", (name or "").strip()).strip("._-")
+    cleaned = _SAFE_NAME_RE.sub("_", (name or "").strip()).strip("._-")
     return cleaned or fallback
 
 
@@ -174,26 +181,32 @@ def _interp_series(
         return [None] * len(grid_x)
     pts_sorted = pts if (presorted or _is_sorted_x(pts)) else sorted(pts, key=lambda p: p[0])
     n = len(pts_sorted)
-    x_first = pts_sorted[0][0]
-    x_last = pts_sorted[n - 1][0]
+    xs = [p[0] for p in pts_sorted]
+    ys = [p[1] for p in pts_sorted]
+    x_first = xs[0]
+    x_last = xs[-1]
+    bisect_right = bisect.bisect_right
     out: list[float | None] = []
     append = out.append
-    idx = 0
+    n_minus_1 = n - 1
     for gx in grid_x:
         if gx < x_first or gx > x_last:
             append(None)
             continue
-        while idx + 1 < n and pts_sorted[idx + 1][0] < gx:
-            idx += 1
-        x0, y0 = pts_sorted[idx]
-        if x0 == gx or idx + 1 >= n:
+        pos = bisect_right(xs, gx)
+        idx = pos - 1
+        if idx < 0:
+            idx = 0
+        x0 = xs[idx]
+        y0 = ys[idx]
+        if x0 == gx or idx >= n_minus_1:
             append(y0)
         else:
-            x1, y1 = pts_sorted[idx + 1]
+            x1 = xs[idx + 1]
             if x1 == x0:
                 append(y0)
             else:
-                append(y0 + ((gx - x0) / (x1 - x0)) * (y1 - y0))
+                append(y0 + ((gx - x0) / (x1 - x0)) * (ys[idx + 1] - y0))
     return out
 
 
@@ -275,14 +288,17 @@ _T_CRIT_95 = {
     1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262,
     10: 2.228, 12: 2.179, 15: 2.131, 20: 2.086, 25: 2.060, 30: 2.042, 40: 2.021, 60: 2.000, 120: 1.980,
 }
+_T_CRIT_95_KEYS = tuple(_T_CRIT_95)
+_T_CRIT_95_VALS = tuple(_T_CRIT_95.values())
 
 
 def t_crit_95(df: int) -> float:
     """Two-sided 95% Student-t critical value; rounds df down so the interval never gets narrower."""
     if df < 1:
         return float("nan")
-    usable = [k for k in _T_CRIT_95 if k <= df]
-    return _T_CRIT_95[max(usable)] if df <= 120 else 1.960
+    if df > 120:
+        return 1.960
+    return _T_CRIT_95_VALS[bisect.bisect_right(_T_CRIT_95_KEYS, df) - 1]
 
 
 def aggregate_multiseed(
@@ -304,20 +320,29 @@ def aggregate_multiseed(
     interpolated = [_interp_series(s, grid_x, presorted=True) for s in prepared]
 
     result: list[dict[str, Any]] = []
+    append = result.append
+    is_iqm = mode == "iqm"
+    is_ci95 = mode == "ci95"
     for i, gx in enumerate(grid_x):
         vals = [row[i] for row in interpolated if row[i] is not None]
         n_vals = len(vals)
         if not n_vals:
             continue
-        mean_v = sum(vals) / n_vals
-        iqm_v = _iqm(vals)
-        std_v = _fast_stdev(vals, mean_v)
-        center = iqm_v if mode == "iqm" else mean_v
-        if mode == "ci95":
+        s_vals = sorted(vals)
+        mean_v = sum(s_vals) / n_vals
+        if n_vals < 4:
+            iqm_v = mean_v
+        else:
+            k = n_vals >> 2
+            trimmed = s_vals[k:-k]
+            iqm_v = (sum(trimmed) / len(trimmed)) if trimmed else mean_v
+        std_v = _fast_stdev(s_vals, mean_v)
+        center = iqm_v if is_iqm else mean_v
+        if is_ci95:
             spread = (t_crit_95(n_vals - 1) * std_v / math.sqrt(n_vals)) if n_vals > 1 else 0.0
         else:
             spread = std_v
-        result.append(
+        append(
             {
                 "x": round(gx, 4),
                 "center": round(center, 6),
@@ -327,8 +352,8 @@ def aggregate_multiseed(
                 "std": round(std_v, 6),
                 "low": round(center - spread, 6),
                 "high": round(center + spread, 6),
-                "min": round(min(vals), 6),
-                "max": round(max(vals), 6),
+                "min": round(s_vals[0], 6),
+                "max": round(s_vals[-1], 6),
                 "n": n_vals,
             }
         )
@@ -339,10 +364,22 @@ def aggregate_multiseed(
 # Minimal Pure-Python TensorBoard tfevents Scalar Reader
 # ---------------------------------------------------------------------------
 
-def _read_varint(buf: bytes, pos: int) -> tuple[int, int]:
-    shift = 0
-    val = 0
-    while pos < len(buf):
+_UNPACK_Q = struct.Struct("<Q").unpack_from
+_UNPACK_D = struct.Struct("<d").unpack_from
+_UNPACK_F = struct.Struct("<f").unpack_from
+
+
+def _read_varint(buf: bytes | memoryview, pos: int, end: int | None = None) -> tuple[int, int]:
+    limit = len(buf) if end is None else end
+    if pos >= limit:
+        raise ValueError("Truncated varint")
+    b = buf[pos]
+    pos += 1
+    if not (b & 0x80):
+        return b, pos
+    val = b & 0x7F
+    shift = 7
+    while pos < limit:
         b = buf[pos]
         pos += 1
         val |= (b & 0x7F) << shift
@@ -352,16 +389,16 @@ def _read_varint(buf: bytes, pos: int) -> tuple[int, int]:
     raise ValueError("Truncated varint")
 
 
-def _parse_proto_fields(buf: bytes) -> list[tuple[int, int, Any]]:
+def _parse_proto_fields(buf: bytes | memoryview) -> list[tuple[int, int, Any]]:
     pos = 0
     fields: list[tuple[int, int, Any]] = []
     n = len(buf)
     while pos < n:
-        tag, pos = _read_varint(buf, pos)
+        tag, pos = _read_varint(buf, pos, n)
         field_num = tag >> 3
         wire_type = tag & 0x07
         if wire_type == 0:
-            val, pos = _read_varint(buf, pos)
+            val, pos = _read_varint(buf, pos, n)
             fields.append((field_num, wire_type, val))
         elif wire_type == 1:
             if pos + 8 > n:
@@ -369,7 +406,7 @@ def _parse_proto_fields(buf: bytes) -> list[tuple[int, int, Any]]:
             fields.append((field_num, wire_type, buf[pos : pos + 8]))
             pos += 8
         elif wire_type == 2:
-            length, pos = _read_varint(buf, pos)
+            length, pos = _read_varint(buf, pos, n)
             if pos + length > n:
                 break
             fields.append((field_num, wire_type, buf[pos : pos + length]))
@@ -386,47 +423,130 @@ def _parse_proto_fields(buf: bytes) -> list[tuple[int, int, Any]]:
 
 def parse_tfevents_scalars(raw: bytes) -> list[dict[str, Any]]:
     """Extract scalar (step, wall_time, tag, value) entries from a TensorBoard tfevents file."""
+    mv = memoryview(raw)
     pos = 0
-    n = len(raw)
+    n = len(mv)
     out: list[dict[str, Any]] = []
+    append = out.append
+    unpack_q = _UNPACK_Q
+    unpack_d = _UNPACK_D
+    unpack_f = _UNPACK_F
+    isfinite = math.isfinite
+
     while pos + 12 <= n:
-        length = struct.unpack_from("<Q", raw, pos)[0]
+        length = unpack_q(mv, pos)[0]
         pos += 12  # length (8) + masked_crc (4)
-        if pos + length + 4 > n:
+        rec_end = pos + length
+        if rec_end + 4 > n:
             break
-        payload = raw[pos : pos + length]
-        pos += length + 4  # data + footer_crc
 
         wall_time = 0.0
         step = 0
-        summary_blobs: list[bytes] = []
-        for fnum, wtype, val in _parse_proto_fields(payload):
-            if fnum == 1 and wtype == 1:
-                wall_time = struct.unpack("<d", val)[0]
-            elif fnum == 2 and wtype == 0:
-                step = int(val)
-            elif fnum == 5 and wtype == 2:
-                summary_blobs.append(val)
+        summary_ranges: list[tuple[int, int]] = []
+        epos = pos
+        while epos < rec_end:
+            b = mv[epos]
+            epos += 1
+            if b & 0x80:
+                tag = b & 0x7F
+                shift = 7
+                while epos < rec_end:
+                    b = mv[epos]
+                    epos += 1
+                    tag |= (b & 0x7F) << shift
+                    if not (b & 0x80):
+                        break
+                    shift += 7
+                if b & 0x80:
+                    break
+            else:
+                tag = b
+            fnum = tag >> 3
+            wtype = tag & 0x07
+            if wtype == 0:
+                val, epos = _read_varint(mv, epos, rec_end)
+                if fnum == 2:
+                    step = val
+            elif wtype == 1:
+                if epos + 8 > rec_end:
+                    break
+                if fnum == 1:
+                    wall_time = unpack_d(mv, epos)[0]
+                epos += 8
+            elif wtype == 2:
+                flen, epos = _read_varint(mv, epos, rec_end)
+                fend = epos + flen
+                if fend > rec_end:
+                    break
+                if fnum == 5:
+                    summary_ranges.append((epos, fend))
+                epos = fend
+            elif wtype == 5:
+                if epos + 4 > rec_end:
+                    break
+                epos += 4
+            else:
+                break
 
-        for sblob in summary_blobs:
-            for sfnum, swtype, sval in _parse_proto_fields(sblob):
-                if sfnum == 1 and swtype == 2:  # Summary.Value
-                    tag_name = ""
-                    simple_val = None
-                    for vfnum, vwtype, vval in _parse_proto_fields(sval):
-                        if vfnum == 1 and vwtype == 2:
-                            tag_name = vval.decode("utf-8", errors="ignore")
-                        elif vfnum == 2 and vwtype == 5:
-                            simple_val = struct.unpack("<f", vval)[0]
-                    if tag_name and simple_val is not None and math.isfinite(simple_val):
-                        out.append(
-                            {
-                                "key": tag_name,
-                                "step": step,
-                                "wall_time": wall_time,
-                                "value": float(simple_val),
-                            }
-                        )
+        for s_start, s_end in summary_ranges:
+            spos = s_start
+            while spos < s_end:
+                stag, spos = _read_varint(mv, spos, s_end)
+                sfnum = stag >> 3
+                swtype = stag & 0x07
+                if swtype == 0:
+                    _, spos = _read_varint(mv, spos, s_end)
+                elif swtype == 1:
+                    spos += 8
+                elif swtype == 5:
+                    spos += 4
+                elif swtype == 2:
+                    vlen, spos = _read_varint(mv, spos, s_end)
+                    vend = spos + vlen
+                    if vend > s_end:
+                        break
+                    if sfnum == 1:  # Summary.Value
+                        vpos = spos
+                        tag_name = ""
+                        simple_val: float | None = None
+                        while vpos < vend:
+                            vtag, vpos = _read_varint(mv, vpos, vend)
+                            vfnum = vtag >> 3
+                            vwtype = vtag & 0x07
+                            if vwtype == 0:
+                                _, vpos = _read_varint(mv, vpos, vend)
+                            elif vwtype == 1:
+                                vpos += 8
+                            elif vwtype == 5:
+                                if vpos + 4 > vend:
+                                    break
+                                if vfnum == 2:
+                                    simple_val = unpack_f(mv, vpos)[0]
+                                vpos += 4
+                            elif vwtype == 2:
+                                dlen, vpos = _read_varint(mv, vpos, vend)
+                                dend = vpos + dlen
+                                if dend > vend:
+                                    break
+                                if vfnum == 1:
+                                    tag_name = raw[vpos:dend].decode("utf-8", errors="ignore")
+                                vpos = dend
+                            else:
+                                break
+                        if tag_name and simple_val is not None and isfinite(simple_val):
+                            append(
+                                {
+                                    "key": tag_name,
+                                    "step": step,
+                                    "wall_time": wall_time,
+                                    "value": simple_val,
+                                }
+                            )
+                    spos = vend
+                else:
+                    break
+
+        pos = rec_end + 4  # footer_crc
     return out
 
 
@@ -704,31 +824,57 @@ def _aggregate_runs_by_group(runs: list[dict[str, Any]]) -> list[dict[str, Any]]
 class SSEHub:
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._subs: list[queue.Queue[str]] = []
+        self._subs: list[queue.Queue[bytes | None]] = []
 
-    def subscribe(self) -> queue.Queue[str]:
-        q: queue.Queue[str] = queue.Queue(maxsize=256)
+    def subscribe(self) -> queue.Queue[bytes | None]:
+        q: queue.Queue[bytes | None] = queue.Queue(maxsize=256)
         with self._lock:
             self._subs.append(q)
         return q
 
-    def unsubscribe(self, q: queue.Queue[str]) -> None:
+    def unsubscribe(self, q: queue.Queue[bytes | None]) -> None:
         with self._lock:
             if q in self._subs:
                 self._subs.remove(q)
 
-    def broadcast(self, event: str, data: dict[str, Any]) -> None:
-        payload = f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+    def close(self) -> None:
         with self._lock:
-            dead: list[queue.Queue[str]] = []
-            for q in self._subs:
+            subs = list(self._subs)
+            self._subs.clear()
+        for q in subs:
+            try:
+                q.put_nowait(None)
+            except queue.Full:
+                try:
+                    q.get_nowait()
+                except queue.Empty:
+                    pass
+                try:
+                    q.put_nowait(None)
+                except queue.Full:
+                    pass
+
+    def broadcast(self, event: str, data: dict[str, Any]) -> None:
+        with self._lock:
+            if not self._subs:
+                return
+            subs = list(self._subs)
+        payload = f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False, separators=(',', ':'))}\n\n".encode(
+            "utf-8"
+        )
+        for q in subs:
+            try:
+                q.put_nowait(payload)
+            except queue.Full:
+                # Evict oldest queued event so slow subscribers receive fresh updates instead of going silent.
+                try:
+                    q.get_nowait()
+                except queue.Empty:
+                    pass
                 try:
                     q.put_nowait(payload)
                 except queue.Full:
-                    dead.append(q)
-            for d in dead:
-                if d in self._subs:
-                    self._subs.remove(d)
+                    pass
 
 
 def _public_run_config(config: dict[str, Any]) -> dict[str, Any]:
@@ -745,13 +891,40 @@ def _public_tick(tick: dict[str, Any]) -> dict[str, Any]:
     return tick
 
 
+_LIVE_STORES: weakref.WeakSet[ResearchStore] = weakref.WeakSet()
+
+
+def _close_live_stores() -> None:
+    for st in list(_LIVE_STORES):
+        try:
+            st.close()
+        except Exception:
+            pass
+
+
+atexit.register(_close_live_stores)
+
+
 class ResearchStore:
+    _METRICS_CACHE_MAX = 32
+
     def __init__(self, workspace_root: Path, active_workspace: str = "default") -> None:
         self.workspace_root = workspace_root.expanduser().resolve()
         self.workspace_root.mkdir(parents=True, exist_ok=True)
         self.registry_file = self.workspace_root / "_workspaces.json"
         self._lock = threading.RLock()
+        self._ws_locks: dict[str, threading.RLock] = {}
         self._conns: dict[str, sqlite3.Connection] = {}
+        self._registry_cache: dict[str, dict[str, Any]] | None = None
+        self._registry_stat: tuple[int, int] | None = None
+        self._ws_dir_cache: dict[str, Path] = {}
+        self._metrics_cache: OrderedDict[tuple[Any, ...], tuple[dict[str, Any], bytes | None, bytes | None]] = (
+            OrderedDict()
+        )
+        self._metrics_cache_lock = threading.Lock()
+        self._metric_keys_watermark: dict[str, int] = {}
+        self._metric_keys_data_version: dict[str, int] = {}
+        self._telemetry_inserts: dict[str, int] = {}
         self._stdout_step_counter: dict[str, int] = {}
         self.sse = SSEHub()
         self.webhook_url = os.environ.get("EPOCHDESK_ALERT_WEBHOOK", "").strip()
@@ -759,6 +932,44 @@ class ResearchStore:
 
         self.active_workspace = _safe_name(active_workspace, "default")
         self.ensure_workspace(self.active_workspace)
+        _LIVE_STORES.add(self)
+        weakref.finalize(self, ResearchStore._close_conns_map, self._conns)
+
+    @staticmethod
+    def _close_conns_map(conns: dict[str, sqlite3.Connection]) -> None:
+        for conn in list(conns.values()):
+            try:
+                conn.close()
+            except Exception:
+                pass
+        conns.clear()
+
+    def _ws_lock(self, ws_name: str | None = None) -> threading.RLock:
+        ws = _safe_name(ws_name or self.active_workspace, "default")
+        lock = self._ws_locks.get(ws)
+        if lock is not None:
+            return lock
+        with self._lock:
+            lock = self._ws_locks.get(ws)
+            if lock is None:
+                lock = threading.RLock()
+                self._ws_locks[ws] = lock
+            return lock
+
+    def close(self) -> None:
+        self.stop_probe()
+        self.sse.close()
+        with self._lock:
+            ws_names = sorted(self._conns.keys())
+        for ws in ws_names:
+            with self._ws_lock(ws):
+                with self._lock:
+                    conn = self._conns.pop(ws, None)
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
 
     def get_probe_manager(self) -> Any:
         with self._lock:
@@ -774,25 +985,57 @@ class ResearchStore:
             mgr.stop()
 
     def _load_registry(self) -> dict[str, dict[str, Any]]:
-        if not self.registry_file.is_file():
+        try:
+            st = self.registry_file.stat()
+            sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            self._registry_cache = {}
+            self._registry_stat = None
             return {}
+        if self._registry_cache is not None and self._registry_stat == sig:
+            return dict(self._registry_cache)
         try:
             data = json.loads(self.registry_file.read_text(encoding="utf-8"))
             if isinstance(data, dict):
-                return data
+                self._registry_cache = data
+                self._registry_stat = sig
+                self._ws_dir_cache.clear()
+                return dict(data)
         except Exception:
             pass
         return {}
 
     def _save_registry(self, reg: dict[str, dict[str, Any]]) -> None:
-        self.registry_file.write_text(json.dumps(reg, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_path = self.registry_file.parent / f".{self.registry_file.name}.{uuid.uuid4().hex[:8]}.tmp"
+        tmp_path.write_text(json.dumps(reg, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_path.replace(self.registry_file)
+        try:
+            st = self.registry_file.stat()
+            self._registry_stat = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            self._registry_stat = None
+        self._registry_cache = dict(reg)
+        self._ws_dir_cache.clear()
 
     def workspace_dir(self, name: str | None = None) -> Path:
         ws = _safe_name(name or self.active_workspace, "default")
-        reg = self._load_registry()
-        if ws in reg and reg[ws].get("path"):
-            return Path(reg[ws]["path"]).expanduser().resolve()
-        return self.workspace_root / ws
+        with self._lock:
+            cached = self._ws_dir_cache.get(ws)
+            if cached is not None:
+                try:
+                    st = self.registry_file.stat()
+                    if self._registry_stat == (st.st_mtime_ns, st.st_size):
+                        return cached
+                except OSError:
+                    if self._registry_stat is None:
+                        return cached
+            reg = self._load_registry()
+            if ws in reg and reg[ws].get("path"):
+                resolved = Path(reg[ws]["path"]).expanduser().resolve()
+            else:
+                resolved = self.workspace_root / ws
+            self._ws_dir_cache[ws] = resolved
+            return resolved
 
     def ensure_workspace(
         self,
@@ -832,20 +1075,28 @@ class ResearchStore:
             meta["path"] = str(wdir)
             meta_file.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
 
-            reg[ws] = {"name": ws, "path": str(wdir), "default_domain": meta["default_domain"]}
-            self._save_registry(reg)
+            entry = {"name": ws, "path": str(wdir), "default_domain": meta["default_domain"]}
+            if reg.get(ws) != entry:
+                reg[ws] = entry
+                self._save_registry(reg)
+            self._ws_dir_cache[ws] = wdir
             self._get_conn(ws)
             return meta
 
     def list_workspaces(self) -> list[dict[str, Any]]:
         with self._lock:
             reg = self._load_registry()
+            dirty = False
             # Also scan subdirectories with lab.sqlite or workspace.json
             for child in sorted(self.workspace_root.iterdir()):
                 if child.is_dir() and not child.name.startswith("_"):
-                    if (child / "lab.sqlite").exists() or (child / "workspace.json").exists():
-                        reg.setdefault(child.name, {"name": child.name, "path": str(child), "default_domain": "general"})
-            self._save_registry(reg)
+                    if child.name not in reg and (
+                        (child / "lab.sqlite").exists() or (child / "workspace.json").exists()
+                    ):
+                        reg[child.name] = {"name": child.name, "path": str(child), "default_domain": "general"}
+                        dirty = True
+            if dirty:
+                self._save_registry(reg)
             items = []
             for name, info in sorted(reg.items()):
                 items.append(
@@ -862,8 +1113,9 @@ class ResearchStore:
         with self._lock:
             meta = self.ensure_workspace(name)
             self.active_workspace = meta["name"]
-            self.sse.broadcast("workspace_changed", {"workspace": self.active_workspace, "path": meta["path"]})
-            return meta
+            payload = {"workspace": self.active_workspace, "path": meta["path"]}
+        self.sse.broadcast("workspace_changed", payload)
+        return meta
 
     def resolve_workspace(self, name: str) -> str | None:
         """Per-request workspace (header/query) without touching the globally selected one."""
@@ -874,135 +1126,208 @@ class ResearchStore:
             self.ensure_workspace(ws)
         return ws
 
+    def resolve_existing_workspace(self, name: str) -> str:
+        """Look up a workspace without creating a ghost directory/DB if it does not exist."""
+        raw = (name or "").strip()
+        if not raw:
+            return self.active_workspace
+        ws = _safe_name(raw, "")
+        if not ws or ws != raw:
+            return self.active_workspace
+        with self._lock:
+            if ws in self._conns:
+                return ws
+            reg = self._load_registry()
+            if ws in reg:
+                return ws
+        if (self.workspace_root / ws / "lab.sqlite").is_file():
+            return ws
+        return self.active_workspace
+
     def _emit(self, event: str, data: dict[str, Any], ws: str | None) -> None:
         self.sse.broadcast(event, {**data, "workspace": _safe_name(ws or self.active_workspace, "default")})
 
     def _get_conn(self, ws_name: str | None = None) -> sqlite3.Connection:
         ws = _safe_name(ws_name or self.active_workspace, "default")
-        if ws in self._conns:
-            return self._conns[ws]
-        wdir = self.workspace_dir(ws)
-        wdir.mkdir(parents=True, exist_ok=True)
-        db_path = wdir / "lab.sqlite"
-        conn = sqlite3.connect(str(db_path), check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=NORMAL;")
-        conn.execute("PRAGMA cache_size=-16384;")
-        conn.execute("PRAGMA temp_store=MEMORY;")
-        conn.execute("PRAGMA mmap_size=67108864;")
-        conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS runs (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                group_id TEXT DEFAULT '',
-                domain TEXT DEFAULT 'general',
-                status TEXT DEFAULT 'running',
-                idea_id TEXT DEFAULT '',
-                git_commit TEXT DEFAULT '',
-                git_dirty INTEGER DEFAULT 0,
-                gpu_type TEXT DEFAULT '',
-                compute_source TEXT DEFAULT 'local',
-                host TEXT DEFAULT '',
-                cu_cost REAL DEFAULT 0.0,
-                money_cost REAL DEFAULT 0.0,
-                currency TEXT DEFAULT 'CU',
-                duration_sec REAL DEFAULT 0.0,
-                summary TEXT DEFAULT '',
-                config_json TEXT DEFAULT '{}',
-                summary_metrics_json TEXT DEFAULT '{}',
-                env_json TEXT DEFAULT '{}',
-                tags_json TEXT DEFAULT '[]',
-                created_at REAL NOT NULL,
-                updated_at REAL NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS metrics (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                run_id TEXT NOT NULL,
-                key TEXT NOT NULL,
-                step REAL NOT NULL,
-                epoch REAL DEFAULT 0.0,
-                env_step REAL DEFAULT 0.0,
-                wall_time REAL NOT NULL,
-                cu_spent REAL DEFAULT 0.0,
-                value REAL NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_metrics_run_key_step ON metrics(run_id, key, step);
-            CREATE TABLE IF NOT EXISTS eval_benchmarks (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                run_id TEXT NOT NULL,
-                suite TEXT NOT NULL,
-                metric_name TEXT NOT NULL,
-                score REAL NOT NULL,
-                meta_json TEXT DEFAULT '{}',
-                created_at REAL NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_bench_run ON eval_benchmarks(run_id, suite);
-            CREATE TABLE IF NOT EXISTS samples (
-                id TEXT PRIMARY KEY,
-                run_id TEXT NOT NULL,
-                step REAL DEFAULT 0,
-                sample_key TEXT NOT NULL,
-                modality TEXT DEFAULT 'text',
-                prompt TEXT DEFAULT '',
-                output_text TEXT DEFAULT '',
-                file_path TEXT DEFAULT '',
-                score REAL,
-                tags_json TEXT DEFAULT '[]',
-                note TEXT DEFAULT '',
-                created_at REAL NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_samples_run_key ON samples(run_id, sample_key);
-            CREATE TABLE IF NOT EXISTS reports (
-                id TEXT PRIMARY KEY,
-                run_id TEXT DEFAULT '',
-                title TEXT NOT NULL,
-                filename TEXT NOT NULL,
-                rel_path TEXT NOT NULL,
-                created_at REAL NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS hardware_ticks (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                run_id TEXT DEFAULT '',
-                source TEXT DEFAULT 'colab',
-                host TEXT DEFAULT '',
-                gpu_name TEXT DEFAULT '',
-                gpu_util REAL DEFAULT 0.0,
-                vram_used_gb REAL DEFAULT 0.0,
-                vram_total_gb REAL DEFAULT 0.0,
-                ram_used_gb REAL DEFAULT 0.0,
-                disk_free_gb REAL DEFAULT 0.0,
-                cu_rate REAL DEFAULT 0.0,
-                session_cu REAL DEFAULT 0.0,
-                hourly_cost REAL DEFAULT 0.0,
-                currency TEXT DEFAULT 'CU',
-                temp_c REAL DEFAULT 0.0,
-                power_w REAL DEFAULT 0.0,
-                ts REAL NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_hardware_ticks_ts ON hardware_ticks(ts DESC);
-            CREATE TABLE IF NOT EXISTS alerts (
-                id TEXT PRIMARY KEY,
-                level TEXT DEFAULT 'warning',
-                kind TEXT DEFAULT 'general',
-                title TEXT NOT NULL,
-                body TEXT DEFAULT '',
-                run_id TEXT DEFAULT '',
-                acknowledged INTEGER DEFAULT 0,
-                created_at REAL NOT NULL
-            );
-            """
-        )
-        # Idempotent schema migration for pre-existing workspaces missing temp_c / power_w
-        hw_cols = {r[1] for r in conn.execute("PRAGMA table_info(hardware_ticks)").fetchall()}
-        if "temp_c" not in hw_cols:
-            conn.execute("ALTER TABLE hardware_ticks ADD COLUMN temp_c REAL DEFAULT 0.0")
-        if "power_w" not in hw_cols:
-            conn.execute("ALTER TABLE hardware_ticks ADD COLUMN power_w REAL DEFAULT 0.0")
-        conn.commit()
-        self._conns[ws] = conn
-        return conn
+        conn = self._conns.get(ws)
+        if conn is not None:
+            return conn
+        with self._lock:
+            conn = self._conns.get(ws)
+            if conn is not None:
+                return conn
+            wdir = self.workspace_dir(ws)
+            wdir.mkdir(parents=True, exist_ok=True)
+            db_path = wdir / "lab.sqlite"
+            conn = sqlite3.connect(str(db_path), check_same_thread=False)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
+            conn.execute("PRAGMA busy_timeout=15000;")
+            conn.execute("PRAGMA cache_size=-32768;")
+            conn.execute("PRAGMA temp_store=MEMORY;")
+            conn.execute("PRAGMA mmap_size=134217728;")
+            conn.execute("PRAGMA journal_size_limit=67108864;")
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS runs (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    group_id TEXT DEFAULT '',
+                    domain TEXT DEFAULT 'general',
+                    status TEXT DEFAULT 'running',
+                    idea_id TEXT DEFAULT '',
+                    git_commit TEXT DEFAULT '',
+                    git_dirty INTEGER DEFAULT 0,
+                    gpu_type TEXT DEFAULT '',
+                    compute_source TEXT DEFAULT 'local',
+                    host TEXT DEFAULT '',
+                    cu_cost REAL DEFAULT 0.0,
+                    money_cost REAL DEFAULT 0.0,
+                    currency TEXT DEFAULT 'CU',
+                    duration_sec REAL DEFAULT 0.0,
+                    summary TEXT DEFAULT '',
+                    config_json TEXT DEFAULT '{}',
+                    summary_metrics_json TEXT DEFAULT '{}',
+                    env_json TEXT DEFAULT '{}',
+                    tags_json TEXT DEFAULT '[]',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_runs_created ON runs(created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_runs_group ON runs(group_id);
+                CREATE INDEX IF NOT EXISTS idx_runs_idea ON runs(idea_id);
+                CREATE TABLE IF NOT EXISTS metrics (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_id TEXT NOT NULL,
+                    key TEXT NOT NULL,
+                    step REAL NOT NULL,
+                    epoch REAL DEFAULT 0.0,
+                    env_step REAL DEFAULT 0.0,
+                    wall_time REAL NOT NULL,
+                    cu_spent REAL DEFAULT 0.0,
+                    value REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_metrics_run_key_step_val ON metrics(run_id, key, step, value);
+                DROP INDEX IF EXISTS idx_metrics_run_key_step;
+                CREATE TABLE IF NOT EXISTS run_metric_keys (
+                    run_id TEXT NOT NULL,
+                    key TEXT NOT NULL,
+                    PRIMARY KEY (run_id, key)
+                ) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS eval_benchmarks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_id TEXT NOT NULL,
+                    suite TEXT NOT NULL,
+                    metric_name TEXT NOT NULL,
+                    score REAL NOT NULL,
+                    meta_json TEXT DEFAULT '{}',
+                    created_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_bench_run ON eval_benchmarks(run_id, suite, metric_name);
+                CREATE TABLE IF NOT EXISTS samples (
+                    id TEXT PRIMARY KEY,
+                    run_id TEXT NOT NULL,
+                    step REAL DEFAULT 0,
+                    sample_key TEXT NOT NULL,
+                    modality TEXT DEFAULT 'text',
+                    prompt TEXT DEFAULT '',
+                    output_text TEXT DEFAULT '',
+                    file_path TEXT DEFAULT '',
+                    score REAL,
+                    tags_json TEXT DEFAULT '[]',
+                    note TEXT DEFAULT '',
+                    created_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_samples_run_key ON samples(run_id, sample_key);
+                CREATE TABLE IF NOT EXISTS reports (
+                    id TEXT PRIMARY KEY,
+                    run_id TEXT DEFAULT '',
+                    title TEXT NOT NULL,
+                    filename TEXT NOT NULL,
+                    rel_path TEXT NOT NULL,
+                    created_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_reports_run ON reports(run_id);
+                CREATE INDEX IF NOT EXISTS idx_reports_created ON reports(created_at DESC);
+                CREATE TABLE IF NOT EXISTS hardware_ticks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_id TEXT DEFAULT '',
+                    source TEXT DEFAULT 'colab',
+                    host TEXT DEFAULT '',
+                    gpu_name TEXT DEFAULT '',
+                    gpu_util REAL DEFAULT 0.0,
+                    vram_used_gb REAL DEFAULT 0.0,
+                    vram_total_gb REAL DEFAULT 0.0,
+                    ram_used_gb REAL DEFAULT 0.0,
+                    disk_free_gb REAL DEFAULT 0.0,
+                    cu_rate REAL DEFAULT 0.0,
+                    session_cu REAL DEFAULT 0.0,
+                    hourly_cost REAL DEFAULT 0.0,
+                    currency TEXT DEFAULT 'CU',
+                    temp_c REAL DEFAULT 0.0,
+                    power_w REAL DEFAULT 0.0,
+                    ts REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_hardware_ticks_ts_id ON hardware_ticks(ts DESC, id DESC);
+                DROP INDEX IF EXISTS idx_hardware_ticks_ts;
+                CREATE TABLE IF NOT EXISTS alerts (
+                    id TEXT PRIMARY KEY,
+                    level TEXT DEFAULT 'warning',
+                    kind TEXT DEFAULT 'general',
+                    title TEXT NOT NULL,
+                    body TEXT DEFAULT '',
+                    run_id TEXT DEFAULT '',
+                    acknowledged INTEGER DEFAULT 0,
+                    created_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_alerts_created ON alerts(created_at DESC);
+                """
+            )
+            # Idempotent schema migration for pre-existing workspaces missing temp_c / power_w
+            hw_cols = {r[1] for r in conn.execute("PRAGMA table_info(hardware_ticks)").fetchall()}
+            if "temp_c" not in hw_cols:
+                conn.execute("ALTER TABLE hardware_ticks ADD COLUMN temp_c REAL DEFAULT 0.0")
+            if "power_w" not in hw_cols:
+                conn.execute("ALTER TABLE hardware_ticks ADD COLUMN power_w REAL DEFAULT 0.0")
+            conn.commit()
+            self._conns[ws] = conn
+            self._metric_keys_watermark[ws] = 0
+            dv_row = conn.execute("PRAGMA data_version").fetchone()
+            self._metric_keys_data_version[ws] = int(dv_row[0]) if dv_row else 0
+            return conn
+
+    def _sync_metric_keys_table(self, conn: sqlite3.Connection, ws: str) -> None:
+        """Keep `run_metric_keys` synced even if rows were inserted/deleted directly in SQLite."""
+        dv_row = conn.execute("PRAGMA data_version").fetchone()
+        dv = int(dv_row[0]) if dv_row else 0
+        if dv != self._metric_keys_data_version.get(ws, -1):
+            conn.execute("DELETE FROM run_metric_keys")
+            conn.execute("INSERT OR IGNORE INTO run_metric_keys (run_id, key) SELECT DISTINCT run_id, key FROM metrics")
+            conn.commit()
+            row = conn.execute("SELECT MAX(id) FROM metrics").fetchone()
+            self._metric_keys_watermark[ws] = int(row[0] or 0) if row else 0
+            self._metric_keys_data_version[ws] = dv
+            return
+        row = conn.execute("SELECT MAX(id) FROM metrics").fetchone()
+        max_id = int(row[0] or 0) if row else 0
+        watermark = self._metric_keys_watermark.get(ws, 0)
+        if max_id > watermark:
+            conn.execute(
+                "INSERT OR IGNORE INTO run_metric_keys (run_id, key) "
+                "SELECT DISTINCT run_id, key FROM metrics WHERE id > ?",
+                (watermark,),
+            )
+            conn.commit()
+            self._metric_keys_watermark[ws] = max_id
+
+    @staticmethod
+    def _has_git_diff(artifacts_dir: Path, run_id: str) -> bool:
+        try:
+            st = os.stat(artifacts_dir / run_id / "git.diff")
+            return st.st_size > 0
+        except OSError:
+            return False
 
     def _row_to_run(self, row: sqlite3.Row) -> dict[str, Any]:
         return {
@@ -1031,11 +1356,18 @@ class ResearchStore:
         }
 
     def sync_results_tsv(self, ws_name: str | None = None) -> Path:
-        with self._lock:
-            ws = ws_name or self.active_workspace
-            runs = self.list_runs(ws_name=ws)
-            tsv_path = self.workspace_dir(ws) / "results.tsv"
-            tmp_path = self.workspace_dir(ws) / "results.tsv.tmp"
+        ws = _safe_name(ws_name or self.active_workspace, "default")
+        with self._ws_lock(ws):
+            conn = self._get_conn(ws)
+            cur = conn.cursor()
+            cur.row_factory = None
+            rows = cur.execute(
+                "SELECT id, name, domain, group_id, status, idea_id, git_commit, gpu_type, "
+                "cu_cost, duration_sec, summary_metrics_json, summary FROM runs ORDER BY created_at DESC"
+            ).fetchall()
+            wdir = self.workspace_dir(ws)
+            tsv_path = wdir / "results.tsv"
+            tmp_path = wdir / f".results.{uuid.uuid4().hex[:8]}.tsv.tmp"
             with tmp_path.open("w", encoding="utf-8", newline="") as f:
                 writer = csv.writer(f, delimiter="\t")
                 writer.writerow(
@@ -1054,26 +1386,43 @@ class ResearchStore:
                         "summary",
                     ]
                 )
-                for r in runs:
-                    sm = r.get("summary_metrics") or {}
+                for (
+                    rid,
+                    name,
+                    domain,
+                    group_id,
+                    status,
+                    idea_id,
+                    git_commit,
+                    gpu_type,
+                    cu_cost,
+                    duration_sec,
+                    sm_json,
+                    summary,
+                ) in rows:
                     primary = ""
-                    if sm:
-                        k0 = next(iter(sm))
-                        primary = f"{k0}={sm[k0]}"
+                    if sm_json and sm_json != "{}":
+                        try:
+                            sm = json.loads(sm_json)
+                            if sm:
+                                k0 = next(iter(sm))
+                                primary = f"{k0}={sm[k0]}"
+                        except Exception:
+                            pass
                     writer.writerow(
                         [
-                            r["id"],
-                            r["name"],
-                            r["domain"],
-                            r["group_id"],
-                            r["status"],
-                            r["idea_id"],
-                            r["git_commit"],
-                            r["gpu_type"],
-                            f"{r['cu_cost']:.3f}",
-                            f"{r['duration_sec']:.1f}",
+                            rid,
+                            name,
+                            domain,
+                            group_id,
+                            status,
+                            idea_id,
+                            git_commit,
+                            gpu_type,
+                            f"{float(cu_cost or 0.0):.3f}",
+                            f"{float(duration_sec or 0.0):.1f}",
                             primary,
-                            (r["summary"] or "").replace("\t", " ").replace("\n", " "),
+                            (summary or "").replace("\t", " ").replace("\n", " "),
                         ]
                     )
             tmp_path.replace(tsv_path)
@@ -1082,8 +1431,8 @@ class ResearchStore:
     # ---- Runs CRUD ----
 
     def create_run(self, payload: dict[str, Any], ws_name: str | None = None) -> dict[str, Any]:
-        with self._lock:
-            ws = ws_name or self.active_workspace
+        ws = _safe_name(ws_name or self.active_workspace, "default")
+        with self._ws_lock(ws):
             conn = self._get_conn(ws)
             now = _now()
             run_id = _safe_name(str(payload.get("id") or ""), "") or f"run_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:4]}"
@@ -1139,25 +1488,66 @@ class ResearchStore:
                 encoding="utf-8",
             )
             git_diff = payload.get("git_diff")
-            if isinstance(git_diff, str) and git_diff.strip():
+            has_diff = isinstance(git_diff, str) and bool(git_diff.strip())
+            if has_diff:
                 (art_dir / "git.diff").write_text(git_diff, encoding="utf-8")
 
-            run = self.get_run(run_id, ws_name=ws)
+            run = {
+                "id": run_id,
+                "name": name,
+                "group_id": group_val,
+                "domain": str(payload.get("domain") or "general"),
+                "status": str(payload.get("status") or "running"),
+                "idea_id": str(payload.get("idea_id") or ""),
+                "git_commit": str(payload.get("git_commit") or ""),
+                "git_dirty": bool(payload.get("git_dirty")),
+                "gpu_type": str(payload.get("gpu_type") or ""),
+                "compute_source": str(payload.get("compute_source") or "local"),
+                "host": str(payload.get("host") or ""),
+                "cu_cost": float(payload.get("cu_cost") or 0.0),
+                "money_cost": float(payload.get("money_cost") or 0.0),
+                "currency": str(payload.get("currency") or "CU"),
+                "duration_sec": float(payload.get("duration_sec") or 0.0),
+                "summary": summary_val,
+                "config": _public_run_config(config),
+                "summary_metrics": summary_metrics,
+                "env": env,
+                "tags": tags,
+                "created_at": now,
+                "updated_at": now,
+                "has_git_diff": has_diff,
+            }
             self.sync_results_tsv(ws)
-            self._emit("run_updated", {"run": run}, ws)
-            return run  # type: ignore[return-value]
+        self._emit("run_updated", {"run": run}, ws)
+        return run
 
     def get_run(self, run_id: str, ws_name: str | None = None) -> dict[str, Any] | None:
-        with self._lock:
-            ws = ws_name or self.active_workspace
+        ws = _safe_name(ws_name or self.active_workspace, "default")
+        with self._ws_lock(ws):
             conn = self._get_conn(ws)
             row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
             if not row:
                 return None
             run = self._row_to_run(row)
-            diff_file = self.workspace_dir(ws) / "artifacts" / run_id / "git.diff"
-            run["has_git_diff"] = diff_file.is_file() and diff_file.stat().st_size > 0
+            artifacts_dir = self.workspace_dir(ws) / "artifacts"
+            run["has_git_diff"] = self._has_git_diff(artifacts_dir, run_id)
             return run
+
+    def get_runs_by_ids(self, run_ids: list[str], ws_name: str | None = None) -> list[dict[str, Any]]:
+        if not run_ids:
+            return []
+        ws = _safe_name(ws_name or self.active_workspace, "default")
+        with self._ws_lock(ws):
+            conn = self._get_conn(ws)
+            ph = ",".join("?" for _ in run_ids)
+            rows = conn.execute(f"SELECT * FROM runs WHERE id IN ({ph})", run_ids).fetchall()
+            artifacts_dir = self.workspace_dir(ws) / "artifacts"
+            by_id: dict[str, dict[str, Any]] = {}
+            for row in rows:
+                r = self._row_to_run(row)
+                r["has_git_diff"] = self._has_git_diff(artifacts_dir, r["id"])
+                by_id[r["id"]] = r
+            return [by_id[rid] for rid in run_ids if rid in by_id]
 
     def list_runs(
         self,
@@ -1167,10 +1557,11 @@ class ResearchStore:
         group_id: str = "",
         idea_id: str = "",
         q: str = "",
+        limit: int | None = None,
         ws_name: str | None = None,
     ) -> list[dict[str, Any]]:
-        with self._lock:
-            ws = ws_name or self.active_workspace
+        ws = _safe_name(ws_name or self.active_workspace, "default")
+        with self._ws_lock(ws):
             conn = self._get_conn(ws)
             clauses: list[str] = []
             params: list[Any] = []
@@ -1191,18 +1582,26 @@ class ResearchStore:
                 like = f"%{q}%"
                 params.extend([like, like, like, like])
             where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-            rows = conn.execute(f"SELECT * FROM runs {where} ORDER BY created_at DESC", params).fetchall()
-            out = []
+            limit_sql = ""
+            if limit is not None and limit > 0:
+                limit_sql = " LIMIT ?"
+                params.append(int(limit))
+            rows = conn.execute(f"SELECT * FROM runs {where} ORDER BY created_at DESC{limit_sql}", params).fetchall()
+            artifacts_dir = self.workspace_dir(ws) / "artifacts"
+            has_git_diff = self._has_git_diff
+            row_to_run = self._row_to_run
+            out: list[dict[str, Any]] = []
+            append = out.append
             for row in rows:
-                r = self._row_to_run(row)
-                diff_file = self.workspace_dir(ws) / "artifacts" / r["id"] / "git.diff"
-                r["has_git_diff"] = diff_file.is_file() and diff_file.stat().st_size > 0
-                out.append(r)
+                r = row_to_run(row)
+                r["has_git_diff"] = has_git_diff(artifacts_dir, r["id"])
+                append(r)
             return out
 
     def update_run(self, run_id: str, patch: dict[str, Any], ws_name: str | None = None) -> dict[str, Any] | None:
-        with self._lock:
-            ws = ws_name or self.active_workspace
+        ws = _safe_name(ws_name or self.active_workspace, "default")
+        crash_alert: tuple[str, str] | None = None
+        with self._ws_lock(ws):
             existing = self.get_run(run_id, ws_name=ws)
             if not existing:
                 return None
@@ -1210,7 +1609,7 @@ class ResearchStore:
             fields: list[str] = []
             vals: list[Any] = []
 
-            scalar_cols = [
+            scalar_cols = (
                 "name",
                 "group_id",
                 "domain",
@@ -1225,7 +1624,7 @@ class ResearchStore:
                 "currency",
                 "duration_sec",
                 "summary",
-            ]
+            )
             if "group" in patch and "group_id" not in patch:
                 patch = dict(patch, group_id=patch["group"])
             if "notes" in patch and "summary" not in patch:
@@ -1272,25 +1671,30 @@ class ResearchStore:
 
             updated = self.get_run(run_id, ws_name=ws)
             self.sync_results_tsv(ws)
-            self._emit("run_updated", {"run": updated}, ws)
-
             if patch.get("status") == "crash":
-                self.create_alert(
-                    level="error",
-                    kind="crash",
-                    title=f"Run crashed: {updated['name'] if updated else run_id}",
-                    body=str(patch.get("summary") or "Process exited abnormally"),
-                    run_id=run_id,
-                    ws_name=ws,
+                crash_alert = (
+                    f"Run crashed: {updated['name'] if updated else run_id}",
+                    str(patch.get("summary") or "Process exited abnormally"),
                 )
-            return updated
+        self._emit("run_updated", {"run": updated}, ws)
+        if crash_alert is not None:
+            self.create_alert(
+                level="error",
+                kind="crash",
+                title=crash_alert[0],
+                body=crash_alert[1],
+                run_id=run_id,
+                ws_name=ws,
+            )
+        return updated
 
     def delete_run(self, run_id: str, ws_name: str | None = None) -> bool:
-        with self._lock:
-            ws = ws_name or self.active_workspace
+        ws = _safe_name(ws_name or self.active_workspace, "default")
+        with self._ws_lock(ws):
             conn = self._get_conn(ws)
             cur = conn.execute("DELETE FROM runs WHERE id = ?", (run_id,))
             conn.execute("DELETE FROM metrics WHERE run_id = ?", (run_id,))
+            conn.execute("DELETE FROM run_metric_keys WHERE run_id = ?", (run_id,))
             conn.execute("DELETE FROM eval_benchmarks WHERE run_id = ?", (run_id,))
             conn.execute("DELETE FROM samples WHERE run_id = ?", (run_id,))
             conn.execute("DELETE FROM reports WHERE run_id = ?", (run_id,))
@@ -1308,92 +1712,113 @@ class ResearchStore:
         self, run_id: str, items: list[dict[str, Any]], alerts: list[dict[str, str]], *, ws_name: str, status: str | None
     ) -> int | None:
         # Lock order is probe -> store. Never notify the probe inside this critical section.
-        with self._lock:
-            run = self.get_run(run_id, ws_name=ws_name)
-            if run is None:
+        ws = _safe_name(ws_name or self.active_workspace, "default")
+        with self._ws_lock(ws):
+            conn = self._get_conn(ws)
+            row = conn.execute("SELECT name FROM runs WHERE id = ?", (run_id,)).fetchone()
+            if row is None:
                 return None
-            count = self.log_metrics(run_id, items, ws_name=ws_name) if items else 0
+            run_name = row[0]
+            count = self.log_metrics(run_id, items, ws_name=ws) if items else 0
             for alert in alerts:
                 if alert["kind"] in ("oom", "nan"):
                     self.create_alert(
-                        level="error", kind=alert["kind"], title=f"{alert['kind'].upper()} detected in {run['name']}",
-                        body=alert["line"], run_id=run_id, ws_name=ws_name,
+                        level="error", kind=alert["kind"], title=f"{alert['kind'].upper()} detected in {run_name}",
+                        body=alert["line"], run_id=run_id, ws_name=ws,
                     )
             if status:
-                self.update_run(run_id, {"status": status}, ws_name=ws_name)
+                self.update_run(run_id, {"status": status}, ws_name=ws)
             return count
 
     # ---- Metrics ----
 
     def log_metrics(self, run_id: str, items: list[dict[str, Any]], ws_name: str | None = None) -> int:
-        with self._lock:
-            ws = ws_name or self.active_workspace
-            if not self.get_run(run_id, ws_name=ws):
-                self.create_run({"id": run_id, "name": run_id}, ws_name=ws)
+        ws = _safe_name(ws_name or self.active_workspace, "default")
+        now = _now()
+        rows_to_insert: list[tuple[Any, ...]] = []
+        latest_summary: dict[str, float] = {}
+        nan_keys: list[str] = []
+        isfinite = math.isfinite
+        append_row = rows_to_insert.append
+
+        for item in items:
+            step = float(item.get("step", 0))
+            epoch = float(item.get("epoch", 0))
+            env_step = float(item.get("env_step", step))
+            wall_time = float(item.get("wall_time", now))
+            cu_spent = float(item.get("cu_spent", 0.0))
+
+            if "metrics" in item and isinstance(item["metrics"], dict):
+                kv = item["metrics"]
+            elif "key" in item and "value" in item:
+                kv = {item["key"]: item["value"]}
+            else:
+                kv = {
+                    k: v
+                    for k, v in item.items()
+                    if k not in ("step", "epoch", "env_step", "wall_time", "cu_spent")
+                    and isinstance(v, (int, float))
+                }
+
+            for k, v in kv.items():
+                try:
+                    fv = float(v)
+                except (TypeError, ValueError):
+                    continue
+                sk = str(k)
+                if not isfinite(fv):
+                    nan_keys.append(sk)
+                    continue
+                append_row((run_id, sk, step, epoch, env_step, wall_time, cu_spent, fv))
+                latest_summary[sk] = fv
+
+        with self._ws_lock(ws):
             conn = self._get_conn(ws)
-            now = _now()
-            rows_to_insert: list[tuple[Any, ...]] = []
-            latest_summary: dict[str, float] = {}
-            nan_keys: list[str] = []
-
-            for item in items:
-                step = float(item.get("step", 0))
-                epoch = float(item.get("epoch", 0))
-                env_step = float(item.get("env_step", step))
-                wall_time = float(item.get("wall_time", now))
-                cu_spent = float(item.get("cu_spent", 0.0))
-
-                if "metrics" in item and isinstance(item["metrics"], dict):
-                    kv = item["metrics"]
-                elif "key" in item and "value" in item:
-                    kv = {item["key"]: item["value"]}
-                else:
-                    kv = {
-                        k: v
-                        for k, v in item.items()
-                        if k not in ("step", "epoch", "env_step", "wall_time", "cu_spent")
-                        and isinstance(v, (int, float))
-                    }
-
-                for k, v in kv.items():
-                    try:
-                        fv = float(v)
-                    except (TypeError, ValueError):
-                        continue
-                    if not math.isfinite(fv):
-                        nan_keys.append(str(k))
-                        continue
-                    rows_to_insert.append((run_id, str(k), step, epoch, env_step, wall_time, cu_spent, fv))
-                    latest_summary[str(k)] = fv
+            row = conn.execute("SELECT summary_metrics_json, created_at FROM runs WHERE id = ?", (run_id,)).fetchone()
+            if row is None:
+                self.create_run({"id": run_id, "name": run_id}, ws_name=ws)
+                row = conn.execute("SELECT summary_metrics_json, created_at FROM runs WHERE id = ?", (run_id,)).fetchone()
 
             if rows_to_insert:
                 conn.executemany(
                     "INSERT INTO metrics (run_id, key, step, epoch, env_step, wall_time, cu_spent, value) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     rows_to_insert,
                 )
-                row = conn.execute("SELECT summary_metrics_json, created_at FROM runs WHERE id = ?", (run_id,)).fetchone()
-                sm = json.loads(row["summary_metrics_json"] or "{}") if row else {}
+                if latest_summary:
+                    conn.executemany(
+                        "INSERT OR IGNORE INTO run_metric_keys (run_id, key) VALUES (?, ?)",
+                        [(run_id, k) for k in latest_summary],
+                    )
+                sm = json.loads(row[0] or "{}") if row else {}
                 sm.update(latest_summary)
-                dur = max(0.0, now - float(row["created_at"])) if row else 0.0
+                dur = max(0.0, now - float(row[1])) if row else 0.0
                 conn.execute(
                     "UPDATE runs SET summary_metrics_json = ?, duration_sec = ?, updated_at = ? WHERE id = ?",
                     (json.dumps(sm, ensure_ascii=False), dur, now, run_id),
                 )
                 conn.commit()
-                self._emit("metric", {"run_id": run_id, "latest": latest_summary, "count": len(rows_to_insert)}, ws)
+                # Advance watermark only if nothing else inserted out-of-band ahead of us
+                last_row = conn.execute("SELECT MAX(id) FROM metrics").fetchone()
+                if last_row and last_row[0]:
+                    cur_wm = self._metric_keys_watermark.get(ws, 0)
+                    if int(last_row[0]) - len(rows_to_insert) <= cur_wm:
+                        self._metric_keys_watermark[ws] = int(last_row[0])
 
-            if nan_keys:
-                self.create_alert(
-                    level="error",
-                    kind="nan",
-                    title=f"NaN/Inf detected in {run_id}",
-                    body=f"Non-finite values observed for: {', '.join(sorted(set(nan_keys)))}",
-                    run_id=run_id,
-                    ws_name=ws,
-                )
-            return len(rows_to_insert)
+        if rows_to_insert:
+            self._emit("metric", {"run_id": run_id, "latest": latest_summary, "count": len(rows_to_insert)}, ws)
 
-    def query_metrics(
+        if nan_keys:
+            self.create_alert(
+                level="error",
+                kind="nan",
+                title=f"NaN/Inf detected in {run_id}",
+                body=f"Non-finite values observed for: {', '.join(sorted(set(nan_keys)))}",
+                run_id=run_id,
+                ws_name=ws,
+            )
+        return len(rows_to_insert)
+
+    def _query_metrics_cached(
         self,
         *,
         run_ids: list[str] | None = None,
@@ -1403,12 +1828,23 @@ class ResearchStore:
         group_by: str = "",
         agg: str = "mean_std",
         ws_name: str | None = None,
-    ) -> dict[str, Any]:
-        with self._lock:
-            ws = ws_name or self.active_workspace
+    ) -> tuple[tuple[Any, ...], dict[str, Any], bytes | None, bytes | None]:
+        ws = _safe_name(ws_name or self.active_workspace, "default")
+        valid_x = {"step", "epoch", "env_step", "wall_time", "cu_spent"}
+        x_col = x_axis if x_axis in valid_x else "step"
+        rids_key = tuple(run_ids) if run_ids else None
+        keys_key = tuple(keys) if keys else None
+
+        with self._ws_lock(ws):
             conn = self._get_conn(ws)
-            valid_x = {"step", "epoch", "env_step", "wall_time", "cu_spent"}
-            x_col = x_axis if x_axis in valid_x else "step"
+            dv_row = conn.execute("PRAGMA data_version").fetchone()
+            data_ver = int(dv_row[0]) if dv_row else 0
+            cache_key = (ws, conn.total_changes, data_ver, rids_key, keys_key, x_col, max_points, group_by, agg)
+            with self._metrics_cache_lock:
+                cached = self._metrics_cache.get(cache_key)
+                if cached is not None:
+                    self._metrics_cache.move_to_end(cache_key)
+                    return cache_key, cached[0], cached[1], cached[2]
 
             clauses: list[str] = []
             params: list[Any] = []
@@ -1421,8 +1857,7 @@ class ResearchStore:
                 clauses.append(f"key IN ({placeholders})")
                 params.extend(keys)
             where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-            # Ordering by (run_id, key, step) always reuses idx_metrics_run_key_step with zero SQLite temp B-Tree.
-            # For non-step axes (epoch/env_step/wall_time/cu_spent), we verify monotonicity per series and sort only if needed.
+
             cur = conn.cursor()
             cur.row_factory = None
             cur.execute(
@@ -1431,99 +1866,175 @@ class ResearchStore:
             )
 
             by_run_key: dict[tuple[str, str], list[tuple[float, float]]] = {}
-            prev_pair: tuple[str, str] | None = None
+            prev_rid: str | None = None
+            prev_key: str | None = None
             cur_pts: list[tuple[float, float]] = []
-            for rid, mkey, x_val, val in cur:
-                pair = (rid, mkey)
-                if pair != prev_pair:
-                    prev_pair = pair
-                    cur_pts = by_run_key.get(pair)
-                    if cur_pts is None:
-                        cur_pts = []
-                        by_run_key[pair] = cur_pts
-                cur_pts.append((float(x_val), float(val)))
+            append_pt = cur_pts.append
+            while True:
+                chunk = cur.fetchmany(16384)
+                if not chunk:
+                    break
+                for rid, mkey, x_val, val in chunk:
+                    if rid != prev_rid or mkey != prev_key:
+                        prev_rid = rid
+                        prev_key = mkey
+                        pair = (rid, mkey)
+                        cur_pts = by_run_key.get(pair)
+                        if cur_pts is None:
+                            cur_pts = []
+                            by_run_key[pair] = cur_pts
+                        append_pt = cur_pts.append
+                    append_pt((x_val, val))
 
-            if x_col != "step":
-                for pts_list in by_run_key.values():
-                    if not _is_sorted_x(pts_list):
-                        pts_list.sort(key=lambda p: p[0])
-
-            # Collect all available keys without a second scan when keys filter wasn't applied
+            # Fast available_keys via run_metric_keys table when keys filter is active
             if keys:
-                key_clauses: list[str] = []
-                key_params: list[Any] = []
+                self._sync_metric_keys_table(conn, ws)
                 if run_ids:
                     placeholders = ",".join("?" for _ in run_ids)
-                    key_clauses.append(f"run_id IN ({placeholders})")
-                    key_params.extend(run_ids)
-                key_where = f"WHERE {' AND '.join(key_clauses)}" if key_clauses else ""
-                cur.execute(f"SELECT DISTINCT key FROM metrics {key_where} ORDER BY key ASC", key_params)
+                    cur.execute(
+                        f"SELECT DISTINCT key FROM run_metric_keys WHERE run_id IN ({placeholders}) ORDER BY key ASC",
+                        run_ids,
+                    )
+                else:
+                    cur.execute("SELECT DISTINCT key FROM run_metric_keys ORDER BY key ASC")
                 available_keys = [row[0] for row in cur.fetchall()]
             else:
                 available_keys = sorted({mkey for _, mkey in by_run_key})
 
-            # Lightweight run metadata lookup (skips JSON deserialization of configs/envs)
-            cur.execute("SELECT id, name, group_id FROM runs")
+            # Lightweight run metadata lookup (only requested runs when specified)
+            if run_ids:
+                placeholders = ",".join("?" for _ in run_ids)
+                cur.execute(f"SELECT id, name, group_id FROM runs WHERE id IN ({placeholders})", run_ids)
+            else:
+                cur.execute("SELECT id, name, group_id FROM runs")
             run_map = {r_id: (r_name, r_gid) for r_id, r_name, r_gid in cur.fetchall()}
 
-            series: list[dict[str, Any]] = []
+        # CPU-heavy sorting, LTTB downsampling & multi-seed aggregation run OUTSIDE the workspace lock
+        if x_col != "step":
+            for pts_list in by_run_key.values():
+                if not _is_sorted_x(pts_list):
+                    pts_list.sort(key=lambda p: p[0])
+
+        series: list[dict[str, Any]] = []
+        append_series = series.append
+        for (rid, mkey), pts in by_run_key.items():
+            ds = downsample_lttb(pts, max_points)
+            rmeta = run_map.get(rid)
+            append_series(
+                {
+                    "run_id": rid,
+                    "run_name": rmeta[0] if rmeta else rid,
+                    "group_id": rmeta[1] if rmeta else "",
+                    "key": mkey,
+                    "total_points": len(pts),
+                    "points": ds,
+                }
+            )
+
+        grouped: list[dict[str, Any]] = []
+        if group_by == "group_id":
+            bucket: dict[tuple[str, str], list[list[tuple[float, float]]]] = {}
             for (rid, mkey), pts in by_run_key.items():
-                ds = downsample_lttb(pts, max_points)
                 rmeta = run_map.get(rid)
-                series.append(
+                gid = (rmeta[1] if rmeta else "") or rid
+                bucket.setdefault((gid, mkey), []).append(pts)
+            for (gid, mkey), seed_lists in sorted(bucket.items()):
+                band = aggregate_multiseed(
+                    seed_lists,
+                    num_points=min(max_points, 250),
+                    mode=agg,
+                    presorted=True,
+                )
+                grouped.append(
                     {
-                        "run_id": rid,
-                        "run_name": rmeta[0] if rmeta else rid,
-                        "group_id": rmeta[1] if rmeta else "",
+                        "group_id": gid,
                         "key": mkey,
-                        "total_points": len(pts),
-                        "points": [[p[0], p[1]] for p in ds],
+                        "n_seeds": len(seed_lists),
+                        "mode": agg,
+                        "band": band,
                     }
                 )
 
-            grouped: list[dict[str, Any]] = []
-            if group_by == "group_id":
-                bucket: dict[tuple[str, str], list[list[tuple[float, float]]]] = {}
-                for (rid, mkey), pts in by_run_key.items():
-                    rmeta = run_map.get(rid)
-                    gid = (rmeta[1] if rmeta else "") or rid
-                    bucket.setdefault((gid, mkey), []).append(pts)
-                for (gid, mkey), seed_lists in sorted(bucket.items()):
-                    band = aggregate_multiseed(
-                        seed_lists,
-                        num_points=min(max_points, 250),
-                        mode=agg,
-                        presorted=True,
-                    )
-                    grouped.append(
-                        {
-                            "group_id": gid,
-                            "key": mkey,
-                            "n_seeds": len(seed_lists),
-                            "mode": agg,
-                            "band": band,
-                        }
-                    )
+        result = {
+            "ok": True,
+            "x_axis": x_col,
+            "available_keys": available_keys,
+            "series": series,
+            "grouped": grouped,
+        }
+        with self._metrics_cache_lock:
+            self._metrics_cache[cache_key] = (result, None, None)
+            self._metrics_cache.move_to_end(cache_key)
+            while len(self._metrics_cache) > self._METRICS_CACHE_MAX:
+                self._metrics_cache.popitem(last=False)
+        return cache_key, result, None, None
 
-            return {
-                "ok": True,
-                "x_axis": x_col,
-                "available_keys": available_keys,
-                "series": series,
-                "grouped": grouped,
-            }
+    def query_metrics_encoded(
+        self,
+        *,
+        run_ids: list[str] | None = None,
+        keys: list[str] | None = None,
+        x_axis: str = "step",
+        max_points: int = 1500,
+        group_by: str = "",
+        agg: str = "mean_std",
+        ws_name: str | None = None,
+        accept_gzip: bool = False,
+    ) -> tuple[bytes, bool]:
+        cache_key, result, raw_bytes, gz_bytes = self._query_metrics_cached(
+            run_ids=run_ids,
+            keys=keys,
+            x_axis=x_axis,
+            max_points=max_points,
+            group_by=group_by,
+            agg=agg,
+            ws_name=ws_name,
+        )
+        if raw_bytes is None:
+            raw_bytes = json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        use_gzip = accept_gzip and len(raw_bytes) >= 2048
+        if use_gzip and gz_bytes is None:
+            gz_bytes = gzip.compress(raw_bytes, compresslevel=1)
+        with self._metrics_cache_lock:
+            if cache_key in self._metrics_cache:
+                self._metrics_cache[cache_key] = (result, raw_bytes, gz_bytes)
+        if use_gzip and gz_bytes is not None:
+            return gz_bytes, True
+        return raw_bytes, False
+
+    def query_metrics(
+        self,
+        *,
+        run_ids: list[str] | None = None,
+        keys: list[str] | None = None,
+        x_axis: str = "step",
+        max_points: int = 1500,
+        group_by: str = "",
+        agg: str = "mean_std",
+        ws_name: str | None = None,
+    ) -> dict[str, Any]:
+        _, result, _, _ = self._query_metrics_cached(
+            run_ids=run_ids,
+            keys=keys,
+            x_axis=x_axis,
+            max_points=max_points,
+            group_by=group_by,
+            agg=agg,
+            ws_name=ws_name,
+        )
+        return result
 
     # ---- Eval Benchmarks ----
 
     def log_benchmarks(self, run_id: str, suite: str, scores: dict[str, Any], meta: dict[str, Any] | None = None, ws_name: str | None = None) -> int:
-        with self._lock:
-            ws = ws_name or self.active_workspace
+        ws = _safe_name(ws_name or self.active_workspace, "default")
+        sm_patch: dict[str, float] = {}
+        count = 0
+        with self._ws_lock(ws):
             if not self.get_run(run_id, ws_name=ws):
                 self.create_run({"id": run_id, "name": run_id}, ws_name=ws)
             conn = self._get_conn(ws)
             now = _now()
-            count = 0
-            sm_patch: dict[str, float] = {}
             for mname, val in scores.items():
                 try:
                     fv = float(val)
@@ -1542,13 +2053,13 @@ class ResearchStore:
                 sm_patch[f"{suite}/{mname}"] = fv
                 count += 1
             conn.commit()
-            if sm_patch:
-                self.update_run(run_id, {"summary_metrics": sm_patch}, ws_name=ws)
-            return count
+        if sm_patch:
+            self.update_run(run_id, {"summary_metrics": sm_patch}, ws_name=ws)
+        return count
 
     def query_benchmarks(self, run_ids: list[str] | None = None, ws_name: str | None = None) -> list[dict[str, Any]]:
-        with self._lock:
-            ws = ws_name or self.active_workspace
+        ws = _safe_name(ws_name or self.active_workspace, "default")
+        with self._ws_lock(ws):
             conn = self._get_conn(ws)
             if run_ids:
                 ph = ",".join("?" for _ in run_ids)
@@ -1574,8 +2085,8 @@ class ResearchStore:
     # ---- Multimodal Samples ----
 
     def log_sample(self, run_id: str, payload: dict[str, Any], ws_name: str | None = None) -> dict[str, Any]:
-        with self._lock:
-            ws = ws_name or self.active_workspace
+        ws = _safe_name(ws_name or self.active_workspace, "default")
+        with self._ws_lock(ws):
             if not self.get_run(run_id, ws_name=ws):
                 self.create_run({"id": run_id, "name": run_id}, ws_name=ws)
             conn = self._get_conn(ws)
@@ -1652,8 +2163,8 @@ class ResearchStore:
         sample_key: str = "",
         ws_name: str | None = None,
     ) -> list[dict[str, Any]]:
-        with self._lock:
-            ws = ws_name or self.active_workspace
+        ws = _safe_name(ws_name or self.active_workspace, "default")
+        with self._ws_lock(ws):
             conn = self._get_conn(ws)
             clauses: list[str] = []
             params: list[Any] = []
@@ -1692,8 +2203,8 @@ class ResearchStore:
             ]
 
     def update_sample(self, sample_id: str, patch: dict[str, Any], ws_name: str | None = None) -> bool:
-        with self._lock:
-            ws = ws_name or self.active_workspace
+        ws = _safe_name(ws_name or self.active_workspace, "default")
+        with self._ws_lock(ws):
             conn = self._get_conn(ws)
             fields: list[str] = []
             vals: list[Any] = []
@@ -1725,8 +2236,8 @@ class ResearchStore:
         base_url: str = "http://127.0.0.1:8790",
         ws_name: str | None = None,
     ) -> dict[str, Any]:
-        with self._lock:
-            ws = ws_name or self.active_workspace
+        ws = _safe_name(ws_name or self.active_workspace, "default")
+        with self._ws_lock(ws):
             bucket = _safe_name(run_id, "_global")
             fname = _safe_name(filename, f"report_{uuid.uuid4().hex[:6]}.html")
             if not fname.endswith(".html"):
@@ -1756,12 +2267,12 @@ class ResearchStore:
                 "path": str(dest),
                 "created_at": now,
             }
-            self._emit("open_report", entry, ws)
-            return entry
+        self._emit("open_report", entry, ws)
+        return entry
 
     def list_reports(self, base_url: str = "http://127.0.0.1:8790", ws_name: str | None = None) -> list[dict[str, Any]]:
-        with self._lock:
-            ws = ws_name or self.active_workspace
+        ws = _safe_name(ws_name or self.active_workspace, "default")
+        with self._ws_lock(ws):
             conn = self._get_conn(ws)
             rows = conn.execute("SELECT * FROM reports ORDER BY created_at DESC").fetchall()
             out = []
@@ -1781,81 +2292,123 @@ class ResearchStore:
     # ---- Diff Engine ----
 
     def diff_runs(self, run_ids: list[str], ws_name: str | None = None) -> dict[str, Any]:
-        with self._lock:
-            ws = ws_name or self.active_workspace
-            runs = [r for rid in run_ids if (r := self.get_run(rid, ws_name=ws)) is not None]
-            if not runs:
-                return {"ok": True, "runs": [], "changed_config": {}, "common_config": {}, "changed_env": {}, "git_diffs": {}}
+        ws = _safe_name(ws_name or self.active_workspace, "default")
+        runs = self.get_runs_by_ids(run_ids, ws_name=ws)
+        if not runs:
+            return {"ok": True, "runs": [], "changed_config": {}, "common_config": {}, "changed_env": {}, "git_diffs": {}}
 
-            all_cfg_keys: set[str] = set()
-            all_env_keys: set[str] = set()
-            for r in runs:
-                all_cfg_keys.update((r.get("config") or {}).keys())
-                all_env_keys.update((r.get("env") or {}).keys())
+        all_cfg_keys: set[str] = set()
+        all_env_keys: set[str] = set()
+        for r in runs:
+            all_cfg_keys.update((r.get("config") or {}).keys())
+            all_env_keys.update((r.get("env") or {}).keys())
 
-            changed_cfg: dict[str, dict[str, Any]] = {}
-            common_cfg: dict[str, Any] = {}
-            for k in sorted(all_cfg_keys):
-                per_run = {r["id"]: (r.get("config") or {}).get(k, None) for r in runs}
-                encoded = {json.dumps(v, sort_keys=True, ensure_ascii=False) for v in per_run.values()}
-                if len(encoded) > 1:
-                    changed_cfg[k] = per_run
-                else:
-                    common_cfg[k] = next(iter(per_run.values()))
+        changed_cfg: dict[str, dict[str, Any]] = {}
+        common_cfg: dict[str, Any] = {}
+        for k in sorted(all_cfg_keys):
+            per_run = {r["id"]: (r.get("config") or {}).get(k, None) for r in runs}
+            vals_iter = iter(per_run.values())
+            first_v = next(vals_iter)
+            if all(v == first_v and type(v) is type(first_v) for v in vals_iter):
+                common_cfg[k] = first_v
+            else:
+                changed_cfg[k] = per_run
 
-            changed_env: dict[str, dict[str, Any]] = {}
-            for k in sorted(all_env_keys):
-                per_run = {r["id"]: (r.get("env") or {}).get(k, None) for r in runs}
-                encoded = {json.dumps(v, sort_keys=True, ensure_ascii=False) for v in per_run.values()}
-                if len(encoded) > 1:
-                    changed_env[k] = per_run
+        changed_env: dict[str, dict[str, Any]] = {}
+        for k in sorted(all_env_keys):
+            per_run = {r["id"]: (r.get("env") or {}).get(k, None) for r in runs}
+            vals_iter = iter(per_run.values())
+            first_v = next(vals_iter)
+            if not all(v == first_v and type(v) is type(first_v) for v in vals_iter):
+                changed_env[k] = per_run
 
-            git_diffs: dict[str, str] = {}
-            for r in runs:
-                df = self.workspace_dir(ws) / "artifacts" / r["id"] / "git.diff"
-                git_diffs[r["id"]] = df.read_text(encoding="utf-8", errors="ignore") if df.is_file() else ""
+        artifacts_dir = self.workspace_dir(ws) / "artifacts"
+        git_diffs: dict[str, str] = {}
+        for r in runs:
+            df = artifacts_dir / r["id"] / "git.diff"
+            git_diffs[r["id"]] = df.read_text(encoding="utf-8", errors="ignore") if df.is_file() else ""
 
-            return {
-                "ok": True,
-                "runs": runs,
-                "changed_config": changed_cfg,
-                "common_config": common_cfg,
-                "changed_env": changed_env,
-                "git_diffs": git_diffs,
-            }
+        return {
+            "ok": True,
+            "runs": runs,
+            "changed_config": changed_cfg,
+            "common_config": common_cfg,
+            "changed_env": changed_env,
+            "git_diffs": git_diffs,
+        }
 
     # ---- Ideas Markdown CRUD ----
 
+    def _idea_run_lookup(self, ws: str) -> tuple[dict[str, dict[str, Any]], dict[str, list[str]]]:
+        with self._ws_lock(ws):
+            conn = self._get_conn(ws)
+            cur = conn.cursor()
+            cur.row_factory = None
+            rows = cur.execute(
+                "SELECT id, name, group_id, status, idea_id, summary_metrics_json, cu_cost FROM runs ORDER BY created_at DESC"
+            ).fetchall()
+        run_map: dict[str, dict[str, Any]] = {}
+        by_idea: dict[str, list[str]] = {}
+        for rid, name, group_id, status, idea_id, sm_json, cu_cost in rows:
+            run_map[rid] = {
+                "id": rid,
+                "name": name,
+                "group_id": group_id,
+                "status": status,
+                "summary_metrics": json.loads(sm_json or "{}"),
+                "cu_cost": float(cu_cost or 0.0),
+            }
+            if idea_id:
+                by_idea.setdefault(idea_id, []).append(rid)
+        return run_map, by_idea
+
     def list_ideas(self, ws_name: str | None = None) -> list[dict[str, Any]]:
-        with self._lock:
-            ws = ws_name or self.active_workspace
-            ideas_dir = self.workspace_dir(ws) / "ideas"
-            ideas_dir.mkdir(parents=True, exist_ok=True)
-            run_map = {r["id"]: r for r in self.list_runs(ws_name=ws)}
-            items = []
+        ws = _safe_name(ws_name or self.active_workspace, "default")
+        ideas_dir = self.workspace_dir(ws) / "ideas"
+        ideas_dir.mkdir(parents=True, exist_ok=True)
+        run_map, by_idea = self._idea_run_lookup(ws)
+        items = []
+        for p in sorted(ideas_dir.glob("*.md")):
+            idea = parse_idea_markdown(p.read_text(encoding="utf-8", errors="ignore"), p.stem)
+            idea["file_path"] = str(p)
+            tagged = by_idea.get(idea["id"], ())
+            evidence_ids = list(dict.fromkeys([*idea.get("linked_runs", []), *tagged]))
+            idea["linked_run_details"] = [run_map[rid] for rid in evidence_ids if rid in run_map]
+            items.append(idea)
+        return items
+
+    def get_idea(self, idea_id: str, ws_name: str | None = None) -> dict[str, Any] | None:
+        ws = _safe_name(ws_name or self.active_workspace, "default")
+        ideas_dir = self.workspace_dir(ws) / "ideas"
+        if not ideas_dir.is_dir():
+            return None
+        safe_id = _safe_name(idea_id, "")
+        idea: dict[str, Any] | None = None
+        if safe_id:
+            fast_path = ideas_dir / f"{safe_id}.md"
+            if fast_path.is_file():
+                cand = parse_idea_markdown(fast_path.read_text(encoding="utf-8", errors="ignore"), fast_path.stem)
+                if cand.get("id") == idea_id:
+                    cand["file_path"] = str(fast_path)
+                    idea = cand
+        if idea is None:
             for p in sorted(ideas_dir.glob("*.md")):
-                idea = parse_idea_markdown(p.read_text(encoding="utf-8", errors="ignore"), p.stem)
-                idea["file_path"] = str(p)
-                tagged = [rid for rid, r in run_map.items() if r.get("idea_id") == idea["id"]]
-                evidence_ids = list(dict.fromkeys([*idea.get("linked_runs", []), *tagged]))
-                idea["linked_run_details"] = [
-                    {
-                        "id": rid,
-                        "name": run_map[rid]["name"],
-                        "group_id": run_map[rid]["group_id"],
-                        "status": run_map[rid]["status"],
-                        "summary_metrics": run_map[rid]["summary_metrics"],
-                        "cu_cost": run_map[rid]["cu_cost"],
-                    }
-                    for rid in evidence_ids
-                    if rid in run_map
-                ]
-                items.append(idea)
-            return items
+                cand = parse_idea_markdown(p.read_text(encoding="utf-8", errors="ignore"), p.stem)
+                if cand.get("id") == idea_id:
+                    cand["file_path"] = str(p)
+                    idea = cand
+                    break
+        if idea is None:
+            return None
+        run_map, by_idea = self._idea_run_lookup(ws)
+        tagged = by_idea.get(idea["id"], ())
+        evidence_ids = list(dict.fromkeys([*idea.get("linked_runs", []), *tagged]))
+        idea["linked_run_details"] = [run_map[rid] for rid in evidence_ids if rid in run_map]
+        return idea
 
     def save_idea(self, payload: dict[str, Any], ws_name: str | None = None) -> dict[str, Any]:
-        with self._lock:
-            ws = ws_name or self.active_workspace
+        ws = _safe_name(ws_name or self.active_workspace, "default")
+        with self._ws_lock(ws):
             ideas_dir = self.workspace_dir(ws) / "ideas"
             ideas_dir.mkdir(parents=True, exist_ok=True)
             idea_id = _safe_name(str(payload.get("id") or ""), "")
@@ -1891,48 +2444,116 @@ class ResearchStore:
                 "created_at": str(payload.get("created_at") or existing_idea.get("created_at") or _iso_date()[:10]),
                 "body": str(raw_body if raw_body is not None else existing_idea.get("body", "")),
             }
-            path.write_text(render_idea_markdown(idea), encoding="utf-8")
-            parsed = parse_idea_markdown(path.read_text(encoding="utf-8"), idea_id)
+            rendered = render_idea_markdown(idea)
+            path.write_text(rendered, encoding="utf-8")
+            parsed = parse_idea_markdown(rendered, idea_id)
             parsed["file_path"] = str(path)
-            self._emit("idea_updated", {"idea": parsed}, ws)
-            return parsed
+        self._emit("idea_updated", {"idea": parsed}, ws)
+        return parsed
 
     def delete_idea(self, idea_id: str, ws_name: str | None = None) -> bool:
-        with self._lock:
-            ws = ws_name or self.active_workspace
+        ws = _safe_name(ws_name or self.active_workspace, "default")
+        with self._ws_lock(ws):
             p = self.workspace_dir(ws) / "ideas" / f"{_safe_name(idea_id)}.md"
             if p.is_file():
                 p.unlink()
-                self._emit("idea_updated", {"deleted": idea_id}, ws)
-                return True
-            return False
+                deleted = True
+            else:
+                deleted = False
+        if deleted:
+            self._emit("idea_updated", {"deleted": idea_id}, ws)
+        return deleted
+
+    def get_overview(self) -> list[dict[str, Any]]:
+        """Lightweight single-call summary of every workspace (avoids N*3 full queries)."""
+        workspaces = self.list_workspaces()
+        rows_out: list[dict[str, Any]] = []
+        for ws_info in workspaces:
+            ws_name = str(ws_info["name"])
+            wdir = Path(ws_info["path"])
+            run_counts: dict[str, int] = {}
+            open_alerts = 0
+            db_path = wdir / "lab.sqlite"
+            with self._lock:
+                open_conn = self._conns.get(ws_name)
+            if open_conn is not None:
+                with self._ws_lock(ws_name):
+                    conn = self._get_conn(ws_name)
+                    cur = conn.cursor()
+                    cur.row_factory = None
+                    for st, cnt in cur.execute("SELECT status, COUNT(*) FROM runs GROUP BY status").fetchall():
+                        run_counts[str(st or "")] = int(cnt)
+                    al_row = cur.execute("SELECT COUNT(*) FROM alerts WHERE acknowledged = 0").fetchone()
+                    open_alerts = int(al_row[0] or 0) if al_row else 0
+            elif db_path.is_file():
+                tmp_conn: sqlite3.Connection | None = None
+                try:
+                    tmp_conn = sqlite3.connect(f"file:{urllib.parse.quote(str(db_path))}?mode=ro", uri=True, timeout=2.0)
+                    for st, cnt in tmp_conn.execute("SELECT status, COUNT(*) FROM runs GROUP BY status").fetchall():
+                        run_counts[str(st or "")] = int(cnt)
+                    al_row = tmp_conn.execute("SELECT COUNT(*) FROM alerts WHERE acknowledged = 0").fetchone()
+                    open_alerts = int(al_row[0] or 0) if al_row else 0
+                except sqlite3.Error:
+                    pass
+                finally:
+                    if tmp_conn is not None:
+                        try:
+                            tmp_conn.close()
+                        except Exception:
+                            pass
+            idea_counts: dict[str, int] = {}
+            ideas_dir = wdir / "ideas"
+            if ideas_dir.is_dir():
+                for p in ideas_dir.glob("*.md"):
+                    try:
+                        head = p.read_text(encoding="utf-8", errors="ignore")[:2048]
+                        st_val = "backlog"
+                        if head.startswith("---"):
+                            end_idx = head.find("\n---", 3)
+                            fm = head[3:end_idx] if end_idx != -1 else head[3:]
+                            m = re.search(r"^status\s*:\s*([^\n#]+)", fm, re.MULTILINE)
+                            if m:
+                                st_val = m.group(1).strip().strip('"').strip("'").strip() or "backlog"
+                        idea_counts[st_val] = idea_counts.get(st_val, 0) + 1
+                    except OSError:
+                        pass
+            rows_out.append(
+                {
+                    "workspace": ws_name,
+                    "open_in_ui": bool(ws_info.get("active")),
+                    "runs": run_counts,
+                    "ideas": idea_counts,
+                    "open_alerts": open_alerts,
+                }
+            )
+        return rows_out
 
     # ---- Telemetry & Heuristic Bottleneck Diagnosis ----
 
     def record_telemetry(self, payload: dict[str, Any], ws_name: str | None = None) -> dict[str, Any]:
-        with self._lock:
-            ws = ws_name or self.active_workspace
+        ws = _safe_name(ws_name or self.active_workspace, "default")
+        now = _now()
+        tick = {
+            "run_id": str(payload.get("run_id") or ""),
+            "source": str(payload.get("source") or "colab"),
+            "host": str(payload.get("host") or ""),
+            "gpu_name": str(payload.get("gpu_name") or ""),
+            "gpu_util": float(payload["gpu_util"]) if payload.get("gpu_util") is not None else None,
+            "vram_used_gb": float(payload.get("vram_used_gb") or 0.0),
+            "vram_total_gb": float(payload.get("vram_total_gb") or 0.0),
+            "ram_used_gb": float(payload.get("ram_used_gb") or 0.0),
+            "disk_free_gb": float(payload.get("disk_free_gb") or 0.0),
+            "cu_rate": float(payload.get("cu_rate") or 0.0),
+            "session_cu": float(payload.get("session_cu") or 0.0),
+            "hourly_cost": float(payload.get("hourly_cost") or 0.0),
+            "currency": str(payload.get("currency") or "CU"),
+            "temp_c": float(payload.get("temp_c") or 0.0),
+            "power_w": float(payload.get("power_w") or 0.0),
+            "ts": now,
+        }
+        _public_tick(tick)
+        with self._ws_lock(ws):
             conn = self._get_conn(ws)
-            now = _now()
-            tick = {
-                "run_id": str(payload.get("run_id") or ""),
-                "source": str(payload.get("source") or "colab"),
-                "host": str(payload.get("host") or ""),
-                "gpu_name": str(payload.get("gpu_name") or ""),
-                "gpu_util": float(payload["gpu_util"]) if payload.get("gpu_util") is not None else None,
-                "vram_used_gb": float(payload.get("vram_used_gb") or 0.0),
-                "vram_total_gb": float(payload.get("vram_total_gb") or 0.0),
-                "ram_used_gb": float(payload.get("ram_used_gb") or 0.0),
-                "disk_free_gb": float(payload.get("disk_free_gb") or 0.0),
-                "cu_rate": float(payload.get("cu_rate") or 0.0),
-                "session_cu": float(payload.get("session_cu") or 0.0),
-                "hourly_cost": float(payload.get("hourly_cost") or 0.0),
-                "currency": str(payload.get("currency") or "CU"),
-                "temp_c": float(payload.get("temp_c") or 0.0),
-                "power_w": float(payload.get("power_w") or 0.0),
-                "ts": now,
-            }
-            _public_tick(tick)
             conn.execute(
                 """
                 INSERT INTO hardware_ticks (
@@ -1961,44 +2582,61 @@ class ResearchStore:
                 ),
             )
             conn.commit()
-            # Keep hardware_ticks bounded (~2000 latest rows per workspace) to prevent unbounded DB bloat
-            counts = getattr(self, "_telemetry_inserts", None)
-            if counts is None:
-                counts = {}
-                self._telemetry_inserts = counts
-            counts[ws] = counts.get(ws, 0) + 1
-            if counts[ws] >= 200:
-                counts[ws] = 0
-                conn.execute(
-                    "DELETE FROM hardware_ticks WHERE id NOT IN (SELECT id FROM hardware_ticks ORDER BY ts DESC LIMIT 2000)"
-                )
-                conn.commit()
+            # Keep hardware_ticks bounded (~2000 latest rows per workspace) using indexed cutoff
+            self._telemetry_inserts[ws] = self._telemetry_inserts.get(ws, 0) + 1
+            if self._telemetry_inserts[ws] >= 200:
+                self._telemetry_inserts[ws] = 0
+                cutoff = conn.execute(
+                    "SELECT id FROM hardware_ticks ORDER BY ts DESC, id DESC LIMIT 1 OFFSET 2000"
+                ).fetchone()
+                if cutoff is not None:
+                    conn.execute("DELETE FROM hardware_ticks WHERE id <= ?", (cutoff[0],))
+                    conn.commit()
 
-            tick["diagnosis"] = self._diagnose_bottleneck(self._recent_ticks(conn, 60))
-            self._emit("telemetry", tick, ws)
+            recent = self._recent_ticks(conn, 60)
+        tick["diagnosis"] = self._diagnose_bottleneck(recent)
+        self._emit("telemetry", tick, ws)
         if tick["source"] == "ssh" and tick["host"] and self.probe_manager is not None:
             self.probe_manager.note_active_host(tick["host"], ws)
         return tick
 
-    @staticmethod
-    def _recent_ticks(conn: sqlite3.Connection, limit: int) -> list[dict[str, Any]]:
-        rows = conn.execute("SELECT * FROM hardware_ticks ORDER BY ts DESC, id DESC LIMIT ?", (limit,)).fetchall()
-        return [_public_tick(dict(row)) for row in reversed(rows)]
+    _HW_COLS = (
+        "id", "run_id", "source", "host", "gpu_name", "gpu_util",
+        "vram_used_gb", "vram_total_gb", "ram_used_gb", "disk_free_gb",
+        "cu_rate", "session_cu", "hourly_cost", "currency", "temp_c", "power_w", "ts",
+    )
+
+    @classmethod
+    def _recent_ticks(cls, conn: sqlite3.Connection, limit: int) -> list[dict[str, Any]]:
+        cur = conn.cursor()
+        cur.row_factory = None
+        rows = cur.execute(
+            "SELECT id, run_id, source, host, gpu_name, gpu_util, vram_used_gb, vram_total_gb, "
+            "ram_used_gb, disk_free_gb, cu_rate, session_cu, hourly_cost, currency, temp_c, power_w, ts "
+            "FROM hardware_ticks ORDER BY ts DESC, id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        cols = cls._HW_COLS
+        return [_public_tick(dict(zip(cols, row, strict=False))) for row in reversed(rows)]
 
     @staticmethod
     def _diagnose_bottleneck(ticks: list[dict[str, Any]]) -> dict[str, Any]:
         if not ticks:
             return {"status": "ok"}
         latest = ticks[-1]
-        recent = [t for t in ticks if all(t[k] == latest[k] for k in ("source", "host", "gpu_name"))][-10:]
+        l_src, l_host, l_gpu = latest["source"], latest["host"], latest["gpu_name"]
+        recent = [
+            t for t in ticks if t["source"] == l_src and t["host"] == l_host and t["gpu_name"] == l_gpu
+        ][-10:]
         if len(recent) < 4:
             return {"status": "ok"}
         utils = [t["gpu_util"] for t in recent if t["gpu_util"] is not None]
         ratios = [t["vram_used_gb"] / t["vram_total_gb"] for t in recent if t["vram_total_gb"] > 0]
-        avg_vram = statistics.mean(ratios) if ratios else 0.0
+        avg_vram = _fast_mean(ratios)
         result = {"status": "healthy", "vram_pct": round(avg_vram * 100)}
         if len(utils) >= 4:
-            avg, std = statistics.mean(utils), statistics.stdev(utils)
+            avg = _fast_mean(utils)
+            std = _fast_stdev(utils, avg)
             result.update(avg_util=round(avg), std_util=round(std))
             if avg_vram > 0.35 and avg < 35:
                 return {**result, "status": "io_bottleneck"}
@@ -2009,10 +2647,11 @@ class ResearchStore:
         return result
 
     def get_recent_telemetry(self, limit: int = 80, ws_name: str | None = None) -> dict[str, Any]:
-        with self._lock:
+        ws = _safe_name(ws_name or self.active_workspace, "default")
+        with self._ws_lock(ws):
             limit = max(0, limit)
-            ticks = self._recent_ticks(self._get_conn(ws_name), max(limit, 60))
-            return {"ok": True, "ticks": ticks[-limit:] if limit else [], "diagnosis": self._diagnose_bottleneck(ticks[-60:])}
+            ticks = self._recent_ticks(self._get_conn(ws), max(limit, 60))
+        return {"ok": True, "ticks": ticks[-limit:] if limit else [], "diagnosis": self._diagnose_bottleneck(ticks[-60:])}
 
     # ---- Alerts ----
 
@@ -2026,8 +2665,8 @@ class ResearchStore:
         run_id: str = "",
         ws_name: str | None = None,
     ) -> dict[str, Any]:
-        with self._lock:
-            ws = ws_name or self.active_workspace
+        ws = _safe_name(ws_name or self.active_workspace, "default")
+        with self._ws_lock(ws):
             conn = self._get_conn(ws)
             aid = f"alt_{uuid.uuid4().hex[:10]}"
             now = _now()
@@ -2046,10 +2685,10 @@ class ResearchStore:
                 "acknowledged": False,
                 "created_at": now,
             }
-            self._emit("alert", alert, ws)
-            if self.webhook_url:
-                threading.Thread(target=self._send_webhook, args=(alert,), daemon=True).start()
-            return alert
+        self._emit("alert", alert, ws)
+        if self.webhook_url:
+            threading.Thread(target=self._send_webhook, args=(alert,), daemon=True).start()
+        return alert
 
     def _send_webhook(self, alert: dict[str, Any]) -> None:
         try:
@@ -2071,8 +2710,8 @@ class ResearchStore:
             pass
 
     def list_alerts(self, limit: int = 50, ws_name: str | None = None) -> list[dict[str, Any]]:
-        with self._lock:
-            ws = ws_name or self.active_workspace
+        ws = _safe_name(ws_name or self.active_workspace, "default")
+        with self._ws_lock(ws):
             conn = self._get_conn(ws)
             rows = conn.execute("SELECT * FROM alerts ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
             return [
@@ -2090,8 +2729,8 @@ class ResearchStore:
             ]
 
     def acknowledge_alert(self, alert_id: str, ws_name: str | None = None) -> bool:
-        with self._lock:
-            ws = ws_name or self.active_workspace
+        ws = _safe_name(ws_name or self.active_workspace, "default")
+        with self._ws_lock(ws):
             conn = self._get_conn(ws)
             cur = conn.execute("UPDATE alerts SET acknowledged = 1 WHERE id = ?", (alert_id,))
             conn.commit()
@@ -2335,7 +2974,13 @@ def _parse_single_byte_range(range_header: str, total_size: int) -> tuple[int, i
 
 
 def _scan_tree_dir(
-    ws_real: str, base_dir: Path, rel_prefix: str, entries: list[dict[str, Any]], visited: set[str]
+    ws_real: str,
+    base_dir: Path,
+    rel_prefix: str,
+    entries: list[dict[str, Any]],
+    visited: set[str],
+    *,
+    include_annotations: bool = False,
 ) -> None:
     # A symlink pointing back at an ancestor would otherwise recurse forever.
     if not base_dir.is_dir() or str(base_dir) in visited:
@@ -2352,12 +2997,30 @@ def _scan_tree_dir(
             continue
         if os.path.isdir(child_real):
             entries.append({"path": rel, "name": child.name, "type": "dir", "size": 0, "mtime": st.st_mtime})
-            _scan_tree_dir(ws_real, Path(child_real), rel, entries, visited)
+            _scan_tree_dir(ws_real, Path(child_real), rel, entries, visited, include_annotations=include_annotations)
         elif child.suffix.lower() in READER_TREE_EXTS:
-            entries.append({"path": rel, "name": child.name, "type": "file", "size": st.st_size, "mtime": st.st_mtime})
+            entry: dict[str, Any] = {
+                "path": rel,
+                "name": child.name,
+                "type": "file",
+                "size": st.st_size,
+                "mtime": st.st_mtime,
+            }
+            if include_annotations and child.suffix.lower() == ".pdf":
+                ann_real = os.path.realpath(os.path.join(ws_real, *rel.split("/")) + ".annotations.json")
+                ann_count = 0
+                if _is_within_dir(ws_real, ann_real) and os.path.isfile(ann_real):
+                    try:
+                        ann_data = json.loads(Path(ann_real).read_text(encoding="utf-8"))
+                        if isinstance(ann_data, dict) and isinstance(ann_data.get("items"), list):
+                            ann_count = len(ann_data["items"])
+                    except Exception:
+                        pass
+                entry["annotation_count"] = ann_count
+            entries.append(entry)
 
 
-def list_reader_tree(workspace_dir: Path, dir_name: str) -> dict[str, Any]:
+def list_reader_tree(workspace_dir: Path, dir_name: str, *, include_annotations: bool = False) -> dict[str, Any]:
     clean = (dir_name or "papers").strip().lower()
     if clean not in READER_ALLOWED_DIRS:
         allowed = ", ".join(sorted(READER_ALLOWED_DIRS))
@@ -2367,7 +3030,7 @@ def list_reader_tree(workspace_dir: Path, dir_name: str) -> dict[str, Any]:
     if not _is_within_dir(ws_real, str(target_dir)):
         raise ReaderError("Target directory escapes workspace root.", 403)
     entries: list[dict[str, Any]] = []
-    _scan_tree_dir(ws_real, target_dir, clean, entries, set())
+    _scan_tree_dir(ws_real, target_dir, clean, entries, set(), include_annotations=include_annotations)
     return {"ok": True, "dir": clean, "entries": entries}
 
 
@@ -2622,10 +3285,92 @@ def _is_loopback_origin(origin: str) -> bool:
     return (parsed.hostname or "").lower() in ("127.0.0.1", "localhost", "::1")
 
 
+class _StaticAssetCache:
+    """Bounded in-memory cache of static UI files + pre-compressed gzip bytes keyed by (path, mtime_ns, size)."""
+
+    _MAX_BYTES = 24 * 1024 * 1024  # 24 MiB total RAM ceiling
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._items: OrderedDict[str, tuple[int, int, str, str, bool, bytes, bytes | None]] = OrderedDict()
+        self._total_bytes = 0
+
+    def get(self, path: Path, *, want_gzip: bool) -> tuple[str, str, bytes, bool] | None:
+        try:
+            st = path.stat()
+        except OSError:
+            return None
+        if not os.path.isfile(path) or st.st_size > 8 * 1024 * 1024:
+            return None
+        key = str(path)
+        mtime_ns, size = st.st_mtime_ns, st.st_size
+        etag = f'"{mtime_ns:x}-{size:x}"'
+        gz_etag = f'"{mtime_ns:x}-{size:x}-gz"'
+
+        with self._lock:
+            cached = self._items.get(key)
+            if cached is not None and cached[0] == mtime_ns and cached[1] == size:
+                self._items.move_to_end(key)
+                _, _, c_etag, ctype, compressible, raw_bytes, gz_bytes = cached
+                if want_gzip and compressible and len(raw_bytes) >= 2048:
+                    if gz_bytes is not None:
+                        return f'{c_etag[:-1]}-gz"', ctype, gz_bytes, True
+                else:
+                    return c_etag, ctype, raw_bytes, False
+
+        ctype, _ = mimetypes.guess_type(key)
+        ctype = ctype or "application/octet-stream"
+        compressible = ctype.startswith("text/") or ctype in (
+            "application/javascript",
+            "text/javascript",
+            "application/json",
+            "image/svg+xml",
+            "application/wasm",
+        )
+        if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
+            if "charset=" not in ctype:
+                ctype += "; charset=utf-8"
+
+        if cached is not None and cached[0] == mtime_ns and cached[1] == size:
+            raw_bytes = cached[5]
+            gz_bytes = cached[6]
+        else:
+            raw_bytes = path.read_bytes()
+            gz_bytes = None
+
+        use_gzip = want_gzip and compressible and len(raw_bytes) >= 2048
+        if use_gzip and gz_bytes is None:
+            gz_bytes = gzip.compress(raw_bytes, compresslevel=5)
+
+        entry_size = len(raw_bytes) + (len(gz_bytes) if gz_bytes is not None else 0)
+        with self._lock:
+            prev = self._items.pop(key, None)
+            if prev is not None:
+                self._total_bytes -= len(prev[5]) + (len(prev[6]) if prev[6] is not None else 0)
+            while self._total_bytes + entry_size > self._MAX_BYTES and self._items:
+                _, evicted = self._items.popitem(last=False)
+                self._total_bytes -= len(evicted[5]) + (len(evicted[6]) if evicted[6] is not None else 0)
+            if entry_size <= self._MAX_BYTES:
+                self._items[key] = (mtime_ns, size, etag, ctype, compressible, raw_bytes, gz_bytes)
+                self._total_bytes += entry_size
+
+        if use_gzip and gz_bytes is not None:
+            return gz_etag, ctype, gz_bytes, True
+        return etag, ctype, raw_bytes, False
+
+
 def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "") -> type[BaseHTTPRequestHandler]:
+    ui_root = ui_dir.resolve()
+    ui_root_str = str(ui_root)
+    ui_vendor_prefix = str(ui_root / "vendor") + os.sep
+    static_cache = _StaticAssetCache()
+
     class ResearchHTTPHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
+        timeout = 60.0
         _ws: str | None = None
+        _req_path: str | None = None
 
         def _base_url(self) -> str:
             actual_port = getattr(self.server, "server_port", port) or port
@@ -2634,6 +3379,18 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
         def log_message(self, format: str, *args: Any) -> None:
             # Keep stdout quiet except errors
             pass
+
+        def parse_request(self) -> bool:
+            self._req_path = None
+            self._ws = None
+            return super().parse_request()
+
+        def _current_path(self) -> str:
+            if self._req_path is not None:
+                return self._req_path
+            path = urllib.parse.unquote(urllib.parse.urlparse(self.path).path)
+            self._req_path = path
+            return path
 
         def _check_auth(self) -> bool:
             if not token:
@@ -2645,7 +3402,7 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
             qs = urllib.parse.parse_qs(parsed.query)
             if qs.get("token", [""])[0] == token:
                 return True
-            self._send_json({"ok": False, "error": "Unauthorized"}, 401)
+            self._send_json({"ok": False, "error": "Unauthorized"}, 401, close=True)
             return False
 
         def _request_workspace(self, qs: dict[str, list[str]]) -> str | None:
@@ -2655,9 +3412,20 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
             )
             return store.resolve_workspace(name)
 
-        def _read_json(self) -> dict[str, Any]:
-            length = int(self.headers.get("Content-Length", "0") or "0")
-            if length <= 0:
+        def _read_json(self) -> dict[str, Any] | None:
+            if self.headers.get("Transfer-Encoding"):
+                self._send_json({"ok": False, "error": "Transfer-Encoding is not supported"}, 501, close=True)
+                return None
+            raw_len = self.headers.get("Content-Length", "0") or "0"
+            try:
+                length = int(raw_len)
+            except ValueError:
+                self._send_json({"ok": False, "error": "Invalid Content-Length"}, 400, close=True)
+                return None
+            if length < 0:
+                self._send_json({"ok": False, "error": "Invalid Content-Length"}, 400, close=True)
+                return None
+            if length == 0:
                 return {}
             raw = self.rfile.read(length)
             try:
@@ -2667,19 +3435,28 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
                 return {}
 
         def _is_sync_path(self, path: str | None = None) -> bool:
-            raw = path if path is not None else urllib.parse.unquote(urllib.parse.urlparse(self.path).path)
+            raw = path if path is not None else self._current_path()
             return raw == "/api/sync" or raw.startswith("/api/sync/")
 
         def _is_monitor_path(self, path: str | None = None) -> bool:
-            raw = path if path is not None else urllib.parse.unquote(urllib.parse.urlparse(self.path).path)
+            raw = path if path is not None else self._current_path()
             return raw == "/api/monitor" or raw.startswith("/api/monitor/")
 
         def _is_probe_path(self, path: str | None = None) -> bool:
-            raw = path if path is not None else urllib.parse.unquote(urllib.parse.urlparse(self.path).path)
+            raw = path if path is not None else self._current_path()
             return raw == "/api/probe" or raw.startswith("/api/probe/")
 
         def _is_local_only_path(self, path: str | None = None) -> bool:
-            return self._is_sync_path(path) or self._is_monitor_path(path) or self._is_probe_path(path)
+            raw = path if path is not None else self._current_path()
+            return (
+                raw == "/api/bootstrap"
+                or raw == "/api/sync"
+                or raw.startswith("/api/sync/")
+                or raw == "/api/monitor"
+                or raw.startswith("/api/monitor/")
+                or raw == "/api/probe"
+                or raw.startswith("/api/probe/")
+            )
 
         def _check_sync_origin(self) -> bool:
             origin = self.headers.get("Origin", "").strip()
@@ -2687,6 +3464,7 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
                 self._send_json(
                     {"ok": False, "error": "Cross-origin requests to local-only endpoints are only allowed from loopback origins."},
                     403,
+                    close=True,
                 )
                 return False
             return True
@@ -2695,15 +3473,17 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
             enc = self.headers.get("Accept-Encoding", "")
             return "gzip" in enc.lower()
 
-        def _send_json(self, obj: Any, status: int = 200) -> None:
-            body = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-            use_gzip = len(body) >= 2048 and self._accepts_gzip()
-            if use_gzip:
-                body = gzip.compress(body, compresslevel=5)
+        def _send_json_bytes(
+            self, body: bytes, status: int = 200, *, is_gzipped: bool = False, close: bool = False
+        ) -> None:
+            if close:
+                self.close_connection = True
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
-            if use_gzip:
+            if close:
+                self.send_header("Connection", "close")
+            if is_gzipped:
                 self.send_header("Content-Encoding", "gzip")
             vary_parts: list[str] = []
             if self._is_local_only_path():
@@ -2713,7 +3493,7 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
                 vary_parts.append("Origin")
             else:
                 self.send_header("Access-Control-Allow-Origin", "*")
-            if use_gzip:
+            if is_gzipped:
                 vary_parts.append("Accept-Encoding")
             if vary_parts:
                 self.send_header("Vary", ", ".join(vary_parts))
@@ -2723,33 +3503,71 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
             self.end_headers()
             self.wfile.write(body)
 
-        def _send_file(self, path: Path) -> None:
+        def _send_json(self, obj: Any, status: int = 200, *, close: bool = False) -> None:
+            body = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            use_gzip = len(body) >= 2048 and self._accepts_gzip()
+            if use_gzip:
+                body = gzip.compress(body, compresslevel=1)
+            self._send_json_bytes(body, status, is_gzipped=use_gzip, close=close)
+
+        def _send_file(self, path: Path, *, immutable: bool = False) -> None:
             if not path.is_file():
                 self._send_json({"ok": False, "error": "Not found"}, 404)
                 return
+            want_gzip = self._accepts_gzip()
+            cached = static_cache.get(path, want_gzip=want_gzip)
+            if cached is not None:
+                etag, ctype, data, use_gzip = cached
+                if self.headers.get("If-None-Match", "").strip() == etag:
+                    self.send_response(304)
+                    self.send_header("ETag", etag)
+                    if use_gzip:
+                        self.send_header("Vary", "Accept-Encoding")
+                    self.send_header(
+                        "Cache-Control",
+                        "public, max-age=31536000, immutable" if immutable else "no-cache",
+                    )
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("ETag", etag)
+                if use_gzip:
+                    self.send_header("Content-Encoding", "gzip")
+                    self.send_header("Vary", "Accept-Encoding")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header(
+                    "Cache-Control",
+                    "public, max-age=31536000, immutable" if immutable else "no-cache",
+                )
+                self.end_headers()
+                self.wfile.write(data)
+                return
+
+            # Fallback streaming path for large (>8 MiB) artifacts
+            st = path.stat()
+            etag = f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
+            if self.headers.get("If-None-Match", "").strip() == etag:
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                return
             ctype, _ = mimetypes.guess_type(str(path))
             ctype = ctype or "application/octet-stream"
-            is_text = ctype.startswith("text/") or ctype in (
-                "application/javascript",
-                "application/json",
-                "image/svg+xml",
-            )
             if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
                 ctype += "; charset=utf-8"
-            data = path.read_bytes()
-            use_gzip = is_text and len(data) >= 2048 and self._accepts_gzip()
-            if use_gzip:
-                data = gzip.compress(data, compresslevel=5)
             self.send_response(200)
             self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(data)))
-            if use_gzip:
-                self.send_header("Content-Encoding", "gzip")
-                self.send_header("Vary", "Accept-Encoding")
+            self.send_header("Content-Length", str(st.st_size))
+            self.send_header("ETag", etag)
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Cache-Control", "no-cache")
             self.end_headers()
-            self.wfile.write(data)
+            self._stream_file_slice(path, 0, st.st_size)
 
         def do_OPTIONS(self) -> None:
             if self._is_local_only_path():
@@ -2847,7 +3665,8 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
                 return True
             try:
                 if path == "/api/files/tree":
-                    self._send_json(list_reader_tree(ws_dir, qs.get("dir", ["papers"])[0]))
+                    inc_ann = qs.get("include_annotations", [""])[0] in ("1", "true", "yes")
+                    self._send_json(list_reader_tree(ws_dir, qs.get("dir", ["papers"])[0], include_annotations=inc_ann))
                     return True
                 if path == "/api/files/md":
                     self._send_json(read_markdown_file(ws_dir, qs.get("path", [""])[0]))
@@ -2899,6 +3718,7 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
         def do_GET(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
             path = urllib.parse.unquote(parsed.path)
+            self._req_path = path
             qs = urllib.parse.parse_qs(parsed.query)
 
             if path == "/health":
@@ -2916,10 +3736,15 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
             if path == "/api/events":
                 if not self._check_auth():
                     return
+                self.close_connection = True
+                try:
+                    self.connection.settimeout(30.0)
+                except OSError:
+                    pass
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Cache-Control", "no-cache")
-                self.send_header("Connection", "keep-alive")
+                self.send_header("Connection", "close")
                 self.send_header("Access-Control-Allow-Origin", "*")
                 self.end_headers()
                 q = store.sse.subscribe()
@@ -2931,12 +3756,14 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
                     while True:
                         try:
                             msg = q.get(timeout=15)
-                            self.wfile.write(msg.encode("utf-8"))
+                            if msg is None:
+                                break
+                            self.wfile.write(msg)
                             self.wfile.flush()
                         except queue.Empty:
                             self.wfile.write(b": keepalive\n\n")
                             self.wfile.flush()
-                except (BrokenPipeError, ConnectionResetError, OSError):
+                except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
                     pass
                 finally:
                     store.sse.unsubscribe(q)
@@ -2949,7 +3776,8 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
             if path.startswith("/api/"):
                 if not self._check_auth():
                     return
-                self._ws = self._request_workspace(qs)
+                if path not in ("/api/workspaces", "/api/bootstrap", "/api/overview"):
+                    self._ws = self._request_workspace(qs)
                 self._handle_api_get(path, qs)
                 return
 
@@ -2960,7 +3788,7 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
                     ws_name, bucket, rel = parts
                     art_root = (store.workspace_dir(ws_name) / "artifacts").resolve()
                     target = (art_root / bucket / rel).resolve()
-                    if str(target).startswith(str(art_root)):
+                    if _is_within_dir(str(art_root), str(target)):
                         if target.name == "config.json" and target.is_file() and target.parent.parent == art_root:
                             try:
                                 doc = json.loads(target.read_text(encoding="utf-8"))
@@ -2978,10 +3806,10 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
 
             # Serve static Research Cockpit UI
             rel_ui = "index.html" if path in ("", "/") else path.lstrip("/")
-            ui_root = ui_dir.resolve()
             target_ui = (ui_root / rel_ui).resolve()
-            if str(target_ui).startswith(str(ui_root)) and target_ui.is_file():
-                self._send_file(target_ui)
+            target_str = str(target_ui)
+            if _is_within_dir(ui_root_str, target_str) and target_ui.is_file():
+                self._send_file(target_ui, immutable=target_str.startswith(ui_vendor_prefix))
             else:
                 self._send_file(ui_root / "index.html")
 
@@ -2997,13 +3825,59 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
                 )
                 return
 
+            if path == "/api/overview":
+                self._send_json({"ok": True, "workspaces": store.get_overview()})
+                return
+
+            if path == "/api/bootstrap":
+                if not self._check_sync_origin():
+                    return
+                req_ws = self.headers.get("X-EpochDesk-Workspace", "") or qs.get("workspace", [""])[0]
+                ws_list = store.list_workspaces()
+                ws_name = store.resolve_existing_workspace(req_ws)
+                tel = store.get_recent_telemetry(limit=60, ws_name=ws_name)
+                probe_data: dict[str, Any]
+                try:
+                    probe_data = store.get_probe_manager().get_status(ws_name=ws_name)
+                except Exception:
+                    probe_data = {
+                        "ok": True,
+                        "auto_track": True,
+                        "poll_interval_sec": 5,
+                        "hosts": [],
+                        "candidates": [],
+                        "watchers": [],
+                        "ignored": [],
+                    }
+                self._send_json(
+                    {
+                        "ok": True,
+                        "workspace": ws_name,
+                        "active": store.active_workspace,
+                        "active_path": str(store.workspace_dir()),
+                        "workspaces": ws_list,
+                        "runs": store.list_runs(ws_name=ws_name),
+                        "ideas": store.list_ideas(ws_name=ws_name),
+                        "benchmarks": store.query_benchmarks(ws_name=ws_name),
+                        "samples": store.query_samples(ws_name=ws_name),
+                        "reports": store.list_reports(base_url=self._base_url(), ws_name=ws_name),
+                        "telemetry": {"ticks": tel.get("ticks") or [], "diagnosis": tel.get("diagnosis")},
+                        "alerts": store.list_alerts(ws_name=ws_name),
+                        "probe": probe_data,
+                    }
+                )
+                return
+
             if path == "/api/runs":
+                limit_raw = qs.get("limit", [""])[0]
+                limit_val = int(limit_raw) if limit_raw.isdigit() else None
                 runs = store.list_runs(
                     domain=qs.get("domain", [""])[0],
                     status=qs.get("status", [""])[0],
                     group_id=qs.get("group_id", [""])[0],
                     idea_id=qs.get("idea_id", [""])[0],
                     q=qs.get("q", [""])[0],
+                    limit=limit_val,
                     ws_name=self._ws,
                 )
                 self._send_json({"ok": True, "runs": runs})
@@ -3027,17 +3901,17 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
                 max_pts = int(qs.get("max_points", ["1500"])[0] or 1500)
                 group_by = qs.get("group_by", [""])[0]
                 agg = qs.get("agg", ["mean_std"])[0]
-                self._send_json(
-                    store.query_metrics(
-                        run_ids=run_ids,
-                        keys=keys,
-                        x_axis=x_axis,
-                        max_points=max_pts,
-                        group_by=group_by,
-                        agg=agg,
-                        ws_name=self._ws,
-                    )
+                body, is_gz = store.query_metrics_encoded(
+                    run_ids=run_ids,
+                    keys=keys,
+                    x_axis=x_axis,
+                    max_points=max_pts,
+                    group_by=group_by,
+                    agg=agg,
+                    ws_name=self._ws,
+                    accept_gzip=self._accepts_gzip(),
                 )
+                self._send_json_bytes(body, 200, is_gzipped=is_gz)
                 return
 
             if path == "/api/benchmarks":
@@ -3072,7 +3946,7 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
 
             if path.startswith("/api/ideas/"):
                 iid = path[len("/api/ideas/") :].strip("/")
-                found = next((x for x in store.list_ideas(ws_name=self._ws) if x.get("id") == iid), None)
+                found = store.get_idea(iid, ws_name=self._ws)
                 if not found:
                     self._send_json({"ok": False, "error": "Idea not found"}, 404)
                     return
@@ -3140,6 +4014,8 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
             parsed = urllib.parse.urlparse(self.path)
             path = urllib.parse.unquote(parsed.path)
             body = self._read_json()
+            if body is None:
+                return
             self._ws = self._request_workspace(urllib.parse.parse_qs(parsed.query))
 
             if path == "/api/workspaces":
@@ -3302,6 +4178,8 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
             if self._is_local_only_path(path) and not self._check_sync_origin():
                 return
             body = self._read_json()
+            if body is None:
+                return
             self._ws = self._request_workspace(urllib.parse.parse_qs(parsed.query))
 
             if path.startswith("/api/runs/"):
@@ -3335,6 +4213,8 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
             if self._is_local_only_path(path) and not self._check_sync_origin():
                 return
             body = self._read_json()
+            if body is None:
+                return
             qs = urllib.parse.parse_qs(parsed.query)
             self._ws = self._request_workspace(qs)
 
@@ -3398,6 +4278,12 @@ def create_server(
             if isinstance(sys.exc_info()[1], (ConnectionResetError, BrokenPipeError, TimeoutError)):
                 return
             super().handle_error(request, client_address)
+
+        def server_close(self) -> None:
+            try:
+                store.close()
+            finally:
+                super().server_close()
 
     httpd = ReusableHTTPServer((host, port), handler_cls)
     return httpd, store

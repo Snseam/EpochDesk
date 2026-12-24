@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import AVKit
+import ImageIO
 import UniformTypeIdentifiers
 import ObjectiveC.runtime
 
@@ -262,7 +263,9 @@ class StudioViewModel: ObservableObject {
     @Published var diskHistoryPct: [Double] = []
     @Published var combinedTelemetryChartMode: Bool = false
     @Published var selectedModelId: String = "minimax_h3"
-    @Published var customModels: [OpenModelSpec] = []
+    @Published var customModels: [OpenModelSpec] = [] {
+        didSet { cachedAllAvailableModels = nil }
+    }
     @Published var showAddCustomModelSheet: Bool = false
     @Published var customRepoInput: String = ""
     @Published var customIncludePatternInput: String = ""
@@ -617,7 +620,9 @@ class StudioViewModel: ObservableObject {
     var monitorMutationTail: Task<Void, Never>? = nil
 
     // 外部可配置模型目录（启动时从 Application Support/EpochDesk/config/models.json 加载）
-    @Published var externalModelsCatalog: [OpenModelSpec] = CatalogConfigStore.loadModelsCatalog()
+    @Published var externalModelsCatalog: [OpenModelSpec] = CatalogConfigStore.loadModelsCatalog() {
+        didSet { cachedAllAvailableModels = nil }
+    }
     @Published var idleTimeoutMinutes: Int = {
         if UserDefaults.standard.object(forKey: "idleTimeoutMinutes") == nil { return 30 }
         let saved = UserDefaults.standard.integer(forKey: "idleTimeoutMinutes")
@@ -876,11 +881,21 @@ class StudioViewModel: ObservableObject {
     }
 
     var heartbeatTask: Task<Void, Never>? = nil
+    var activeColabStatusChecks: Int = 0
+    var localMediaRefreshSeq: Int = 0
     var generationTimerTask: Task<Void, Never>? = nil
     var generationStartedAt: Date? = nil
     var consecutiveStatusFailures: Int = 0
     var lastTelemetrySampleDate: Date = .distantPast
     let maxTelemetrySamples: Int = 48
+    private var cachedAllAvailableModels: [OpenModelSpec]? = nil
+
+    @inline(__always)
+    func setIfChanged<T: Equatable>(_ prop: inout T, _ newValue: T) {
+        if prop != newValue {
+            prop = newValue
+        }
+    }
 
     // macOS 防 App Nap 休眠断言与常驻外部 Runtime Proxy 保活守护进程状态
     var runtimeActivityToken: NSObjectProtocol? = nil
@@ -958,23 +973,23 @@ class StudioViewModel: ObservableObject {
     }
 
     func applyLiveTelemetrySnapshot(_ snap: LiveTelemetrySnapshot) {
-        if let g = snap.gpu_name, !g.isEmpty { gpuName = g }
-        if let vf = snap.vram_free_gb { vramFreeGB = vf }
-        if let vt = snap.vram_total_gb { vramTotalGB = vt }
-        if let vu = snap.vram_used_gb { vramUsedGB = vu }
-        if let cr = snap.cu_burn_rate_per_hour { cuBurnRatePerHour = cr }
-        if let rt = snap.ram_total_gb, rt > 0 { ramTotalGB = rt }
-        if let ru = snap.ram_used_gb { ramUsedGB = ru }
-        if let rf = snap.ram_free_gb { ramFreeGB = rf }
-        if let dt = snap.disk_total_gb, dt > 0 { diskTotalGB = dt }
-        if let du = snap.disk_used_gb { diskUsedGB = du }
-        if let df = snap.disk_free_gb { diskFreeGB = df }
-        if let st = snap.shm_total_gb { shmTotalGB = st }
-        if let su = snap.shm_used_gb { shmUsedGB = su }
-        if let sf = snap.shm_free_gb { shmFreeGB = sf }
-        if let gt = snap.drive_total_gb, gt > 0 { driveTotalGB = gt }
-        if let gu = snap.drive_used_gb { driveUsedGB = gu }
-        if let gf = snap.drive_free_gb { driveFreeGB = gf }
+        if let g = snap.gpu_name, !g.isEmpty { setIfChanged(&gpuName, stripEmoji(g)) }
+        if let vf = snap.vram_free_gb { setIfChanged(&vramFreeGB, vf) }
+        if let vt = snap.vram_total_gb { setIfChanged(&vramTotalGB, vt) }
+        if let vu = snap.vram_used_gb { setIfChanged(&vramUsedGB, vu) }
+        if let cr = snap.cu_burn_rate_per_hour { setIfChanged(&cuBurnRatePerHour, cr) }
+        if let rt = snap.ram_total_gb, rt > 0 { setIfChanged(&ramTotalGB, rt) }
+        if let ru = snap.ram_used_gb { setIfChanged(&ramUsedGB, ru) }
+        if let rf = snap.ram_free_gb { setIfChanged(&ramFreeGB, rf) }
+        if let dt = snap.disk_total_gb, dt > 0 { setIfChanged(&diskTotalGB, dt) }
+        if let du = snap.disk_used_gb { setIfChanged(&diskUsedGB, du) }
+        if let df = snap.disk_free_gb { setIfChanged(&diskFreeGB, df) }
+        if let st = snap.shm_total_gb { setIfChanged(&shmTotalGB, st) }
+        if let su = snap.shm_used_gb { setIfChanged(&shmUsedGB, su) }
+        if let sf = snap.shm_free_gb { setIfChanged(&shmFreeGB, sf) }
+        if let gt = snap.drive_total_gb, gt > 0 { setIfChanged(&driveTotalGB, gt) }
+        if let gu = snap.drive_used_gb { setIfChanged(&driveUsedGB, gu) }
+        if let gf = snap.drive_free_gb { setIfChanged(&driveFreeGB, gf) }
         recordTelemetrySample()
     }
 
@@ -1112,8 +1127,13 @@ class StudioViewModel: ObservableObject {
     }()
 
     var allAvailableModels: [OpenModelSpec] {
+        if let cached = cachedAllAvailableModels {
+            return cached
+        }
         let catalogIds = Set(externalModelsCatalog.map(\.id))
-        return externalModelsCatalog + customModels.filter { !catalogIds.contains($0.id) }
+        let combined = externalModelsCatalog + customModels.filter { !catalogIds.contains($0.id) }
+        cachedAllAvailableModels = combined
+        return combined
     }
 
     var activeModelSpec: OpenModelSpec {
@@ -1350,6 +1370,10 @@ class StudioViewModel: ObservableObject {
 
 
     func checkColabStatus(silent: Bool = false) async {
+        if silent && activeColabStatusChecks > 0 { return }
+        activeColabStatusChecks += 1
+        defer { activeColabStatusChecks = max(0, activeColabStatusChecks - 1) }
+
         let base = normalizedBaseURL
         let now = Date()
         let shouldTouchActivity = !silent || (
@@ -1854,10 +1878,22 @@ class StudioViewModel: ObservableObject {
 
             let needsImage = ["fl2va", "i2v", "i2i_edit", "vlm"].contains(taskModeId)
             if needsImage {
-                if let firstImg = firstFrameImage, let b64 = encodeImageToBase64(firstImg) {
+                let firstCG = firstFrameImage?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+                let lastCG = lastFrameImage?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+                if let firstCG {
+                    let b64 = await Task.detached(priority: .userInitiated) {
+                        Self.encodeCGImageToBase64(firstCG)
+                    }.value
+                    if let b64 { payload["first_frame_base64"] = b64 }
+                } else if let firstImg = firstFrameImage, let b64 = encodeImageToBase64(firstImg) {
                     payload["first_frame_base64"] = b64
                 }
-                if let lastImg = lastFrameImage, let b64 = encodeImageToBase64(lastImg) {
+                if let lastCG {
+                    let b64 = await Task.detached(priority: .userInitiated) {
+                        Self.encodeCGImageToBase64(lastCG)
+                    }.value
+                    if let b64 { payload["last_frame_base64"] = b64 }
+                } else if let lastImg = lastFrameImage, let b64 = encodeImageToBase64(lastImg) {
                     payload["last_frame_base64"] = b64
                 }
             }
@@ -2186,7 +2222,22 @@ class StudioViewModel: ObservableObject {
         syncActiveBackendToLocalGateway()
     }
 
+    nonisolated static func encodeCGImageToBase64(_ cgImage: CGImage, quality: Double = 0.92) -> String? {
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else {
+            return nil
+        }
+        let options: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: quality]
+        CGImageDestinationAddImage(dest, cgImage, options as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return (data as Data).base64EncodedString()
+    }
+
     func encodeImageToBase64(_ image: NSImage) -> String? {
+        if let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+           let encoded = Self.encodeCGImageToBase64(cgImage) {
+            return encoded
+        }
         guard let tiff = image.tiffRepresentation,
               let bitmap = NSBitmapImageRep(data: tiff),
               let jpegData = bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.92]) else {

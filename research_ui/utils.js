@@ -15,16 +15,20 @@ const Utils = (() => {
   }
 
   async function api(path, opts = {}) {
+    const { noWorkspace, ...fetchOpts } = opts;
     const headers = {
       "Content-Type": "application/json",
-      ...(opts.headers || {}),
+      ...(fetchOpts.headers || {}),
     };
-    if (currentWorkspace && !headers["X-EpochDesk-Workspace"])
+    if (!noWorkspace && currentWorkspace && !headers["X-EpochDesk-Workspace"])
       headers["X-EpochDesk-Workspace"] = currentWorkspace;
     let res;
     try {
-      res = await fetch(path, { ...opts, headers });
+      res = await fetch(path, { ...fetchOpts, headers });
     } catch (err) {
+      if (err && err.name === "AbortError") {
+        return { ok: false, aborted: true };
+      }
       return {
         ok: false,
         error: L(
@@ -238,12 +242,15 @@ const Utils = (() => {
   }
 
   function applyEma(points, alpha) {
-    if (!alpha || alpha <= 0 || points.length <= 1) return points;
-    const out = [];
+    const n = points.length;
+    if (!alpha || alpha <= 0 || n <= 1) return points;
+    const out = new Array(n);
+    const oneMinus = 1 - alpha;
     let smooth = points[0][1];
-    for (const [x, y] of points) {
-      smooth = alpha * smooth + (1 - alpha) * y;
-      out.push([x, smooth]);
+    for (let i = 0; i < n; i++) {
+      const p = points[i];
+      smooth = alpha * smooth + oneMinus * p[1];
+      out[i] = [p[0], smooth];
     }
     return out;
   }

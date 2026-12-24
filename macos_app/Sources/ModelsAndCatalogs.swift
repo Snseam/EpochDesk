@@ -1343,7 +1343,7 @@ struct SSHTmuxTailResponse: Codable {
 }
 
 struct LocalMediaItem: Identifiable, Hashable {
-    let id = UUID()
+    var id: URL { url }
     let url: URL
     let filename: String
     let isImage: Bool
@@ -1639,9 +1639,13 @@ struct StudioPalette {
 // MARK: - 跨环境动态路径与自包含运行支撑
 
 enum LocalRuntimePaths {
+    private static let cacheLock = NSLock()
+    private static var resolvedFileCache: [String: String] = [:]
+    private static var resolvedConfigCache: [String: String] = [:]
+
     /// 若应用位于源码仓库目录 (<repo>/EpochDesk.app)，优先读取仓库内文件以便开发热更新；
     /// 若被独立安装至 /Applications，自动回退使用 EpochDesk.app/Contents/Resources 内置资源。
-    static var repoRootIfPresent: URL? {
+    static let repoRootIfPresent: URL? = {
         let fm = FileManager.default
         let bundleParent = Bundle.main.bundleURL.deletingLastPathComponent()
         if fm.fileExists(atPath: bundleParent.appendingPathComponent("app.py").path),
@@ -1654,17 +1658,31 @@ enum LocalRuntimePaths {
             return cwd
         }
         return nil
-    }
+    }()
 
     static func resolveBundledOrRepoFile(_ filename: String) -> String {
+        cacheLock.lock()
+        if let hit = resolvedFileCache[filename] {
+            cacheLock.unlock()
+            return hit
+        }
+        cacheLock.unlock()
+
         let fm = FileManager.default
+        var resolved: String?
         if let repo = repoRootIfPresent {
             let p = repo.appendingPathComponent(filename).path
-            if fm.fileExists(atPath: p) { return p }
+            if fm.fileExists(atPath: p) { resolved = p }
         }
-        if let res = Bundle.main.resourceURL {
+        if resolved == nil, let res = Bundle.main.resourceURL {
             let p = res.appendingPathComponent(filename).path
-            if fm.fileExists(atPath: p) { return p }
+            if fm.fileExists(atPath: p) { resolved = p }
+        }
+        if let resolved {
+            cacheLock.lock()
+            resolvedFileCache[filename] = resolved
+            cacheLock.unlock()
+            return resolved
         }
         return filename
     }
@@ -1705,15 +1723,28 @@ enum LocalRuntimePaths {
     }
 
     static func resolveBundledOrRepoConfig(_ filename: String) -> String? {
+        cacheLock.lock()
+        if let hit = resolvedConfigCache[filename] {
+            cacheLock.unlock()
+            return hit
+        }
+        cacheLock.unlock()
+
+        var resolved: String?
         if let resURL = Bundle.main.resourceURL {
             let bundled = resURL.appendingPathComponent("config/\(filename)").path
-            if FileManager.default.fileExists(atPath: bundled) { return bundled }
+            if FileManager.default.fileExists(atPath: bundled) { resolved = bundled }
         }
-        if let repo = repoRootIfPresent {
+        if resolved == nil, let repo = repoRootIfPresent {
             let repoFile = repo.appendingPathComponent("config/\(filename)").path
-            if FileManager.default.fileExists(atPath: repoFile) { return repoFile }
+            if FileManager.default.fileExists(atPath: repoFile) { resolved = repoFile }
         }
-        return nil
+        if let resolved {
+            cacheLock.lock()
+            resolvedConfigCache[filename] = resolved
+            cacheLock.unlock()
+        }
+        return resolved
     }
 
     static func findSystemPython3() -> String? {

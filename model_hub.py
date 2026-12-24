@@ -16,6 +16,7 @@ Shared across `app.py`, `colab_bridge.py`, `ssh_bridge.py`, and CLI invocations:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import contextlib
 import datetime
 import importlib.metadata
@@ -27,6 +28,8 @@ import re
 import shlex
 import shutil
 import subprocess
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -94,6 +97,29 @@ _SUPPORTED_HF_TAGS = {
 
 
 _VALID_REPO_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+$")
+_URL_MS_RE = re.compile(r"^(?:https?://)?(?:www\.)?modelscope\.cn/(?:models|datasets)/(.+)$", flags=re.IGNORECASE)
+_URL_HF_RE = re.compile(r"^(?:https?://)?(?:www\.)?(?:huggingface\.co|hf\.co|hf-mirror\.com)/(.+)$", flags=re.IGNORECASE)
+_URL_SPLIT_RE = re.compile(r"[?#]")
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_MD_IMG_RE = re.compile(r"!\[[^\]]*\]\([^)]+\)")
+_MULTI_NL_RE = re.compile(r"\n{3,}")
+_PARAM_MOE_RE = re.compile(r"(?:^|[-_/ ])(\d+)\s*[xX]\s*(\d+(?:\.\d+)?)\s*([BMbm])(?:$|[-_/ .])")
+_PARAM_SIMPLE_RE = re.compile(r"(?:^|[-_/ ])(\d+(?:\.\d+)?)\s*([BMbm])(?:$|[-_/ .])")
+_GGUF_SHARD_RE = re.compile(r"-\d{5}-of-\d{5}\.gguf$")
+_QUANT_4BIT_RE = re.compile(r"(?:^|[-_/ .])(awq|gptq|int4|4bit|bnb-4bit|nf4|w4a16|fp4|nvfp4|mxfp4)(?:$|[-_/ .])")
+_QUANT_8BIT_RE = re.compile(r"(?:^|[-_/ .])(fp8|int8|8bit|w8a8|w8a16)(?:$|[-_/ .])")
+_CUDA_VER_RE = re.compile(r"CUDA Version:\s*([0-9]+\.[0-9]+)")
+_NVCC_REL_RE = re.compile(r"release\s+([0-9]+\.[0-9]+)")
+_TORCH_CUDA_RE = re.compile(r"\+cu(\d{2})(\d)")
+_SLUG_BAD_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_SLUG_DOTS_RE = re.compile(r"\.+")
+
+_CACHE_LOCK = threading.Lock()
+_HF_HOST_FAIL_UNTIL: dict[str, float] = {}
+_HF_HOST_FAIL_TTL = 300.0
+_SEARCH_CACHE: dict[tuple[Any, ...], tuple[float, list[dict[str, Any]]]] = {}
+_SEARCH_CACHE_TTL = 60.0
+_SEARCH_CACHE_MAX = 64
 
 
 def is_valid_repo_id(repo_id: str) -> bool:
@@ -116,24 +142,16 @@ def normalize_repo_id(raw: str, source: str = "auto") -> tuple[str, str]:
     if not s:
         return "", detected or "huggingface"
 
-    url_ms = re.match(
-        r"^(?:https?://)?(?:www\.)?modelscope\.cn/(?:models|datasets)/(.+)$",
-        s,
-        flags=re.IGNORECASE,
-    )
+    url_ms = _URL_MS_RE.match(s)
     if url_ms:
-        tail = re.split(r"[?#]", url_ms.group(1), maxsplit=1)[0].strip("/")
+        tail = _URL_SPLIT_RE.split(url_ms.group(1), maxsplit=1)[0].strip("/")
         parts = [p for p in tail.split("/") if p]
         cand = f"{parts[0]}/{parts[1]}" if len(parts) >= 2 else ""
         return (cand if is_valid_repo_id(cand) else ""), "modelscope"
 
-    url_hf = re.match(
-        r"^(?:https?://)?(?:www\.)?(?:huggingface\.co|hf\.co|hf-mirror\.com)/(.+)$",
-        s,
-        flags=re.IGNORECASE,
-    )
+    url_hf = _URL_HF_RE.match(s)
     if url_hf:
-        tail = re.split(r"[?#]", url_hf.group(1), maxsplit=1)[0].strip("/")
+        tail = _URL_SPLIT_RE.split(url_hf.group(1), maxsplit=1)[0].strip("/")
         parts = [p for p in tail.split("/") if p]
         cand = f"{parts[0]}/{parts[1]}" if len(parts) >= 2 else ""
         return (cand if is_valid_repo_id(cand) else ""), "huggingface"
@@ -174,6 +192,9 @@ def _http_text(url: str, *, headers: dict[str, str] | None = None, timeout: floa
         return resp.read(max_bytes).decode("utf-8", errors="replace")
 
 
+_ORIG_HTTP_JSON = _http_json
+
+
 def clean_readme_excerpt(raw_md: str, max_len: int = 1600) -> str:
     if not raw_md:
         return ""
@@ -182,21 +203,21 @@ def clean_readme_excerpt(raw_md: str, max_len: int = 1600) -> str:
         parts = text.split("---", 2)
         if len(parts) == 3:
             text = parts[2].strip()
-    text = re.sub(r"<[^>]+>", " ", text)
-    text = re.sub(r"!\[[^\]]*\]\([^)]+\)", "", text)
-    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    text = _HTML_TAG_RE.sub(" ", text)
+    text = _MD_IMG_RE.sub("", text)
+    text = _MULTI_NL_RE.sub("\n\n", text).strip()
     return text[:max_len]
 
 
 def _extract_param_count_from_name(name: str) -> int:
-    m_moe = re.search(r"(?:^|[-_/ ])(\d+)\s*[xX]\s*(\d+(?:\.\d+)?)\s*([BMbm])(?:$|[-_/ .])", name)
+    m_moe = _PARAM_MOE_RE.search(name)
     if m_moe:
         experts = int(m_moe.group(1))
         val = float(m_moe.group(2))
         unit = m_moe.group(3).upper()
         mult = 1_000_000_000 if unit == "B" else 1_000_000
         return int(experts * val * mult)
-    m = re.search(r"(?:^|[-_/ ])(\d+(?:\.\d+)?)\s*([BMbm])(?:$|[-_/ .])", name)
+    m = _PARAM_SIMPLE_RE.search(name)
     if not m:
         return 0
     val = float(m.group(1))
@@ -215,7 +236,7 @@ def _estimate_gguf_representative_gb(gguf_entries: list[tuple[str, float]]) -> f
         low = fname.lower()
         if size_gb <= 0 or "mmproj" in low or "imatrix" in low:
             continue
-        key = re.sub(r"-\d{5}-of-\d{5}\.gguf$", ".gguf", low)
+        key = _GGUF_SHARD_RE.sub(".gguf", low)
         groups[key] = groups.get(key, 0.0) + size_gb
     if not groups:
         return 0.0
@@ -232,11 +253,11 @@ def _infer_bytes_per_param(meta: dict[str, Any], repo_id: str, *, is_gguf: bool)
         return 0.62
     rid_low = (repo_id or "").lower()
     tags_set = {str(t).lower() for t in (meta.get("tags") or [])}
-    if re.search(r"(?:^|[-_/ .])(awq|gptq|int4|4bit|bnb-4bit|nf4|w4a16|fp4|nvfp4|mxfp4)(?:$|[-_/ .])", rid_low) or (
+    if _QUANT_4BIT_RE.search(rid_low) or (
         tags_set & {"awq", "gptq", "4-bit", "bitsandbytes"}
     ):
         return 0.62
-    if re.search(r"(?:^|[-_/ .])(fp8|int8|8bit|w8a8|w8a16)(?:$|[-_/ .])", rid_low) or (
+    if _QUANT_8BIT_RE.search(rid_low) or (
         tags_set & {"fp8", "8-bit"}
     ):
         return 1.12
@@ -343,7 +364,7 @@ def validate_hf_endpoint(hf_endpoint: str) -> str:
     return raw
 
 
-def _hf_host_entries(hf_endpoint: str = "") -> list[tuple[str, bool]]:
+def _hf_host_entries(hf_endpoint: str = "", *, has_token: bool = False) -> list[tuple[str, bool]]:
     """Return `(host_url, allow_bearer_token)` pairs.
 
     Bearer tokens are ONLY sent to `https://huggingface.co` or an explicitly configured
@@ -359,7 +380,26 @@ def _hf_host_entries(hf_endpoint: str = "") -> list[tuple[str, bool]]:
         entries.append(("https://huggingface.co", True))
     if not any(h == "https://hf-mirror.com" for h, _ in entries):
         entries.append(("https://hf-mirror.com", False))
+    if _http_json is _ORIG_HTTP_JSON and len(entries) > 1 and not has_token:
+        now = time.monotonic()
+        with _CACHE_LOCK:
+            healthy = [e for e in entries if _HF_HOST_FAIL_UNTIL.get(e[0], 0.0) <= now]
+            unhealthy = [e for e in entries if _HF_HOST_FAIL_UNTIL.get(e[0], 0.0) > now]
+        if healthy and unhealthy:
+            entries = healthy + unhealthy
     return entries
+
+
+def _mark_hf_host_failed(host: str) -> None:
+    if _http_json is _ORIG_HTTP_JSON:
+        with _CACHE_LOCK:
+            _HF_HOST_FAIL_UNTIL[host] = time.monotonic() + _HF_HOST_FAIL_TTL
+
+
+def _mark_hf_host_ok(host: str) -> None:
+    if _http_json is _ORIG_HTTP_JSON:
+        with _CACHE_LOCK:
+            _HF_HOST_FAIL_UNTIL.pop(host, None)
 
 
 def _hf_hosts(hf_endpoint: str = "") -> list[str]:
@@ -377,6 +417,17 @@ def search_huggingface_models(
     lim = max(1, min(30, int(limit or 12)))
     sq = (search_query or "").strip()
     cat = (category or "all").strip().lower()
+    tok = (token or "").strip()
+    cache_key = None
+    if _http_json is _ORIG_HTTP_JSON and not tok:
+        eff_ep = (hf_endpoint or os.environ.get("HF_ENDPOINT", "")).strip()
+        cache_key = ("hf", cat, sq, lim, eff_ep, round(float(target_vram_gb or 0.0), 1))
+        now = time.monotonic()
+        with _CACHE_LOCK:
+            cached = _SEARCH_CACHE.get(cache_key)
+            if cached and cached[0] > now:
+                return [dict(item) for item in cached[1]]
+
     expand_qs = "&expand[]=safetensors&expand[]=gguf&expand[]=likes&expand[]=downloads&expand[]=pipeline_tag&expand[]=tags&expand[]=gated"
     search_qs = f"&search={urllib.parse.quote(sq)}" if sq else ""
 
@@ -394,30 +445,41 @@ def search_huggingface_models(
     else:
         qpaths = [f"/api/models?sort=trendingScore&direction=-1&limit={lim * 2}{search_qs}{expand_qs}"]
 
-    tok = (token or "").strip()
-    host_entries = _hf_host_entries(hf_endpoint)
-    results: list[dict[str, Any]] = []
-    seen: set[str] = set()
+    host_entries = _hf_host_entries(hf_endpoint, has_token=bool(tok))
 
-    for qpath in qpaths:
-        arr = None
+    def _fetch_qpath(qpath: str) -> list[Any] | None:
         for host, allow_auth in host_entries:
             req_headers = {"Authorization": f"Bearer {tok}"} if (tok and allow_auth) else {}
             try:
                 data = _http_json(f"{host}{qpath}", headers=req_headers, timeout=10.0)
                 if isinstance(data, list):
-                    arr = data
-                    break
+                    _mark_hf_host_ok(host)
+                    return data
             except urllib.error.HTTPError as he:
                 code = he.code
                 if getattr(he, "fp", None) is not None:
                     with contextlib.suppress(Exception):
                         he.close()
-                if code in (401, 403, 404):
+                if code in (401, 403, 404) and (allow_auth or not tok):
                     break
+                continue
+            except (urllib.error.URLError, TimeoutError, OSError):
+                _mark_hf_host_failed(host)
                 continue
             except _HTTP_ERRORS:
                 continue
+        return None
+
+    if len(qpaths) > 1:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(qpaths)) as pool:
+            fetched_lists = list(pool.map(_fetch_qpath, qpaths))
+    else:
+        fetched_lists = [_fetch_qpath(qpaths[0])]
+
+    results: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    for arr in fetched_lists:
         if not arr:
             continue
         for obj in arr:
@@ -460,7 +522,15 @@ def search_huggingface_models(
                 }
             )
             if len(results) >= lim:
-                return results
+                break
+        if len(results) >= lim:
+            break
+
+    if cache_key is not None and results:
+        with _CACHE_LOCK:
+            if len(_SEARCH_CACHE) >= _SEARCH_CACHE_MAX:
+                _SEARCH_CACHE.pop(next(iter(_SEARCH_CACHE)))
+            _SEARCH_CACHE[cache_key] = (time.monotonic() + _SEARCH_CACHE_TTL, [dict(r) for r in results])
     return results
 
 
@@ -476,7 +546,7 @@ def fetch_huggingface_model_detail(
         return {"ok": False, "error": "Invalid HuggingFace Repo ID"}
     tok = (token or "").strip()
     try:
-        host_entries = _hf_host_entries(hf_endpoint)
+        host_entries = _hf_host_entries(hf_endpoint, has_token=bool(tok))
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
     meta = None
@@ -488,6 +558,7 @@ def fetch_huggingface_model_detail(
         try:
             data = _http_json(f"{host}/api/models/{clean_id}?blobs=true", headers=req_headers, timeout=12.0)
             if isinstance(data, dict):
+                _mark_hf_host_ok(host)
                 meta = data
                 used_host = host
                 used_allow_auth = allow_auth
@@ -497,8 +568,11 @@ def fetch_huggingface_model_detail(
             if getattr(he, "fp", None) is not None:
                 with contextlib.suppress(Exception):
                     he.close()
-            if last_http_code in (401, 403, 404):
+            if last_http_code in (401, 403, 404) and (allow_auth or not tok):
                 break
+            continue
+        except (urllib.error.URLError, TimeoutError, OSError):
+            _mark_hf_host_failed(host)
             continue
         except _HTTP_ERRORS:
             continue
@@ -885,7 +959,31 @@ def fetch_model_detail(
 # MARK: - Fast, zero-import-torch environment & library version probe
 
 
-def _pkg_version(dist_name: str) -> str:
+_PEP503_SEP_RE = re.compile(r"[-_.]+")
+
+
+def _normalize_dist_key(name: str) -> str:
+    return _PEP503_SEP_RE.sub("-", (name or "").strip()).lower()
+
+
+def _build_installed_dist_map() -> dict[str, str]:
+    dist_map: dict[str, str] = {}
+    with contextlib.suppress(OSError, ValueError):
+        for dist in importlib.metadata.distributions():
+            with contextlib.suppress(OSError, ValueError, AttributeError):
+                meta = getattr(dist, "metadata", None)
+                raw_name = (meta.get("Name") if meta is not None else None) or getattr(dist, "name", "")
+                ver = getattr(dist, "version", "") or ""
+                if raw_name and ver:
+                    key = _normalize_dist_key(str(raw_name))
+                    if key not in dist_map:
+                        dist_map[key] = str(ver)
+    return dist_map
+
+
+def _pkg_version(dist_name: str, dist_map: dict[str, str] | None = None) -> str:
+    if dist_map is not None:
+        return dist_map.get(_normalize_dist_key(dist_name), "")
     candidates = [dist_name, dist_name.replace("_", "-"), dist_name.replace("-", "_")]
     for cand in candidates:
         with contextlib.suppress(importlib.metadata.PackageNotFoundError, OSError, ValueError):
@@ -919,7 +1017,7 @@ def _probe_nvidia_smi_meta() -> tuple[str, str, str]:
         banner = subprocess.check_output(
             ["nvidia-smi"], text=True, stderr=subprocess.DEVNULL, timeout=4
         )
-        m = re.search(r"CUDA Version:\s*([0-9]+\.[0-9]+)", banner)
+        m = _CUDA_VER_RE.search(banner)
         if m:
             cuda_drv = m.group(1)
     return driver, cuda_drv, compute_cap
@@ -930,14 +1028,14 @@ def _probe_nvcc_version() -> str:
         return ""
     with contextlib.suppress(*_SUBPROC_ERRORS):
         out = subprocess.check_output(["nvcc", "--version"], text=True, stderr=subprocess.DEVNULL, timeout=3)
-        m = re.search(r"release\s+([0-9]+\.[0-9]+)", out)
+        m = _NVCC_REL_RE.search(out)
         if m:
             return m.group(1)
     return ""
 
 
 def _parse_torch_cuda_from_version(torch_ver: str) -> str:
-    m = re.search(r"\+cu(\d{2})(\d)", torch_ver or "")
+    m = _TORCH_CUDA_RE.search(torch_ver or "")
     if m:
         return f"{m.group(1)}.{m.group(2)}"
     return ""
@@ -952,13 +1050,13 @@ def _detect_os_pretty_name() -> str:
     return f"{platform.system()} {platform.release()}"
 
 
-def _detect_serving_engines() -> list[str]:
+def _detect_serving_engines(dist_map: dict[str, str] | None = None) -> list[str]:
     engines: list[str] = []
-    if shutil.which("vllm") or _pkg_version("vllm"):
+    if shutil.which("vllm") or _pkg_version("vllm", dist_map):
         engines.append("vllm")
     if shutil.which("llama-server") or shutil.which("llama-cli"):
         engines.append("llamacpp")
-    if _pkg_version("sglang"):
+    if _pkg_version("sglang", dist_map):
         engines.append("sglang")
     if shutil.which("ollama"):
         engines.append("ollama")
@@ -987,11 +1085,12 @@ def collect_local_env_info(
 ) -> dict[str, Any]:
     driver, cuda_drv, compute_cap = _probe_nvidia_smi_meta()
     cuda_toolkit = _probe_nvcc_version()
+    dist_map = _build_installed_dist_map()
 
     core_libs = []
     torch_ver = ""
     for label, dist in CORE_ML_PACKAGES:
-        v = _pkg_version(dist)
+        v = _pkg_version(dist, dist_map)
         if v:
             core_libs.append({"name": label, "version": v})
             if label == "torch":
@@ -999,7 +1098,7 @@ def collect_local_env_info(
 
     eco_libs = []
     for label, dist in ECOSYSTEM_ML_PACKAGES:
-        v = _pkg_version(dist)
+        v = _pkg_version(dist, dist_map)
         if v:
             eco_libs.append({"name": label, "version": v})
 
@@ -1010,7 +1109,7 @@ def collect_local_env_info(
         if not pkg or pkg.lower() in seen_custom:
             continue
         seen_custom.add(pkg.lower())
-        v = _pkg_version(pkg)
+        v = _pkg_version(pkg, dist_map)
         custom_libs.append({"name": pkg, "version": v or "not installed"})
 
     torch_cuda = _parse_torch_cuda_from_version(torch_ver)
@@ -1039,7 +1138,7 @@ def collect_local_env_info(
         "core_libs": core_libs,
         "eco_libs": eco_libs,
         "custom_libs": custom_libs,
-        "serving_engines": _detect_serving_engines(),
+        "serving_engines": _detect_serving_engines(dist_map),
         "suggested_model_dir": _suggest_model_dir(),
         "hf_endpoint": os.environ.get("HF_ENDPOINT", ""),
         "hf_transfer_enabled": os.environ.get("HF_HUB_ENABLE_HF_TRANSFER", "") in ("1", "true", "True"),
@@ -1061,14 +1160,23 @@ def build_remote_env_probe_python(extra_packages: list[str] | None = None, backe
     eco_json = json.dumps(list(ECOSYSTEM_ML_PACKAGES))
     return f"""
 import datetime, importlib.metadata, json, os, platform, re, shutil, subprocess
-def _pv(d):
-    for c in (d, d.replace('_', '-'), d.replace('-', '_')):
+_dists = {{}}
+_pep503 = re.compile(r"[-_.]+")
+try:
+    for _d in importlib.metadata.distributions():
         try:
-            v = importlib.metadata.version(c)
-            if v: return v
+            _m = getattr(_d, "metadata", None)
+            _n = (_m.get("Name") if _m is not None else None) or getattr(_d, "name", "")
+            _v = getattr(_d, "version", "") or ""
+            if _n and _v:
+                _k = _pep503.sub("-", str(_n).strip()).lower()
+                if _k not in _dists: _dists[_k] = str(_v)
         except Exception:
             pass
-    return ""
+except Exception:
+    pass
+def _pv(d):
+    return _dists.get(_pep503.sub("-", d.strip()).lower(), "")
 drv, cu_drv, cc = "", "", ""
 if shutil.which("nvidia-smi"):
     try:
@@ -1143,10 +1251,10 @@ def _quote_shell_path(p: str) -> str:
 
 
 def slugify_repo(repo_id: str) -> str:
-    slug = re.sub(r"[^A-Za-z0-9._-]+", "__", (repo_id or "").strip().strip("/"))
+    slug = _SLUG_BAD_RE.sub("__", (repo_id or "").strip().strip("/"))
     slug = slug.strip(".")
     if not slug or slug in (".", "..") or ".." in slug:
-        slug = re.sub(r"\.+", "_", slug).strip("_")
+        slug = _SLUG_DOTS_RE.sub("_", slug).strip("_")
     return slug or "model"
 
 

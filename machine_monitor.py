@@ -13,6 +13,7 @@ CU balance) AND multi-host SSH machines (parallel health/GPU/disk/cost telemetry
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import contextlib
 import copy
 import http.client
@@ -1456,6 +1457,36 @@ def _unwrap_url_error(ue: urllib.error.URLError) -> str:
     return str(reason or ue)
 
 
+_ORIG_BUILD_OPENER = urllib.request.build_opener
+_ORIG_CREATE_DEFAULT_CONTEXT = ssl.create_default_context
+_WEBHOOK_OPENER_LOCK = threading.Lock()
+_WEBHOOK_OPENER: urllib.request.OpenerDirector | None = None
+
+
+def _get_webhook_opener() -> urllib.request.OpenerDirector:
+    global _WEBHOOK_OPENER
+    if (
+        urllib.request.build_opener is not _ORIG_BUILD_OPENER
+        or ssl.create_default_context is not _ORIG_CREATE_DEFAULT_CONTEXT
+    ):
+        return urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            _SafeWebhookHTTPSHandler(context=ssl.create_default_context()),
+            _SafeWebhookRedirectHandler(),
+        )
+    opener = _WEBHOOK_OPENER
+    if opener is not None:
+        return opener
+    with _WEBHOOK_OPENER_LOCK:
+        if _WEBHOOK_OPENER is None:
+            _WEBHOOK_OPENER = _ORIG_BUILD_OPENER(
+                urllib.request.ProxyHandler({}),
+                _SafeWebhookHTTPSHandler(context=_ORIG_CREATE_DEFAULT_CONTEXT()),
+                _SafeWebhookRedirectHandler(),
+            )
+        return _WEBHOOK_OPENER
+
+
 def _default_webhook_transport(url: str, payload: dict[str, Any], timeout: float) -> dict[str, Any]:
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
@@ -1464,11 +1495,7 @@ def _default_webhook_transport(url: str, payload: dict[str, Any], timeout: float
         headers={"Content-Type": "application/json", "User-Agent": "EpochDesk/0.1.0"},
         method="POST",
     )
-    opener = urllib.request.build_opener(
-        urllib.request.ProxyHandler({}),
-        _SafeWebhookHTTPSHandler(context=ssl.create_default_context()),
-        _SafeWebhookRedirectHandler(),
-    )
+    opener = _get_webhook_opener()
     try:
         with opener.open(req, timeout=timeout) as resp:
             status = int(getattr(resp, "status", 200) or 200)
@@ -1764,6 +1791,13 @@ def _collect_ssh_snapshots(config: dict[str, Any], state: dict[str, Any] | None 
             alias: {"ok": False, "host": alias, "connected": False, "error": str(exc)}
             for alias in (auto_aliases + passive_aliases)
         }
+    if auto_aliases and passive_aliases:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            fut_auto = pool.submit(_run_ssh_batch, sb, auto_aliases, auto_connect=True)
+            fut_passive = pool.submit(_run_ssh_batch, sb, passive_aliases, auto_connect=False)
+            merged = fut_auto.result()
+            merged.update(fut_passive.result())
+            return merged
     merged = _run_ssh_batch(sb, auto_aliases, auto_connect=True)
     merged.update(_run_ssh_batch(sb, passive_aliases, auto_connect=False))
     return merged
@@ -1926,12 +1960,21 @@ def run_poll(
     with _monitor_lock():
         cfg = load_config()
         st_before = load_state()
-    colab_snap = _collect_colab_snapshot(cfg, colab_status, skip_colab_telemetry, state=st_before)
-    ssh_snaps = (
-        ssh_snapshots_override
-        if isinstance(ssh_snapshots_override, dict)
-        else _collect_ssh_snapshots(cfg, state=st_before)
-    )
+    need_ssh = not isinstance(ssh_snapshots_override, dict) and any(_split_ssh_poll_aliases(cfg, st_before))
+    need_colab = isinstance(colab_status, dict) or _needs_colab_poll(cfg)
+    if need_colab and need_ssh:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            fut_colab = pool.submit(_collect_colab_snapshot, cfg, colab_status, skip_colab_telemetry, st_before)
+            fut_ssh = pool.submit(_collect_ssh_snapshots, cfg, st_before)
+            colab_snap = fut_colab.result()
+            ssh_snaps = fut_ssh.result()
+    else:
+        colab_snap = _collect_colab_snapshot(cfg, colab_status, skip_colab_telemetry, state=st_before)
+        ssh_snaps = (
+            ssh_snapshots_override
+            if isinstance(ssh_snapshots_override, dict)
+            else _collect_ssh_snapshots(cfg, state=st_before)
+        )
     ts = float(now_ts) if now_ts is not None else time.time()
     with _monitor_lock():
         cfg_latest = load_config()

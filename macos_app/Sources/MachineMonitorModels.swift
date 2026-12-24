@@ -66,14 +66,10 @@ private func decodeFlexibleTimestampString<K: CodingKey>(
         return strVal.trimmingCharacters(in: .whitespacesAndNewlines)
     }
     if let dblVal = try? container.decodeIfPresent(Double.self, forKey: key), dblVal > 0 {
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime]
-        return iso.string(from: Date(timeIntervalSince1970: dblVal))
+        return MonitorFormatting.formatISO8601(Date(timeIntervalSince1970: dblVal))
     }
     if let intVal = try? container.decodeIfPresent(Int.self, forKey: key), intVal > 0 {
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime]
-        return iso.string(from: Date(timeIntervalSince1970: TimeInterval(intVal)))
+        return MonitorFormatting.formatISO8601(Date(timeIntervalSince1970: TimeInterval(intVal)))
     }
     return ""
 }
@@ -915,31 +911,60 @@ struct MonitorWebhookTestResult: Codable {
 enum MonitorFormatting {
     static let colabGPUChoices: [String] = ["G4", "H100", "A100", "L4", "T4"]
 
+    private static let formatterLock = NSLock()
+    private static let isoFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+    private static let isoFracFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let fallbackParser: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+        return f
+    }()
+    private static let shortTimeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f
+    }()
+    private static let hourMinuteFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+
+    static func formatISO8601(_ date: Date) -> String {
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        return isoFormatter.string(from: date)
+    }
+
     static func parseISO8601(_ raw: String) -> Date? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         if let epoch = Double(trimmed), epoch > 1_000_000_000 {
             return Date(timeIntervalSince1970: epoch)
         }
-        let isoFrac = ISO8601DateFormatter()
-        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = isoFrac.date(from: trimmed) { return d }
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime]
-        if let d = iso.date(from: trimmed) { return d }
-        let fallback = DateFormatter()
-        fallback.locale = Locale(identifier: "en_US_POSIX")
-        fallback.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
-        return fallback.date(from: trimmed)
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        if let d = isoFracFormatter.date(from: trimmed) { return d }
+        if let d = isoFormatter.date(from: trimmed) { return d }
+        return fallbackParser.date(from: trimmed)
     }
 
     static func shortTimestamp(_ raw: String) -> String {
         guard let date = parseISO8601(raw) else {
             return raw.isEmpty ? "—" : String(raw.suffix(8))
         }
-        let fmt = DateFormatter()
-        fmt.dateFormat = "HH:mm:ss"
-        return fmt.string(from: date)
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        return shortTimeFormatter.string(from: date)
     }
 
     static func relativeOrShortTime(_ raw: String) -> String {
@@ -954,9 +979,9 @@ enum MonitorFormatting {
             let mins = delta / 60
             return L("\(mins)分钟前", "\(mins)m ago")
         }
-        let fmt = DateFormatter()
-        fmt.dateFormat = "HH:mm"
-        return fmt.string(from: date)
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        return hourMinuteFormatter.string(from: date)
     }
 
     static func idleDurationText(_ seconds: Double) -> String {

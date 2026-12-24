@@ -5,10 +5,13 @@ import SwiftUI
 // MARK: - macOS 菜单栏常驻状态栏控制器（实时显示 CU 燃烧速率、预算告警与一键释放实例）
 
 @MainActor
-final class EpochDeskMenuBarController: NSObject {
+final class EpochDeskMenuBarController: NSObject, NSMenuDelegate {
     static let shared = EpochDeskMenuBarController()
 
     private var statusItem: NSStatusItem?
+    private let statusMenu = NSMenu()
+    private var lastSymbolName: String = ""
+    private var lastButtonTitle: String? = nil
     private weak var vm: StudioViewModel?
     private var cancellables: Set<AnyCancellable> = []
     var openMainWindow: (() -> Void)?
@@ -16,7 +19,10 @@ final class EpochDeskMenuBarController: NSObject {
     func attach(to viewModel: StudioViewModel) {
         self.vm = viewModel
         if statusItem == nil {
-            statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            statusMenu.delegate = self
+            item.menu = statusMenu
+            statusItem = item
         }
         cancellables.removeAll()
 
@@ -31,7 +37,7 @@ final class EpochDeskMenuBarController: NSObject {
     }
 
     func refreshMenuBar() {
-        guard let statusItem, let vm else { return }
+        guard let statusItem, let vm, let button = statusItem.button else { return }
         let rate = vm.displayBurnRate
         let isBurning = rate > 0.01 || vm.activeVMCount > 0 || vm.isConnected
         let activeSSHAliases = Set(vm.monitorConfig.ssh_hosts.filter(\.enabled).map(\.alias))
@@ -41,42 +47,58 @@ final class EpochDeskMenuBarController: NSObject {
         let hasCostWarning = !vm.costGuardWarningMessage.isEmpty
         let hasWarning = hasCostWarning || unreadCount > 0
 
-        if let button = statusItem.button {
-            let symbolName: String
-            if hasWarning {
-                symbolName = "exclamationmark.triangle.fill"
-            } else if isBurning {
-                symbolName = "bolt.fill"
-            } else if !onlineSSH.isEmpty {
-                symbolName = "server.rack"
-            } else if vm.localGatewayRunning {
-                symbolName = "network"
-            } else {
-                symbolName = "cloud"
-            }
+        let symbolName: String
+        if hasWarning {
+            symbolName = "exclamationmark.triangle.fill"
+        } else if isBurning {
+            symbolName = "bolt.fill"
+        } else if !onlineSSH.isEmpty {
+            symbolName = "server.rack"
+        } else if vm.localGatewayRunning {
+            symbolName = "network"
+        } else {
+            symbolName = "cloud"
+        }
+
+        let unreadSuffix = unreadCount > 0 ? " (!\(unreadCount))" : ""
+        let newTitle: String
+        if isBurning {
+            let shortGpu = Self.shortGpuLabel(vm.gpuName, fallback: vm.wakeGPUChoice)
+            let sshTag = onlineSSH.isEmpty ? "" : " · \(onlineSSH.count) SSH"
+            newTitle = String(format: " %@ · %.2f CU/h%@%@", shortGpu, rate, sshTag, unreadSuffix)
+        } else if let topSSH = onlineSSH.first {
+            let sshSummary = Self.shortSSHBarSummary(topSSH, totalOnline: onlineSSH.count)
+            newTitle = " \(sshSummary)\(unreadSuffix)"
+        } else if vm.localGatewayRunning {
+            newTitle = " GW:\(vm.localGatewayPort)\(unreadSuffix)"
+        } else if unreadCount > 0 {
+            newTitle = " !\(unreadCount)"
+        } else {
+            newTitle = ""
+        }
+
+        if symbolName != lastSymbolName {
+            lastSymbolName = symbolName
             let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "EpochDesk")
             img?.isTemplate = true
             button.image = img
             button.imagePosition = .imageLeading
-
-            let unreadSuffix = unreadCount > 0 ? " (!\(unreadCount))" : ""
-            if isBurning {
-                let shortGpu = Self.shortGpuLabel(vm.gpuName, fallback: vm.wakeGPUChoice)
-                let sshTag = onlineSSH.isEmpty ? "" : " · \(onlineSSH.count) SSH"
-                button.title = String(format: " %@ · %.2f CU/h%@%@", shortGpu, rate, sshTag, unreadSuffix)
-            } else if let topSSH = onlineSSH.first {
-                let sshSummary = Self.shortSSHBarSummary(topSSH, totalOnline: onlineSSH.count)
-                button.title = " \(sshSummary)\(unreadSuffix)"
-            } else if vm.localGatewayRunning {
-                button.title = " GW:\(vm.localGatewayPort)\(unreadSuffix)"
-            } else if unreadCount > 0 {
-                button.title = " !\(unreadCount)"
-            } else {
-                button.title = ""
-            }
         }
+        if newTitle != lastButtonTitle {
+            lastButtonTitle = newTitle
+            button.title = newTitle
+        }
+    }
 
-        let menu = NSMenu()
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        guard let vm else { return }
+        let rate = vm.displayBurnRate
+        let isBurning = rate > 0.01 || vm.activeVMCount > 0 || vm.isConnected
+        let activeSSHAliases = Set(vm.monitorConfig.ssh_hosts.filter(\.enabled).map(\.alias))
+        let subscribedSSHSnapshots = vm.monitorSSHSnapshots.filter { activeSSHAliases.contains($0.alias) }
+        let unreadCount = vm.monitorUnreadCount
+        let hasCostWarning = !vm.costGuardWarningMessage.isEmpty
 
         // 1. 实时算力与扣费摘要
         let statusTitle: String
@@ -287,8 +309,6 @@ final class EpochDeskMenuBarController: NSObject {
         )
         quitItem.target = self
         menu.addItem(quitItem)
-
-        statusItem.menu = menu
     }
 
     private static func shortGpuLabel(_ gpuName: String, fallback: String) -> String {

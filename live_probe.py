@@ -14,8 +14,9 @@ from __future__ import annotations
 
 import ast
 import base64
+import concurrent.futures
+import copy
 import csv
-import io
 import json
 import logging
 import math
@@ -26,6 +27,7 @@ import subprocess
 import threading
 import time
 import uuid
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -141,7 +143,7 @@ META_SKIP_KEYS = frozenset(
 # ---------------------------------------------------------------------------
 
 _REMOTE_DISCOVER_PY = r"""
-import json, os, re, subprocess, sys, time
+import json, os, re, socket, subprocess, sys, time
 
 cfg = json.loads(sys.stdin.read() or "{}")
 max_age = float(cfg.get("max_age_sec", 86400))
@@ -318,20 +320,21 @@ for line in app_out.splitlines():
 
 tmux_by_tty = {}
 tmux_by_pid = {}
-tmux_out = run_cmd(["tmux", "list-panes", "-a", "-F", "#{session_name}\t#{window_index}\t#{pane_index}\t#{pane_pid}\t#{pane_tty}"])
-for line in tmux_out.splitlines():
-    parts = line.split("\t")
-    if len(parts) < 5:
-        continue
-    target = f"{parts[0]}:{parts[1]}.{parts[2]}"
-    tpid = safe_int(parts[3])
-    tty = parts[4].strip()
-    if tty:
-        tmux_by_tty[tty] = target
-        if tty.startswith("/dev/"):
-            tmux_by_tty[tty[5:]] = target
-    if tpid > 0:
-        tmux_by_pid[tpid] = target
+if proc_map:
+    tmux_out = run_cmd(["tmux", "list-panes", "-a", "-F", "#{session_name}\t#{window_index}\t#{pane_index}\t#{pane_pid}\t#{pane_tty}"])
+    for line in tmux_out.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 5:
+            continue
+        target = f"{parts[0]}:{parts[1]}.{parts[2]}"
+        tpid = safe_int(parts[3])
+        tty = parts[4].strip()
+        if tty:
+            tmux_by_tty[tty] = target
+            if tty.startswith("/dev/"):
+                tmux_by_tty[tty[5:]] = target
+        if tpid > 0:
+            tmux_by_pid[tpid] = target
 
 ps_meta = {}
 if proc_map:
@@ -488,7 +491,7 @@ for pid, info in sorted(proc_map.items(), key=lambda kv: -kv[1]["mem_mb"])[:24]:
 
 print(json.dumps({
     "ok": True,
-    "hostname": run_cmd(["hostname"]).strip() or "unknown",
+    "hostname": socket.gethostname() or "unknown",
     "probed_at": now,
     "gpus": gpus,
     "processes": processes,
@@ -930,11 +933,14 @@ def parse_csv_incremental(
     for line in lines:
         if not line.strip():
             continue
-        try:
-            row = next(csv.reader(io.StringIO(line), delimiter=delim))
-        except (csv.Error, StopIteration):
-            logger.debug("Skipping malformed CSV row in metric log")
-            continue
+        if '"' not in line:
+            row = line.split(delim)
+        else:
+            try:
+                row = next(csv.reader([line], delimiter=delim))
+            except (csv.Error, StopIteration):
+                logger.debug("Skipping malformed CSV row in metric log")
+                continue
         cols = [c.strip() for c in row]
         if cur_header is None:
             # First line is header unless all tokens are numeric
@@ -1016,16 +1022,15 @@ def _parse_stdout_lines(
 ) -> tuple[list[dict[str, Any]], int, list[dict[str, str]], list[str]]:
     items: list[dict[str, Any]] = []
     alerts: list[dict[str, str]] = []
-    clean_tail: list[str] = []
+    clean_tail: deque[str] = deque(maxlen=20)
     for raw_line in lines:
         # Handle tqdm carriage-return updates cleanly by taking non-empty segments
         segments = [seg.strip() for seg in ANSI_RE.sub("", raw_line).split("\r") if seg.strip()]
         for seg in segments:
             seg = _safe_log_line(seg)
-            if not TQDM_NOISE_RE.search(seg):
+            is_tqdm = bool(TQDM_NOISE_RE.search(seg))
+            if not is_tqdm:
                 clean_tail.append(seg[:240])
-                if len(clean_tail) > 20:
-                    clean_tail = clean_tail[-20:]
 
             metrics, step, epoch, alert_kind = research_server.parse_stdout_metrics(seg)
             if alert_kind:
@@ -1068,7 +1073,7 @@ def _parse_stdout_lines(
             else:
                 line_counter = max(line_counter, int(step))
             items.append({"step": float(step), "epoch": float(epoch or 0.0), "metrics": metrics})
-    return items, line_counter, alerts, clean_tail[-12:]
+    return items, line_counter, alerts, list(clean_tail)[-12:]
 
 
 def parse_stdout_incremental(
@@ -1112,15 +1117,30 @@ def parse_tmux_snapshot(
 
 
 def _default_list_connected_hosts() -> list[str]:
-    hosts: list[str] = []
     try:
-        for h in ssh_bridge.list_hosts():
-            alias = str(h.get("alias") or "").strip()
-            if alias and ssh_bridge.is_control_connected(alias, h):
-                hosts.append(alias)
+        candidates = [(str(h.get("alias") or "").strip(), h) for h in ssh_bridge.list_hosts()]
+        candidates = [(a, h) for a, h in candidates if a]
     except (OSError, ValueError, RuntimeError) as exc:
         logger.debug("Failed to list connected SSH hosts: %s", exc)
-    return hosts
+        return []
+    if not candidates:
+        return []
+    if len(candidates) == 1:
+        a, h = candidates[0]
+        try:
+            return [a] if ssh_bridge.is_control_connected(a, h) else []
+        except (OSError, ValueError, RuntimeError):
+            return []
+    connected: list[str] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(candidates))) as pool:
+        checks = [(a, pool.submit(ssh_bridge.is_control_connected, a, h)) for a, h in candidates]
+        for a, fut in checks:
+            try:
+                if fut.result():
+                    connected.append(a)
+            except (OSError, ValueError, RuntimeError):
+                pass
+    return connected
 
 
 def _default_run_remote_python(host: str, script: str, payload: dict[str, Any], timeout: float = 15.0) -> dict[str, Any]:
@@ -1250,6 +1270,7 @@ class LiveProbeManager:
         self._active_hosts: dict[str, tuple[str, float]] = {}  # host -> (workspace, last_seen_ts)
         self._discoveries: dict[str, dict[str, Any]] = {}  # host -> discovery payload
         self._last_discover_ts: dict[str, float] = {}
+        self._last_connected_scan_ts: float = float("-inf")
         self._scan_in_flight: set[str] = set()
         self._poll_in_flight: set[str] = set()
         self._ws_states: dict[str, dict[str, Any]] = {}
@@ -1342,19 +1363,34 @@ class LiveProbeManager:
         now = self.deps.now()
         # 1. Discover on connected/active SSH hosts periodically
         hosts_to_scan: list[tuple[str, str]] = []
+        should_list_connected = False
         with self._lock:
             for host, (ws, last_seen) in list(self._active_hosts.items()):
                 if now - last_seen > 180:
                     continue
                 if now - self._last_discover_ts.get(host, 0.0) >= DEFAULT_DISCOVER_INTERVAL_SEC:
                     hosts_to_scan.append((host, ws))
-        if not hosts_to_scan:
+            if not hosts_to_scan and (now - self._last_connected_scan_ts) >= DEFAULT_DISCOVER_INTERVAL_SEC:
+                self._last_connected_scan_ts = now
+                should_list_connected = True
+        if should_list_connected:
             for host in self.deps.list_connected_hosts():
                 with self._lock:
                     if now - self._last_discover_ts.get(host, 0.0) >= DEFAULT_DISCOVER_INTERVAL_SEC:
                         hosts_to_scan.append((host, self.store.active_workspace))
-        for host, ws in hosts_to_scan:
-            self.scan_host(host, ws_name=ws)
+        if len(hosts_to_scan) == 1:
+            try:
+                self.scan_host(hosts_to_scan[0][0], ws_name=hosts_to_scan[0][1])
+            except (OSError, ValueError, RuntimeError) as exc:
+                logger.debug("Live probe scan_host error: %s", exc)
+        elif len(hosts_to_scan) > 1:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(hosts_to_scan))) as pool:
+                futs = [pool.submit(self.scan_host, host, ws_name=ws) for host, ws in hosts_to_scan]
+                for f in futs:
+                    try:
+                        f.result()
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        logger.debug("Live probe scan_host error: %s", exc)
 
         # 2. Poll active watchers due for refresh
         due: list[tuple[str, str]] = []
@@ -1368,8 +1404,19 @@ class LiveProbeManager:
                         continue
                     if now - float(w.get("last_poll_at", 0.0)) >= interval:
                         due.append((ws_name, w["id"]))
-        for ws_name, wid in due:
-            self.poll_watcher(wid, ws_name=ws_name)
+        if len(due) == 1:
+            try:
+                self.poll_watcher(due[0][1], ws_name=due[0][0])
+            except (OSError, ValueError, RuntimeError) as exc:
+                logger.debug("Live probe poll_watcher error: %s", exc)
+        elif len(due) > 1:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(due))) as pool:
+                futs = [pool.submit(self.poll_watcher, wid, ws_name=ws_name) for ws_name, wid in due]
+                for f in futs:
+                    try:
+                        f.result()
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        logger.debug("Live probe poll_watcher error: %s", exc)
 
     def note_active_host(self, host: str, ws_name: str | None = None) -> None:
         """Called when SSH telemetry arrives; marks host active and nudges async discovery."""
@@ -1815,7 +1862,7 @@ class LiveProbeManager:
             if not w or not w.get("active"):
                 return {"ok": False, "error": "Watcher inactive or not found"}
             self._poll_in_flight.add(watcher_id)
-            snap = json.loads(json.dumps(w))
+            snap = copy.deepcopy(w)
 
         try:
             return self._execute_watcher_poll(ws_clean, snap)
@@ -1857,14 +1904,36 @@ class LiveProbeManager:
             w = next((x for x in st["watchers"] if x["id"] == snap["id"]), None)
             if not w or not w["active"] or w.get("generation") != snap.get("generation"):
                 return {"ok": False, "error": "Watcher stopped during read. Reattach to resume."}
+            prev_error = w.get("last_error")
+            prev_cursor = copy.deepcopy(w.get("cursor"))
+            prev_points = w.get("points_ingested")
+            prev_active = w.get("active")
+            prev_alive = w.get("pid_alive")
+            prev_tail = list(w.get("tail_lines") or [])
+            prev_file_id = w.get("file_id")
+            prev_idle_exit = w.get("idle_after_exit")
+            prev_saw_err = w.get("saw_error_alert")
             w["last_poll_at"] = now
-            had_error = bool(w.get("last_error"))
+            had_error = bool(prev_error)
             if parsed is None:
                 w["last_error"] = _safe_log_line(str(res.get("error") or "Poll failed. Retry the probe."))
                 outcome = {"ok": False, "error": w["last_error"]}
             else:
                 outcome = self._commit_poll(w, res, parsed)
-            self._save_ws_state(ws_clean)
+            # Only flush probe_state.json when persistent watcher fields actually changed.
+            dirty = (
+                w.get("last_error") != prev_error
+                or w.get("cursor") != prev_cursor
+                or w.get("points_ingested") != prev_points
+                or w.get("active") != prev_active
+                or w.get("pid_alive") != prev_alive
+                or (w.get("tail_lines") or []) != prev_tail
+                or w.get("file_id") != prev_file_id
+                or w.get("idle_after_exit") != prev_idle_exit
+                or w.get("saw_error_alert") != prev_saw_err
+            )
+            if dirty:
+                self._save_ws_state(ws_clean)
         if had_error != bool(outcome.get("error")) or outcome.get("finished") or outcome.get("ingested"):
             self._emit_probe_update(ws_clean, "poll")
         return outcome

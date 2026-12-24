@@ -155,6 +155,11 @@ function drawHardwareLiveCharts() {
     Number(t.vram_used_gb || 0),
   ]);
   const utilBox = $("hwUtilChart");
+  const vramBox = $("hwVramChart");
+  const measuredW = Math.round(
+    utilBox?.clientWidth || vramBox?.clientWidth || 0,
+  );
+  const wOpt = measuredW >= 240 ? { width: measuredW } : {};
   if (utilBox && !utilPts.length) {
     utilBox.textContent = L("此设备未上报 GPU 利用率", "GPU utilization unavailable for this device");
   } else if (utilBox) {
@@ -162,6 +167,7 @@ function drawHardwareLiveCharts() {
       utilBox,
       [{ label: "GPU %", color: "var(--green)", points: utilPts }],
       {
+        ...wOpt,
         legend: false,
         height: 150,
         xLabel: L("耗时(秒)", "Elapsed (s)"),
@@ -169,12 +175,12 @@ function drawHardwareLiveCharts() {
       },
     );
   }
-  const vramBox = $("hwVramChart");
   if (vramBox) {
     Charts.renderLineChart(
       vramBox,
       [{ label: "VRAM GB", color: "var(--hw-vram)", points: vramPts }],
       {
+        ...wOpt,
         legend: false,
         height: 150,
         xLabel: L("耗时(秒)", "Elapsed (s)"),
@@ -420,6 +426,10 @@ run.finish(summary="${L("一句话结论", "One-line takeaway")}")</pre>
 // ---------------------------------------------------------------------------
 
 async function refreshProbeOnly() {
+  if (typeof document !== "undefined" && document.hidden) {
+    State.refreshDeferred = true;
+    return;
+  }
   const res = await Utils.api("/api/probe/status");
   if (!res.ok) return;
   State.probe = res;

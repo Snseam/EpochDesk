@@ -74,12 +74,11 @@ private struct SSHShellArgvResponse: Decodable {
 // MARK: - 会话与会话中心
 
 @MainActor
-final class TerminalSession: TerminalSurfaceTitleDelegate, TerminalSurfaceCloseDelegate {
+final class TerminalSession: ObservableObject, TerminalSurfaceTitleDelegate, TerminalSurfaceCloseDelegate {
     let id = UUID()
     let preset: TerminalPreset
     let view: TerminalView
-    private(set) var title: String
-    var onTitleChange: (() -> Void)?
+    @Published private(set) var title: String
     var onCloseRequest: (() -> Void)?
 
     init(preset: TerminalPreset, title: String, options: TerminalSurfaceOptions) {
@@ -97,7 +96,6 @@ final class TerminalSession: TerminalSurfaceTitleDelegate, TerminalSurfaceCloseD
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != self.title else { return }
         self.title = trimmed
-        onTitleChange?()
     }
 
     /// ⌘W and the program exiting both end the session; there is no confirmation while it is still running.
@@ -121,14 +119,16 @@ final class TerminalCenter: ObservableObject {
     @Published var panelMode: RightPanelMode = .logs
     @Published var isPanelVisible = true
     @Published var isLaunching = false
-    @Published var panelWidth: CGFloat {
-        didSet { UserDefaults.standard.set(Double(panelWidth), forKey: Self.panelWidthKey) }
-    }
+    @Published var panelWidth: CGFloat
     weak var viewModel: StudioViewModel?
 
     private init() {
         let saved = UserDefaults.standard.double(forKey: Self.panelWidthKey)
         panelWidth = saved > 0 ? CGFloat(saved) : 352
+    }
+
+    func persistPanelWidth() {
+        UserDefaults.standard.set(Double(panelWidth), forKey: Self.panelWidthKey)
     }
 
     var panelSessions: [TerminalSession] {
@@ -146,9 +146,6 @@ final class TerminalCenter: ObservableObject {
     }
 
     func add(_ session: TerminalSession) {
-        session.onTitleChange = { [weak self] in
-            self?.objectWillChange.send()
-        }
         session.onCloseRequest = { [weak self, id = session.id] in
             // Ghostty reports this from inside its own callback; free the surface afterwards.
             Task { @MainActor [weak self] in
@@ -416,7 +413,14 @@ struct TerminalPanelView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 4) {
                     ForEach(Array(terminals.panelSessions.enumerated()), id: \.element.id) { index, session in
-                        sessionChip(session, index: index, isActive: session.id == active.id)
+                        TerminalSessionChipView(
+                            session: session,
+                            index: index,
+                            isActive: session.id == active.id,
+                            palette: palette,
+                            onSelect: { terminals.activePanelSessionID = session.id },
+                            onTerminate: { terminals.terminate(session.id) }
+                        )
                     }
                 }
             }
@@ -435,45 +439,6 @@ struct TerminalPanelView: View {
             .accessibilityIdentifier("terminal.moveToTabButton")
             .accessibilityLabel(L("移到中间标签页", "Move to center tab"))
         }
-    }
-
-    private func sessionChip(_ session: TerminalSession, index: Int, isActive: Bool) -> some View {
-        HStack(spacing: 5) {
-            Button {
-                terminals.activePanelSessionID = session.id
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: session.preset.symbol)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
-                    Text(session.title)
-                        .font(.system(size: 11, weight: isActive ? .semibold : .medium))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                .frame(maxWidth: 150, alignment: .leading)
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("terminal.sessionTab.\(index)")
-            .accessibilityLabel(L("终端会话：\(session.title)", "Terminal session: \(session.title)"))
-            .accessibilityAddTraits(isActive ? .isSelected : [])
-
-            Button {
-                terminals.terminate(session.id)
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 8.5, weight: .bold))
-                    .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.plain)
-            .help(L("结束这个终端会话", "End this terminal session"))
-            .accessibilityIdentifier("terminal.sessionClose.\(index)")
-            .accessibilityLabel(L("结束终端会话 \(session.title)", "End terminal session \(session.title)"))
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(RoundedRectangle(cornerRadius: 6).fill(isActive ? palette.sidebarCardFill : Color.clear))
-        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(isActive ? palette.cardBorder : Color.clear, lineWidth: 0.8))
     }
 
     private var emptyState: some View {
@@ -533,7 +498,13 @@ struct RightPanelResizeHandle: View {
             .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
             .onHover { inside in setResizeCursor(inside) }
-            .onDisappear { setResizeCursor(false) }
+            .onDisappear {
+                setResizeCursor(false)
+                if dragStartWidth != nil {
+                    dragStartWidth = nil
+                    terminals.persistPanelWidth()
+                }
+            }
             .gesture(
                 DragGesture(minimumDistance: 1, coordinateSpace: .global)
                     .onChanged { value in
@@ -542,7 +513,10 @@ struct RightPanelResizeHandle: View {
                         let proposed = start - value.translation.width
                         terminals.panelWidth = min(max(proposed, TerminalCenter.panelWidthRange.lowerBound), maxWidth)
                     }
-                    .onEnded { _ in dragStartWidth = nil }
+                    .onEnded { _ in
+                        dragStartWidth = nil
+                        terminals.persistPanelWidth()
+                    }
             )
             .accessibilityElement()
             .accessibilityIdentifier("rightPanel.resizeHandle")
@@ -558,5 +532,49 @@ struct RightPanelResizeHandle: View {
             NSCursor.pop()
             cursorPushed = false
         }
+    }
+}
+
+private struct TerminalSessionChipView: View {
+    @ObservedObject var session: TerminalSession
+    let index: Int
+    let isActive: Bool
+    let palette: StudioPalette
+    let onSelect: () -> Void
+    let onTerminate: () -> Void
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Button(action: onSelect) {
+                HStack(spacing: 4) {
+                    Image(systemName: session.preset.symbol)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
+                    Text(session.title)
+                        .font(.system(size: 11, weight: isActive ? .semibold : .medium))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .frame(maxWidth: 150, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("terminal.sessionTab.\(index)")
+            .accessibilityLabel(L("终端会话：\(session.title)", "Terminal session: \(session.title)"))
+            .accessibilityAddTraits(isActive ? .isSelected : [])
+
+            Button(action: onTerminate) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help(L("结束这个终端会话", "End this terminal session"))
+            .accessibilityIdentifier("terminal.sessionClose.\(index)")
+            .accessibilityLabel(L("结束终端会话 \(session.title)", "End terminal session \(session.title)"))
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(RoundedRectangle(cornerRadius: 6).fill(isActive ? palette.sidebarCardFill : Color.clear))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(isActive ? palette.cardBorder : Color.clear, lineWidth: 0.8))
     }
 }

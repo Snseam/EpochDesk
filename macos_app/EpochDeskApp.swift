@@ -132,6 +132,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        TerminalCenter.shared.persistPanelWidth()
         viewModel?.flushPendingHubTokenSaves()
         viewModel?.stopLocalGateway()
         viewModel?.stopPortForwarding()
