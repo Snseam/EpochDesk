@@ -1,0 +1,5 @@
+# Preserve the upstream distribution byte-for-byte, including license formatting.
+dist/** -text
+dist/index.css whitespace=-blank-at-eof
+dist/js/lute/lute.min.js whitespace=-blank-at-eof
+dist/js/lute/LICENSE whitespace=-blank-at-eol

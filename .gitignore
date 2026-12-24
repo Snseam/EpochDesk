@@ -16,6 +16,8 @@ __pycache__/
 .venv/
 venv/
 dist/
+# The offline Markdown editor loads this vendored distribution directly.
+!/research_ui/vendor/vditor/dist/
 build/
 *.egg-info/
 
