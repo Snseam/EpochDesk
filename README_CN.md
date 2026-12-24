@@ -14,7 +14,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/Snseam/EpochDesk/releases/tag/v0.1.2"><img src="https://img.shields.io/badge/release-v0.1.2%20preview-10b981?style=flat-square&labelColor=0f1216" alt="Release v0.1.2 Preview" /></a>
+  <a href="https://github.com/Snseam/EpochDesk/releases/tag/v0.1.3"><img src="https://img.shields.io/badge/release-v0.1.3%20preview-10b981?style=flat-square&labelColor=0f1216" alt="Release v0.1.3 Preview" /></a>
   <a href="https://github.com/Snseam/EpochDesk/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Snseam/EpochDesk/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0f1216&color=10b981" alt="CI Status" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-334155?style=flat-square&labelColor=0f1216" alt="Apache-2.0 License" /></a>
   <img src="https://img.shields.io/badge/macOS-13%2B%20SwiftUI%20%2B%20Metal-1f2937?style=flat-square&labelColor=0f1216" alt="macOS 13+ SwiftUI + Metal" />
@@ -57,12 +57,13 @@
 
 ### 1. 30 秒零配置体验（无需 Python、Git 或云账号）
 
-1. 从 [GitHub Releases](https://github.com/Snseam/EpochDesk/releases/tag/v0.1.2) 下载 `EpochDesk-v0.1.2-macOS-universal.zip`，解压后将 `EpochDesk.app` 拖入 `/Applications`。
-2. 当前 v0.1 技术预览使用 ad-hoc 签名，**尚未经过 Apple Developer ID 公证**；首次打开前在终端执行一次：
+1. 从 [GitHub Releases](https://github.com/Snseam/EpochDesk/releases/tag/v0.1.3) 将 `EpochDesk-v0.1.3-macOS-universal.zip` 和对应的 `.sha256` 文件下载到同一目录。在该目录下运行校验命令：
 
-```bash
-xattr -cr /Applications/EpochDesk.app
-```
+   ```bash
+   shasum -a 256 -c EpochDesk-v0.1.3-macOS-universal.zip.sha256
+   ```
+
+2. 校验结果为 `OK` 后，解压并将 `EpochDesk.app` 拖入「应用程序」。此预览版使用临时签名，尚未经 Apple 公证。如果 macOS 阻止首次启动，请仅在确认来源可信后，前往「系统设置 → 隐私与安全性」选择「仍要打开」。
 
 3. 打开 **EpochDesk**，在空白驾驶舱起始页点击 **载入演示数据**，即可立刻体验实时曲线、仅变项 Diff 与学科视图。随时按 `⌘⇧L` 可在 macOS 主界面与内嵌科研驾驶舱之间一键切换中/英文。
 
@@ -253,9 +254,9 @@ EpochDesk 面向**使用 macOS 的个人 ML/CS 研究者与本地优先小课题
 
 ## 已知限制（v0.1 技术预览）
 
-- **macOS 签名与公证**：v0.1.x 预编译包采用 ad-hoc 签名（`codesign --sign -`），尚未经 Apple Developer ID 公证，首次打开需执行 `xattr -cr /Applications/EpochDesk.app`。
+- **macOS 签名与公证**：v0.1.x 预编译包采用 ad-hoc 签名（`codesign --sign -`），尚未经 Apple Developer ID 公证。
 - **结果同步仍属实验性（Experimental）**：Overleaf / 飞书多维表格 / Notion 同步（`research_sync.py`、`research_sync_*` MCP 工具）已通过 49 项离线单测与本地 bare-repo 验证，但**尚未在真实第三方平台 API 环境完成端到端联调**，推送前请务必核对预览差异。
-- **驾驶舱网页端语言**：原生 macOS SwiftUI 外壳（`⌘⇧L`）与内嵌科研驾驶舱网页端（`research_ui/`，另附浏览器 `EN / 中` 切换与 `?lang=en|zh`）的完整中英双语均已打包进 `v0.1.2`。
+- **驾驶舱网页端语言**：原生 macOS SwiftUI 外壳（`⌘⇧L`）与内嵌科研驾驶舱网页端（`research_ui/`，另附浏览器 `EN / 中` 切换与 `?lang=en|zh`）自 `v0.1.2` 起均支持中英双语。
 - **零代码 SSH 主动探测适用范围**：`live_probe.py` 依赖远端 Linux 的 `/proc/<pid>` 与 `nvidia-smi`（复用已建立的 `ControlMaster` 连接）；非 NVIDIA 或非 Linux 远端主机不会自动发现，但仍可在「实况」面板手动指定远端日志文件、目录或 `tmux` 目标。
 - **RL IQM 样本数门槛（`n < 4`）**：四分位截尾均值需至少 4 个样本；样本数 `< 4` 时会自动退回算术均值，并在接口（`iqm_fallback: true`）与界面显式标注。
 - **Colab CLI 单次 `exec` 延迟**：`colab_bridge.py exec` 每次均为无状态冷连接（通常数秒至十余秒），高频交互建议使用内嵌终端或 SSH `ControlMaster`。
@@ -269,7 +270,8 @@ EpochDesk 面向**使用 macOS 的个人 ML/CS 研究者与本地优先小课题
 
 - [x] **v0.1.0** — 双引擎算力（自有 Colab + 无代理 SSH）、本地优先科研驾驶舱（4 大 CS 视图、仅变项 Diff、`booktabs` LaTeX、LTTB、`tfevents` 导入）、离线 PDF.js + Vditor 阅读器、Metal `libghostty` 终端、初代 18 工具 MCP。
 - [x] **v0.1.1** — Activity Rail（`⌘1–⌘5`）、HF/魔搭模型中心、远端环境探测器、机器监控与订阅（**24 工具 MCP**）、点阵收敛 E 品牌、Experimental 离线验证结果同步、RL IQM `n < 4` 透明退回提示、Universal macOS 发布包与 GitHub CI。
-- [x] **v0.1.2（当前技术预览）** — 零代码 SSH 主动训练探测（`live_probe.py`，6 类增量日志解析器）与常驻硬件实况曲线（GPU 利用率和显存），附当前温度、功耗和小时费率、科研驾驶舱完整中英双语（与 macOS `⌘⇧L` 联动）、约 3× SQLite/LTTB/IQM + HTTP `gzip` 与 20 ms MCP 冷启动性能优化、原生账号栏邮箱打码，以及 Universal macOS 预发布包。
+- [x] **v0.1.2** — 零代码 SSH 主动训练探测（`live_probe.py`，6 类增量日志解析器）与常驻硬件实况曲线（GPU 利用率和显存），附当前温度、功耗和小时费率、科研驾驶舱完整中英双语（与 macOS `⌘⇧L` 联动）、约 3× SQLite/LTTB/IQM + HTTP `gzip` 与 20 ms MCP 冷启动性能优化、原生账号栏邮箱打码，以及 Universal macOS 预发布包。
+- [x] **v0.1.3（当前技术预览）** — 修复 SSH 探测死锁和大日志同步停滞，按设备区分硬件曲线，减少敏感信息留存，切换语言时保留草稿，并修正单时间点的 95% 置信区间。
 - [ ] **v0.2.0** — Overleaf / 飞书 / Notion 真实平台 API 端到端联调、低延迟 `colab_exec` 长连接会话复用、多节点 SSH/SLURM 压测、Apple Developer ID 公证。
 
 ---

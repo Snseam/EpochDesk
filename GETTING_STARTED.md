@@ -24,13 +24,13 @@ Running all four cases on a Colab T4 takes ~40 minutes (~1.5 CU total at ~2.2 CU
 
 ### Option A: Download from GitHub Releases (Recommended)
 
-1. Download `EpochDesk-v0.1.2-macOS-universal.zip` from [GitHub Releases](https://github.com/Snseam/EpochDesk/releases).
-2. Unzip and drag `EpochDesk.app` into `/Applications`.
-3. **First-launch Gatekeeper note**: This v0.1 Technical Preview is ad-hoc signed and **not yet notarized with an Apple Developer ID**. If macOS reports that the app cannot be verified or is damaged, clear the quarantine attribute once in Terminal:
+1. Download `EpochDesk-v0.1.3-macOS-universal.zip` and its `.sha256` file from [GitHub Releases](https://github.com/Snseam/EpochDesk/releases/tag/v0.1.3) into the same directory. Run this command there:
 
-```bash
-xattr -cr /Applications/EpochDesk.app
-```
+   ```bash
+   shasum -a 256 -c EpochDesk-v0.1.3-macOS-universal.zip.sha256
+   ```
+
+2. If the checksum reports `OK`, unzip the archive and move `EpochDesk.app` to `/Applications`. This preview is ad-hoc signed and not notarized by Apple. If macOS blocks the first launch, use **System Settings → Privacy & Security → Open Anyway** only if you trust the source.
 
 ### Option B: Build from Source
 

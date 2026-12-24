@@ -86,6 +86,22 @@ class ReaderAPITestCase(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_offline_editor_assets_are_served_without_html_fallback(self) -> None:
+        assets = (
+            "index.css", "index.min.js", "js/lute/lute.min.js", "js/i18n/zh_CN.js", "js/icons/ant.js",
+            "css/content-theme/light.css", "css/content-theme/dark.css",
+            "js/highlight.js/highlight.min.js", "js/highlight.js/styles/github.min.css",
+            "js/highlight.js/styles/github-dark.min.css", "js/katex/katex.min.js", "js/katex/katex.min.css",
+            "js/katex/fonts/KaTeX_Main-Regular.woff2",
+        )
+        for asset in assets:
+            with self.subTest(asset=asset):
+                status, headers, data = self._req("GET", f"/vendor/vditor/dist/{asset}")
+                self.assertEqual(status, 200)
+                self.assertNotIn("text/html", headers["content-type"])
+                self.assertTrue(data)
+                self.assertEqual(data, (research_server.UI_DIR / "vendor/vditor/dist" / asset).read_bytes())
+
     def test_tree_lists_only_pdf_md_and_dirs_and_respects_workspace(self) -> None:
         papers = self.ws_dir / "papers"
         sub = papers / "sub"
