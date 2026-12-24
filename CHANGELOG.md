@@ -6,6 +6,11 @@ Versioning follows [Semantic Versioning](https://semver.org/) while in `0.x` Tec
 ## [Unreleased]
 
 ### Fixed
+- Include the offline Vditor distribution in fresh source checkouts. The v0.1.3 prebuilt macOS ZIP already contains these resources.
+
+## [0.1.3] - 2026-12-23
+
+### Fixed
 - Prevented lock inversion during SSH telemetry and probe attachment. Late polls no longer recreate deleted runs or write to stopped watchers.
 - Prioritized writable logs, isolated restarted jobs and required explicit selection for ambiguous candidates. Large TensorBoard records and text lines now cross read boundaries. Trainer history is transferred in batches, with errors surfaced for invalid or oversized inputs.
 - Removed command arguments from probe snapshots and new experiment records. Masked sensitive log lines and historical probe commands in the UI and API. Existing files on disk may still contain sensitive values. Review old workspaces before sharing them.

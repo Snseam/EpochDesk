@@ -14,7 +14,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/Snseam/EpochDesk/releases/tag/v0.1.2"><img src="https://img.shields.io/badge/release-v0.1.2%20preview-10b981?style=flat-square&labelColor=0f1216" alt="Release v0.1.2 Preview" /></a>
+  <a href="https://github.com/Snseam/EpochDesk/releases/tag/v0.1.3"><img src="https://img.shields.io/badge/release-v0.1.3%20preview-10b981?style=flat-square&labelColor=0f1216" alt="Release v0.1.3 Preview" /></a>
   <a href="https://github.com/Snseam/EpochDesk/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Snseam/EpochDesk/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0f1216&color=10b981" alt="CI Status" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-334155?style=flat-square&labelColor=0f1216" alt="Apache-2.0 License" /></a>
   <img src="https://img.shields.io/badge/macOS-13%2B%20SwiftUI%20%2B%20Metal-1f2937?style=flat-square&labelColor=0f1216" alt="macOS 13+ SwiftUI + Metal" />
@@ -57,12 +57,13 @@
 
 ### 1. Try in 30 Seconds (Zero Python, Git, or Cloud Setup)
 
-1. Download `EpochDesk-v0.1.2-macOS-universal.zip` from [GitHub Releases](https://github.com/Snseam/EpochDesk/releases/tag/v0.1.2) and drag `EpochDesk.app` into `/Applications`.
-2. This v0.1 Technical Preview is ad-hoc signed and **not yet notarized with an Apple Developer ID** — clear quarantine once before opening:
+1. Download `EpochDesk-v0.1.3-macOS-universal.zip` and its `.sha256` file from [GitHub Releases](https://github.com/Snseam/EpochDesk/releases/tag/v0.1.3) into the same directory. Run this command there:
 
-```bash
-xattr -cr /Applications/EpochDesk.app
-```
+   ```bash
+   shasum -a 256 -c EpochDesk-v0.1.3-macOS-universal.zip.sha256
+   ```
+
+2. If the checksum reports `OK`, unzip the archive and move `EpochDesk.app` to `/Applications`. This preview is ad-hoc signed and not notarized by Apple. If macOS blocks the first launch, use **System Settings → Privacy & Security → Open Anyway** only if you trust the source.
 
 3. Launch **EpochDesk** and click **Load Demo Data** on the empty Research Cockpit start screen to explore live curves, Changed-Only Diff, and domain views right away. Press `⌘⇧L` anytime to toggle English / Simplified Chinese across both the macOS app and the embedded Research Cockpit.
 
@@ -253,9 +254,9 @@ EpochDesk is built for **individual ML/CS researchers and small local-first labs
 
 ## Known Limitations (v0.1 Technical Preview)
 
-- **macOS App Signing & Notarization**: Prebuilt v0.1.x archives are ad-hoc signed (`codesign --sign -`) and not yet Apple-notarized; first launch requires `xattr -cr /Applications/EpochDesk.app`.
+- **macOS App Signing & Notarization**: Prebuilt v0.1.x archives are ad-hoc signed (`codesign --sign -`) and not yet Apple-notarized.
 - **Result Sync Is Experimental**: Overleaf, Feishu Bitable, and Notion connectors (`research_sync.py`, `research_sync_*` MCP tools) pass 49 offline unit/bare-repo tests but have **not yet been live-verified against real third-party APIs**. Always review preview diffs first.
-- **Cockpit Web UI Language**: Full English & Simplified Chinese localization across both the native macOS app (`⌘⇧L`) and the embedded Research Cockpit (`research_ui/`, plus a standalone browser `EN / 中` toggle and `?lang=en|zh`) ships in `v0.1.2`.
+- **Cockpit Web UI Language**: Full English & Simplified Chinese localization across both the native macOS app (`⌘⇧L`) and the embedded Research Cockpit (`research_ui/`, plus a standalone browser `EN / 中` toggle and `?lang=en|zh`) has been available since `v0.1.2`.
 - **Zero-Code Active SSH Probe Scope**: `live_probe.py` relies on Linux `/proc/<pid>` + `nvidia-smi` over an already-connected OpenSSH `ControlMaster` session (macOS/non-NVIDIA remote hosts are not probed automatically; manual file/directory/`tmux` attach is available in the `Live` panel).
 - **RL IQM Fallback (`n < 4`)**: Interquartile Mean requires `≥ 4` samples; smaller seed groups fall back to arithmetic mean and flag it explicitly (`iqm_fallback: true` / UI badge).
 - **Stateless `colab_exec` Latency**: Single-shot `colab_bridge.py exec` performs a cold session sync and WebSocket handshake (typically several seconds, up to ~17s). Use the embedded terminal or SSH `ControlMaster` for low-latency interactive work.
@@ -269,7 +270,8 @@ EpochDesk is built for **individual ML/CS researchers and small local-first labs
 
 - [x] **v0.1.0** — Dual Compute (BYO Colab + Agentless SSH), Local-First Research Cockpit (4 CS Domains, Changed-Only Diff, `booktabs` LaTeX, LTTB, `tfevents` import), Offline PDF.js + Vditor Reader, Metal `libghostty` Terminal, 18-tool MCP Server.
 - [x] **v0.1.1** — Activity Rail (`⌘1–⌘5`), HF/ModelScope Model Hub, Remote Environment Inspector, Machine Monitor & Subscriptions (**24-tool MCP**), Dot-Matrix Convergence brand, Experimental offline-tested Result Sync, transparent RL IQM `n < 4` fallback, Universal macOS Release + GitHub CI.
-- [x] **v0.1.2 (Current Technical Preview)** — Zero-Code Active SSH Training Probe (`live_probe.py`, 6 incremental log parsers) & Always-On Live Hardware Curves (GPU utilization and VRAM) with current temperature, power and hourly rate, full bilingual (`en / zh`) Research Cockpit synced with macOS `⌘⇧L`, ~3× SQLite/LTTB/IQM & HTTP `gzip` + 20 ms MCP startup optimizations, native account email masking, and Universal macOS Pre-release.
+- [x] **v0.1.2** — Zero-Code Active SSH Training Probe (`live_probe.py`, 6 incremental log parsers) & Always-On Live Hardware Curves (GPU utilization and VRAM) with current temperature, power and hourly rate, full bilingual (`en / zh`) Research Cockpit synced with macOS `⌘⇧L`, ~3× SQLite/LTTB/IQM & HTTP `gzip` + 20 ms MCP startup optimizations, native account email masking, and Universal macOS Pre-release.
+- [x] **v0.1.3 (Current Technical Preview)** — Fixed SSH probe deadlocks and large-log stalls, separated hardware curves by device, reduced sensitive data capture, preserved drafts across language changes, and corrected single-step 95% confidence intervals.
 - [ ] **v0.2.0** — Live API verification for Overleaf / Feishu / Notion sync, persistent low-latency `colab_exec` session reuse, multi-node SSH/SLURM stress testing, and Apple Developer ID notarization.
 
 ---

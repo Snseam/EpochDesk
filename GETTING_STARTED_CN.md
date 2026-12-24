@@ -21,13 +21,13 @@ EpochDesk 既可以在本机零依赖试用（纯 CPU 跑 PPO 案例），也支
 
 **方式 A：直接下载预编译 App（推荐）**
 
-从 [GitHub Releases](https://github.com/Snseam/EpochDesk/releases) 下载 `EpochDesk-v0.1.2-macOS-universal.zip`，解压后将 `EpochDesk.app` 拖进「应用程序」。
+1. 从 [GitHub Releases](https://github.com/Snseam/EpochDesk/releases/tag/v0.1.3) 将 `EpochDesk-v0.1.3-macOS-universal.zip` 和对应的 `.sha256` 文件下载到同一目录。在该目录下运行校验命令：
 
-> 当前版本尚未经 Apple 公证（Notarization）。如果首次打开提示「无法验证开发者」或「已损坏」，在终端执行一次清除隔离属性：
->
-> ```bash
-> xattr -cr /Applications/EpochDesk.app
-> ```
+   ```bash
+   shasum -a 256 -c EpochDesk-v0.1.3-macOS-universal.zip.sha256
+   ```
+
+2. 校验结果为 `OK` 后，解压并将 `EpochDesk.app` 拖入「应用程序」。此预览版使用临时签名，尚未经 Apple 公证。如果 macOS 阻止首次启动，请仅在确认来源可信后，前往「系统设置 → 隐私与安全性」选择「仍要打开」。
 
 **方式 B：从源码编译**
 
