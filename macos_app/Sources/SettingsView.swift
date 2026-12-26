@@ -283,23 +283,39 @@ struct OAuthCodeInputRow: View {
     @ObservedObject var vm: StudioViewModel
 
     var body: some View {
-        HStack(spacing: 6) {
-            TextField(
-                L("授权码", "Auth Code"),
-                text: $vm.oauthCodeText,
-                prompt: Text(L("粘贴浏览器显示的授权码", "Paste auth code from browser"))
-            )
-            .textFieldStyle(.roundedBorder)
-            .labelsHidden()
-            .accessibilityIdentifier("colab.oauthCodeField")
-            Button(L("确认", "Confirm")) { Task { await vm.submitGoogleOAuthCode() } }
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                TextField(
+                    L("授权码", "Auth Code"),
+                    text: $vm.oauthCodeText,
+                    prompt: Text(L("粘贴浏览器显示的授权码或回调链接", "Paste auth code or callback URL from browser"))
+                )
+                .textFieldStyle(.roundedBorder)
+                .labelsHidden()
+                .disabled(vm.isSubmittingOAuthCode)
+                .onSubmit { Task { await vm.submitGoogleOAuthCode() } }
+                .accessibilityIdentifier("colab.oauthCodeField")
+                Button(vm.isSubmittingOAuthCode ? L("验证中…", "Verifying…") : L("确认", "Confirm")) {
+                    Task { await vm.submitGoogleOAuthCode() }
+                }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
-            Button(L("取消", "Cancel")) {
-                vm.showOAuthCodeInput = false
-                vm.oauthCodeText = ""
+                .disabled(vm.isSubmittingOAuthCode || vm.oauthCodeText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button(L("取消", "Cancel")) {
+                    vm.showOAuthCodeInput = false
+                    vm.oauthCodeText = ""
+                    vm.oauthErrorMessage = ""
+                }
+                .controlSize(.small)
+                .disabled(vm.isSubmittingOAuthCode)
             }
-            .controlSize(.small)
+            if !vm.oauthErrorMessage.isEmpty {
+                Text(vm.oauthErrorMessage)
+                    .font(.caption2)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
         }
     }
 }
@@ -483,9 +499,10 @@ struct AccountSettingsTab: View {
             }
             HStack {
                 if vm.cliLoggedIn {
-                    Button(L("添加 / 切换其他账号…", "Add / Switch Account…")) {
+                    Button(vm.isStartingOAuth ? L("打开授权页…", "Opening…") : L("添加 / 切换其他账号…", "Add / Switch Account…")) {
                         Task { await vm.startGoogleOAuthLogin(switchingAccount: true) }
                     }
+                    .disabled(vm.isStartingOAuth)
                     .accessibilityIdentifier("settings.account.addButton")
                     Spacer()
                     Button(L("退出当前账号", "Sign Out"), role: .destructive) {
@@ -493,10 +510,11 @@ struct AccountSettingsTab: View {
                     }
                     .accessibilityIdentifier("settings.account.signOutButton")
                 } else {
-                    Button(L("绑定 Google 账号", "Bind Google Account")) {
+                    Button(vm.isStartingOAuth ? L("打开授权页…", "Opening…") : L("绑定 Google 账号", "Bind Google Account")) {
                         Task { await vm.startGoogleOAuthLogin() }
                     }
                     .buttonStyle(.borderedProminent)
+                    .disabled(vm.isStartingOAuth)
                     .accessibilityIdentifier("settings.account.bindButton")
                 }
             }

@@ -580,10 +580,13 @@ struct MainStudioView: View {
                 .accessibilityIdentifier("colab.accountMenu")
                 .accessibilityLabel(L("Google 账号菜单", "Google account menu"))
             } else {
-                Button(L("绑定", "Bind")) { Task { await vm.startGoogleOAuthLogin() } }
-                    .controlSize(.small)
-                    .accessibilityIdentifier("colab.bindAccountButton")
-                    .accessibilityLabel(L("绑定 Google 账号", "Bind Google account"))
+                Button(vm.isStartingOAuth ? L("打开授权页…", "Opening…") : L("绑定", "Bind")) {
+                    Task { await vm.startGoogleOAuthLogin() }
+                }
+                .controlSize(.small)
+                .disabled(vm.isStartingOAuth)
+                .accessibilityIdentifier("colab.bindAccountButton")
+                .accessibilityLabel(L("绑定 Google 账号", "Bind Google account"))
             }
         }
 
@@ -609,6 +612,9 @@ struct MainStudioView: View {
                 .accessibilityIdentifier("colab.gpuPicker")
                 .accessibilityLabel(L("Colab GPU 机型", "Colab GPU type"))
 
+                let switchingGPU = vm.isConnected
+                    && vm.connectedCanonicalGPUChoice != nil
+                    && vm.connectedCanonicalGPUChoice != vm.wakeGPUChoice
                 Button {
                     Task { await vm.wakeColabHeadless() }
                 } label: {
@@ -616,12 +622,14 @@ struct MainStudioView: View {
                         if vm.isWakingColab {
                             ProgressView().controlSize(.small)
                         } else {
-                            Image(systemName: "bolt.fill")
+                            Image(systemName: switchingGPU ? "arrow.triangle.2.circlepath" : "bolt.fill")
                                 .font(.caption)
                         }
                         Text(vm.isWakingColab
                              ? L("唤醒部署中...", "Deploying...")
-                             : L("唤醒实例并部署", "Wake & Deploy"))
+                             : (switchingGPU
+                                ? L("切换为 \(vm.wakeGPUChoice)", "Switch to \(vm.wakeGPUChoice)")
+                                : L("唤醒实例并部署", "Wake & Deploy")))
                             .fontWeight(.medium)
                     }
                     .frame(maxWidth: .infinity)
@@ -629,7 +637,9 @@ struct MainStudioView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(vm.isWakingColab)
                 .accessibilityIdentifier("colab.wakeButton")
-                .accessibilityLabel(L("唤醒 \(vm.wakeGPUChoice) 实例并部署", "Wake \(vm.wakeGPUChoice) runtime & deploy"))
+                .accessibilityLabel(switchingGPU
+                    ? L("切换为 \(vm.wakeGPUChoice) 实例并部署", "Switch to \(vm.wakeGPUChoice) runtime & deploy")
+                    : L("唤醒 \(vm.wakeGPUChoice) 实例并部署", "Wake \(vm.wakeGPUChoice) runtime & deploy"))
             }
 
             settingsSummaryRow(

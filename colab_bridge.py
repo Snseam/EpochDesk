@@ -162,6 +162,7 @@ def _has_valid_token() -> bool:
 
 
 PKCE_VERIFIER_PATH = os.path.expanduser("~/.config/colab-cli/pkce_verifier.txt")
+PKCE_HISTORY_PATH = os.path.expanduser("~/.config/colab-cli/pkce_verifiers.json")
 ACCOUNT_PROFILE_CACHE_PATH = os.path.expanduser("~/.config/colab-cli/account_profile.json")
 ACCOUNTS_STORE_DIR = os.environ.get(
     "EPOCHDESK_ACCOUNTS_DIR",
@@ -378,31 +379,118 @@ def _get_account_email() -> str:
     return ""
 
 
+def _load_pkce_history() -> list[dict]:
+    if not os.path.exists(PKCE_HISTORY_PATH):
+        return []
+    try:
+        with open(PKCE_HISTORY_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, list):
+            return [item for item in data if isinstance(item, dict) and item.get("code_verifier")]
+    except Exception:
+        pass
+    return []
+
+
+def _record_pkce_verifier(code_verifier: str, state_token: str = ""):
+    verifier = (code_verifier or "").strip()
+    if not verifier:
+        return
+    _write_secure_file(PKCE_VERIFIER_PATH, verifier)
+    history = _load_pkce_history()
+    history.append({
+        "state": (state_token or "").strip(),
+        "code_verifier": verifier,
+        "ts": time.time(),
+    })
+    history = history[-10:]
+    _write_secure_file(PKCE_HISTORY_PATH, json.dumps(history))
+
+
+def _resolve_pkce_verifier(state_token: str = "") -> str:
+    clean_state = (state_token or "").strip()
+    history = _load_pkce_history()
+    if clean_state:
+        for item in reversed(history):
+            if str(item.get("state") or "").strip() == clean_state:
+                return str(item.get("code_verifier") or "").strip()
+    if os.path.exists(PKCE_VERIFIER_PATH):
+        try:
+            with open(PKCE_VERIFIER_PATH, "r", encoding="utf-8") as f:
+                v = f.read().strip()
+            if v:
+                return v
+        except Exception:
+            pass
+    if history:
+        return str(history[-1].get("code_verifier") or "").strip()
+    return ""
+
+
+def _parse_oauth_code_input(raw: str) -> tuple[str, str]:
+    """Extract (code, state) from either a raw Google auth code, a pasted callback URL, or multi-line copy output."""
+    text = (raw or "").strip()
+    if not text:
+        return "", ""
+    # Handle full callback URL (e.g. https://sdk.cloud.google.com/applicationdefaultauthcode.html?state=...&code=...)
+    if "://" in text or ("code=" in text and ("?" in text or "&" in text)):
+        try:
+            parsed = urllib.parse.urlparse(text)
+            qs = urllib.parse.parse_qs(parsed.query or text)
+            code_vals = qs.get("code") or []
+            state_vals = qs.get("state") or []
+            if code_vals and code_vals[0].strip():
+                return code_vals[0].strip(), (state_vals[0].strip() if state_vals else "")
+        except Exception:
+            pass
+    # Handle accidentally copied landing-page text like "4/0A...\nCopy" or URL-encoded "4%2F0A..."
+    normalized_text = text.replace("4%2F", "4/").replace("4%2f", "4/")
+    m = re.search(r"(4/[A-Za-z0-9_\-\.]+)", normalized_text)
+    if m:
+        return m.group(1), ""
+    first_line = normalized_text.splitlines()[0].strip()
+    return first_line, ""
+
+
 def cmd_auth_url():
     client_config = _load_client_config()
     flow = InstalledAppFlow.from_client_config(client_config, PUBLIC_SCOPES)
     flow.redirect_uri = REMOTE_REDIRECT_URI
     # 显式传入 select_account consent，强制弹出 Google 多账号选择器以支持自由切换账号
-    auth_url, _ = flow.authorization_url(prompt="select_account consent", token_usage="remote")
-    os.makedirs(os.path.dirname(PKCE_VERIFIER_PATH), exist_ok=True)
+    auth_url, state_token = flow.authorization_url(prompt="select_account consent", token_usage="remote")
     if getattr(flow, "code_verifier", None):
-        with open(PKCE_VERIFIER_PATH, "w", encoding="utf-8") as f:
-            f.write(flow.code_verifier)
+        _record_pkce_verifier(flow.code_verifier, state_token)
     print(json.dumps({"ok": True, "auth_url": auth_url}))
 
 
 def cmd_auth_code(code: str):
     try:
-        client_config = _load_client_config()
-        flow = InstalledAppFlow.from_client_config(client_config, PUBLIC_SCOPES)
-        flow.redirect_uri = REMOTE_REDIRECT_URI
-        if os.path.exists(PKCE_VERIFIER_PATH):
-            with open(PKCE_VERIFIER_PATH, "r", encoding="utf-8") as f:
-                flow.code_verifier = f.read().strip()
-        flow.fetch_token(code=code.strip())
-        creds = flow.credentials
+        clean_code, parsed_state = _parse_oauth_code_input(code)
+        if not clean_code:
+            print(json.dumps({"ok": False, "logged_in": False, "error": "授权码为空，请粘贴浏览器中的授权码"}, ensure_ascii=False))
+            return
+        # Google OAuth2 token response expands/normalizes OIDC aliases (e.g. adding
+        # `email` and `profile` alongside `userinfo.email` and `userinfo.profile`).
+        # Without OAUTHLIB_RELAX_TOKEN_SCOPE=1, oauthlib raises Warning("Scope has changed")
+        # AFTER Google has already consumed the single-use authorization code.
+        prev_relax_scope = os.environ.get("OAUTHLIB_RELAX_TOKEN_SCOPE")
+        os.environ["OAUTHLIB_RELAX_TOKEN_SCOPE"] = "1"
+        try:
+            client_config = _load_client_config()
+            flow = InstalledAppFlow.from_client_config(client_config, PUBLIC_SCOPES)
+            flow.redirect_uri = REMOTE_REDIRECT_URI
+            verifier = _resolve_pkce_verifier(parsed_state)
+            if verifier:
+                flow.code_verifier = verifier
+            flow.fetch_token(code=clean_code)
+            creds = flow.credentials
+        finally:
+            if prev_relax_scope is None:
+                os.environ.pop("OAUTHLIB_RELAX_TOKEN_SCOPE", None)
+            else:
+                os.environ["OAUTHLIB_RELAX_TOKEN_SCOPE"] = prev_relax_scope
         _clear_local_session_store()
-        for p in (ACCOUNT_PROFILE_CACHE_PATH, PKCE_VERIFIER_PATH):
+        for p in (ACCOUNT_PROFILE_CACHE_PATH, PKCE_VERIFIER_PATH, PKCE_HISTORY_PATH):
             if os.path.exists(p):
                 try:
                     os.remove(p)
@@ -416,12 +504,18 @@ def cmd_auth_code(code: str):
             _register_account_token(email, tok_json)
         return cmd_auth_status()
     except Exception as e:
-        print(json.dumps({"ok": False, "logged_in": False, "error": str(e)}))
+        err_msg = str(e)
+        if "invalid_grant" in err_msg.lower():
+            err_msg = (
+                f"{err_msg}（授权码已失效、被重复使用，或与最新一次点击「绑定」打开的标签页不匹配；"
+                "请重新点击「绑定」并复制最新页面中的授权码）"
+            )
+        print(json.dumps({"ok": False, "logged_in": False, "error": err_msg}, ensure_ascii=False))
 
 
 def cmd_auth_logout():
     _clear_local_session_store()
-    for p in (TOKEN_CONFIG_PATH, PKCE_VERIFIER_PATH, ACCOUNT_PROFILE_CACHE_PATH):
+    for p in (TOKEN_CONFIG_PATH, PKCE_VERIFIER_PATH, PKCE_HISTORY_PATH, ACCOUNT_PROFILE_CACHE_PATH):
         if os.path.exists(p):
             try:
                 os.remove(p)
@@ -1305,7 +1399,7 @@ def _acquire_target_session(
     retry_rounds: int = 1,
     retry_delay: float = 15.0,
 ) -> SessionState:
-    """复用账号下匹配回退链的健康实例；否则释放异构/失效实例后按回退链分配新实例。"""
+    """复用账号下匹配用户目标机型的健康实例；否则释放异构/失效实例后按回退链分配新实例。"""
     session_name = "epochdesk"
     gpu_chain = _parse_gpu_priority_chain(gpu_type, fallback_gpus)
     allowed_accels = [_resolve_gpu_accel(g) for g in gpu_chain]
@@ -1324,14 +1418,14 @@ def _acquire_target_session(
         session_name = preferred_local.name
 
     target_session: SessionState | None = None
-    matching_assignments = sorted(
-        [a for a in assignments if a.accelerator in allowed_accels],
-        key=lambda a: allowed_accels.index(a.accelerator),
-    )
-    other_assignments = [a for a in assignments if a.accelerator not in allowed_accels]
+    # 仅复用与用户当前显式选择的目标机型一致的活跃实例；
+    # 若账号上只运行着回退链里的低配卡（例如用户从 T4 切到 A100 且默认回退链含 T4），
+    # 不能直接复用旧卡，必须释放旧卡并优先尝试分配用户请求的目标机型。
+    matching_assignments = [a for a in assignments if a.accelerator == requested_accel]
+    other_assignments = [a for a in assignments if a.accelerator != requested_accel]
     dead_matching_eps: list[str] = []
 
-    # 1) 优先在账号全部云端活跃分配中查找与目标/回退链匹配的最高优先级健康实例
+    # 1) 优先在账号全部云端活跃分配中查找与用户目标机型一致的健康实例
     for a in matching_assignments:
         existing_local = ep_to_local.get(a.endpoint)
         candidate = _session_from_listed_assignment(a, session_name=session_name, existing=existing_local)
@@ -1349,10 +1443,13 @@ def _acquire_target_session(
             dead_matching_eps.append(a.endpoint)
 
     if target_session is not None:
-        # 已复用目标型号实例：顺带释放重复同型号孤儿实例及本地记录过的旧异构实例，防止双倍扣费
+        # 已复用目标型号实例：顺带释放重复同型号孤儿实例及异构旧实例（含未登记的云端孤儿），防止双倍扣费
         extra_eps = list(dead_matching_eps)
         for a in matching_assignments:
             if a.endpoint != target_session.endpoint:
+                extra_eps.append(a.endpoint)
+        for a in other_assignments:
+            if a.endpoint and a.endpoint != target_session.endpoint:
                 extra_eps.append(a.endpoint)
         for s in list(local_sessions.values()):
             if s.endpoint and s.endpoint != target_session.endpoint:

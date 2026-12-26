@@ -179,6 +179,9 @@ class StudioViewModel: ObservableObject {
     @Published var accountEmail: String = ""
     @Published var showOAuthCodeInput: Bool = false
     @Published var oauthCodeText: String = ""
+    @Published var isStartingOAuth: Bool = false
+    @Published var isSubmittingOAuthCode: Bool = false
+    @Published var oauthErrorMessage: String = ""
     @Published var officialCUBalance: Double? = nil
 
     var displayAccountLabel: String {
@@ -194,6 +197,36 @@ class StudioViewModel: ObservableObject {
     }
     @Published var officialBurnRate: Double? = nil
     @Published var activeVMCount: Int = 0
+    var activeWakeActualGPU: String = ""
+    var didSyncInitialSessionGPU: Bool = false
+
+    nonisolated static func canonicalWakeGPUChoice(from raw: String) -> String? {
+        let upper = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !upper.isEmpty else { return nil }
+        let tokens = Set(upper.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty })
+        if tokens.contains("G4") || upper.contains("PRO 6000") || upper.contains("PRO_6000") || tokens.contains("RTX6000") || tokens.contains("BLACKWELL") {
+            return "G4"
+        }
+        if tokens.contains("H100") {
+            return "H100"
+        }
+        if tokens.contains("A100") {
+            return "A100"
+        }
+        if tokens.contains("L4") {
+            return "L4"
+        }
+        if tokens.contains("T4") {
+            return "T4"
+        }
+        return nil
+    }
+
+    var connectedCanonicalGPUChoice: String? {
+        guard isConnected else { return nil }
+        return Self.canonicalWakeGPUChoice(from: gpuName)
+    }
+
     @Published var wakeGPUChoice: String = {
         let saved = UserDefaults.standard.string(forKey: "wakeGPUChoiceV2") ?? "T4"
         return ["G4", "H100", "A100", "L4", "T4"].contains(saved) ? saved : "T4"
@@ -807,7 +840,7 @@ class StudioViewModel: ObservableObject {
         }
     }
     @Published var statusMessage: String = StudioViewModel.defaultReadyStatus(
-        gpu: UserDefaults.standard.string(forKey: "wakeGPUChoiceV2") ?? "G4",
+        gpu: UserDefaults.standard.string(forKey: "wakeGPUChoiceV2") ?? "T4",
         isEN: LanguageManager.shared.isEN
     ) {
         didSet { let c = stripEmoji(statusMessage); if c != statusMessage { statusMessage = c } }
@@ -1041,6 +1074,7 @@ class StudioViewModel: ObservableObject {
         stopKeepaliveDaemon()
         stopLiveGenerationTimer()
         isConnected = false
+        didSyncInitialSessionGPU = false
         colabEnvSeq += 1
         isProbingColabEnv = false
         colabEnvInfo = nil
@@ -2181,6 +2215,7 @@ class StudioViewModel: ObservableObject {
         stopKeepaliveDaemon()
         stopLiveGenerationTimer()
         isConnected = false
+        didSyncInitialSessionGPU = false
         colabEnvSeq += 1
         isProbingColabEnv = false
         colabEnvInfo = nil
