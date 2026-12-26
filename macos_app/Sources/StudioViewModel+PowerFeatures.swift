@@ -771,6 +771,13 @@ extension StudioViewModel {
         officialCUBalance = decoded.paid_balance
         officialBurnRate = decoded.burn_rate_hourly
         activeVMCount = decoded.active_assignments ?? 0
+        if let activeAccel = decoded.sessions?.first?.accelerator,
+           let canonical = Self.canonicalWakeGPUChoice(from: activeAccel) {
+            didSyncInitialSessionGPU = true
+            setIfChanged(&wakeGPUChoice, canonical)
+        } else {
+            didSyncInitialSessionGPU = false
+        }
         if let bal = decoded.paid_balance {
             totalBudgetCU = bal
         }

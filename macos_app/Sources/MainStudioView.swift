@@ -612,12 +612,12 @@ struct MainStudioView: View {
                 .accessibilityIdentifier("colab.gpuPicker")
                 .accessibilityLabel(L("Colab GPU 机型", "Colab GPU type"))
 
+                let switchingGPU = vm.isConnected
+                    && vm.connectedCanonicalGPUChoice != nil
+                    && vm.connectedCanonicalGPUChoice != vm.wakeGPUChoice
                 Button {
                     Task { await vm.wakeColabHeadless() }
                 } label: {
-                    let switchingGPU = vm.isConnected
-                        && vm.connectedCanonicalGPUChoice != nil
-                        && vm.connectedCanonicalGPUChoice != vm.wakeGPUChoice
                     HStack(spacing: 5) {
                         if vm.isWakingColab {
                             ProgressView().controlSize(.small)
@@ -637,7 +637,9 @@ struct MainStudioView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(vm.isWakingColab)
                 .accessibilityIdentifier("colab.wakeButton")
-                .accessibilityLabel(L("唤醒 \(vm.wakeGPUChoice) 实例并部署", "Wake \(vm.wakeGPUChoice) runtime & deploy"))
+                .accessibilityLabel(switchingGPU
+                    ? L("切换为 \(vm.wakeGPUChoice) 实例并部署", "Switch to \(vm.wakeGPUChoice) runtime & deploy")
+                    : L("唤醒 \(vm.wakeGPUChoice) 实例并部署", "Wake \(vm.wakeGPUChoice) runtime & deploy"))
             }
 
             settingsSummaryRow(

@@ -499,9 +499,10 @@ struct AccountSettingsTab: View {
             }
             HStack {
                 if vm.cliLoggedIn {
-                    Button(L("添加 / 切换其他账号…", "Add / Switch Account…")) {
+                    Button(vm.isStartingOAuth ? L("打开授权页…", "Opening…") : L("添加 / 切换其他账号…", "Add / Switch Account…")) {
                         Task { await vm.startGoogleOAuthLogin(switchingAccount: true) }
                     }
+                    .disabled(vm.isStartingOAuth)
                     .accessibilityIdentifier("settings.account.addButton")
                     Spacer()
                     Button(L("退出当前账号", "Sign Out"), role: .destructive) {
@@ -509,10 +510,11 @@ struct AccountSettingsTab: View {
                     }
                     .accessibilityIdentifier("settings.account.signOutButton")
                 } else {
-                    Button(L("绑定 Google 账号", "Bind Google Account")) {
+                    Button(vm.isStartingOAuth ? L("打开授权页…", "Opening…") : L("绑定 Google 账号", "Bind Google Account")) {
                         Task { await vm.startGoogleOAuthLogin() }
                     }
                     .buttonStyle(.borderedProminent)
+                    .disabled(vm.isStartingOAuth)
                     .accessibilityIdentifier("settings.account.bindButton")
                 }
             }

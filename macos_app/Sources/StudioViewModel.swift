@@ -203,19 +203,20 @@ class StudioViewModel: ObservableObject {
     nonisolated static func canonicalWakeGPUChoice(from raw: String) -> String? {
         let upper = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         guard !upper.isEmpty else { return nil }
-        if upper == "G4" || upper.contains("PRO 6000") || upper.contains("PRO_6000") || upper.contains("RTX6000") || upper.contains("BLACKWELL") {
+        let tokens = Set(upper.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty })
+        if tokens.contains("G4") || upper.contains("PRO 6000") || upper.contains("PRO_6000") || tokens.contains("RTX6000") || tokens.contains("BLACKWELL") {
             return "G4"
         }
-        if upper == "H100" || upper.contains("H100") {
+        if tokens.contains("H100") {
             return "H100"
         }
-        if upper == "A100" || upper.contains("A100") {
+        if tokens.contains("A100") {
             return "A100"
         }
-        if upper == "L4" || upper.contains(" L4") || upper.contains("_L4") || upper.hasPrefix("L4 ") {
+        if tokens.contains("L4") {
             return "L4"
         }
-        if upper == "T4" || upper.contains(" T4") || upper.contains("_T4") || upper.hasPrefix("T4 ") {
+        if tokens.contains("T4") {
             return "T4"
         }
         return nil
@@ -1073,6 +1074,7 @@ class StudioViewModel: ObservableObject {
         stopKeepaliveDaemon()
         stopLiveGenerationTimer()
         isConnected = false
+        didSyncInitialSessionGPU = false
         colabEnvSeq += 1
         isProbingColabEnv = false
         colabEnvInfo = nil
@@ -2213,6 +2215,7 @@ class StudioViewModel: ObservableObject {
         stopKeepaliveDaemon()
         stopLiveGenerationTimer()
         isConnected = false
+        didSyncInitialSessionGPU = false
         colabEnvSeq += 1
         isProbingColabEnv = false
         colabEnvInfo = nil

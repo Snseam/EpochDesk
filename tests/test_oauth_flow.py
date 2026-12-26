@@ -22,6 +22,11 @@ class TestColabOAuthFlow(unittest.TestCase):
         self.assertEqual(code, "4/0Abco6Ul_TEST-CODE123")
         self.assertEqual(state, "")
 
+        # URL-encoded bare auth code
+        code, state = colab_bridge._parse_oauth_code_input("4%2F0Abco6Ul_ENCODED")
+        self.assertEqual(code, "4/0Abco6Ul_ENCODED")
+        self.assertEqual(state, "")
+
         # Full callback URL with state and code
         url = (
             "https://sdk.cloud.google.com/applicationdefaultauthcode.html"
@@ -103,6 +108,7 @@ class TestColabOAuthFlow(unittest.TestCase):
                     self.assertTrue(os.path.exists(tok_file))
                     self.assertFalse(os.path.exists(pkce_file))
                     self.assertFalse(os.path.exists(hist_file))
+                    self.assertNotIn("OAUTHLIB_RELAX_TOKEN_SCOPE", os.environ)
             finally:
                 if prev_relax is None:
                     os.environ.pop("OAUTHLIB_RELAX_TOKEN_SCOPE", None)
