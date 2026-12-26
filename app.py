@@ -30,7 +30,7 @@ if __name__ == "__main__" and not _DEPLOY_PASSWORD and (authenticated_ingress is
 import subprocess
 import threading
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional, List, Tuple, Dict, Any
 
 # ==============================================================================
@@ -3063,7 +3063,7 @@ def _send_jupyter_ws_execute_heartbeat(sock: socket.socket, session_id: str) -> 
             "msg_id": uuid.uuid4().hex,
             "username": "epochdesk",
             "session": session_id,
-            "date": datetime.utcnow().isoformat() + "Z",
+            "date": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
             "msg_type": "execute_request",
             "version": "5.3",
         },

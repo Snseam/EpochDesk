@@ -1085,7 +1085,11 @@ def cmd_stop_all():
         print(json.dumps({"ok": False, "error": str(e)}))
 
 
-def _wait_for_runtime_ready(session: SessionState, timeout_s: int = 45) -> bool:
+def _wait_for_runtime_ready(
+    session: SessionState,
+    timeout_s: int = 45,
+    stop_event: threading.Event | None = None,
+) -> bool:
     """
     等待新分配的 Colab 容器内部 Jupyter Server (/api/kernels) 完成启动。
     规避容器刚启动前几秒出现的 SSLEOFError / ConnectionReset / 502 / 503。
@@ -1104,6 +1108,8 @@ def _wait_for_runtime_ready(session: SessionState, timeout_s: int = 45) -> bool:
     not_found_count = 0
 
     while time.time() < deadline:
+        if stop_event is not None and stop_event.is_set():
+            return False
         try:
             r = requests.get(probe_url, headers=headers, params=params, timeout=8)
             if r.status_code == 200:
@@ -1114,7 +1120,11 @@ def _wait_for_runtime_ready(session: SessionState, timeout_s: int = 45) -> bool:
                     return False
         except requests.exceptions.RequestException:
             pass
-        time.sleep(2.0)
+        if stop_event is not None:
+            if stop_event.wait(2.0):
+                return False
+        else:
+            time.sleep(2.0)
     return False
 
 
@@ -1203,7 +1213,105 @@ def _single_shot_colab_assign():
             os.environ["COLAB_CLI_ASSIGN_RETRIES"] = prev_retries
 
 
-def _allocate_fresh_session(session_name: str, gpu_type: str) -> SessionState:
+class _QuotaLimit412Error(RuntimeError):
+    """Google Colab HTTP 412 并发配额受限错误，携带当前已占用的云端实例摘要。"""
+
+    def __init__(self, message: str, *, existing_sessions: list[dict] | None = None):
+        super().__init__(message)
+        self.existing_sessions: list[dict] = list(existing_sessions or [])
+        self.http_status: int = 412
+
+
+class _StockoutError(RuntimeError):
+    """Google Colab 算力池临时缺货/繁忙（503/504/429/网络异常），可继续排队重试。"""
+
+    def __init__(self, message: str, *, http_status: int | None = None, retryable: bool = True):
+        super().__init__(message)
+        self.http_status: int | None = http_status
+        self.retryable: bool = bool(retryable)
+
+
+class _PlanIneligible400Error(RuntimeError):
+    """Google Colab HTTP 400 拒绝分配（当前订阅等级或账户资格不支持该机型）。"""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.http_status: int = 400
+
+
+class _QueueCancelledError(RuntimeError):
+    """单机型排队在等待期间收到取消信号。"""
+
+
+def _enum_label(obj, default: str = "") -> str:
+    if obj is None:
+        return default
+    if isinstance(obj, str):
+        return obj
+    val = getattr(obj, "value", None)
+    if isinstance(val, str) and val:
+        return val
+    name = getattr(obj, "name", None)
+    if isinstance(name, str) and name:
+        return name
+    if isinstance(val, (int, float)):
+        return str(val)
+    return default
+
+
+def _summarize_assignments(assignments, local_sessions=None) -> list[dict]:
+    name_by_ep: dict[str, str] = {}
+    if isinstance(local_sessions, dict):
+        for s in local_sessions.values():
+            ep = getattr(s, "endpoint", None)
+            nm = getattr(s, "name", None)
+            if ep and nm:
+                name_by_ep[ep] = nm
+    summary: list[dict] = []
+    for a in assignments or []:
+        ep = str(getattr(a, "endpoint", "") or "")
+        if not ep:
+            continue
+        shape_str = _enum_label(getattr(a, "machine_shape", None), "") or _enum_label(
+            getattr(a, "shape", None), ""
+        )
+        summary.append({
+            "name": name_by_ep.get(ep, "colab-vm"),
+            "endpoint": ep,
+            "accelerator": _enum_label(getattr(a, "accelerator", None), ""),
+            "variant": _enum_label(getattr(a, "variant", None), "GPU"),
+            "shape": shape_str,
+        })
+    return summary
+
+
+def _list_existing_sessions_summary() -> list[dict]:
+    try:
+        assignments = state.client.list_assignments()
+    except Exception:
+        return []
+    local_sessions: dict[str, SessionState] = {}
+    try:
+        with _quiet_colab_cli():
+            listed = state.store.list()
+        if isinstance(listed, dict):
+            local_sessions = dict(listed)
+        else:
+            local_sessions = {s.name: s for s in listed if getattr(s, "name", None)}
+    except Exception:
+        local_sessions = {}
+    return _summarize_assignments(assignments, local_sessions)
+
+
+def _allocate_fresh_session(
+    session_name: str,
+    gpu_type: str,
+    *,
+    max_attempts: int = 3,
+    allow_orphan_cleanup: bool = True,
+    stop_event: threading.Event | None = None,
+    shape_start_idx: int = 0,
+) -> SessionState:
     accel = _resolve_gpu_accel(gpu_type)
     gpu_desc = _gpu_display_label(accel)
     shape_candidates = list(_candidate_shapes_for_accel(accel))
@@ -1212,16 +1320,20 @@ def _allocate_fresh_session(session_name: str, gpu_type: str) -> SessionState:
 
     print(f"WAKE_LOG: 🚀 正在向 Google Colab 申请分配 {gpu_desc} 实例...", flush=True)
 
-    max_attempts = 3
+    max_attempts = max(1, int(max_attempts))
     retry_delays = [6.0, 10.0]
     attempt = 0
-    shape_idx = 0
+    shape_idx = (int(shape_start_idx) % len(shape_candidates)) if shape_candidates else 0
     cleaned_412_orphans = False
+    last_status: int | None = None
     last_err_tag = "HTTP 503"
     res = None
-    chosen_shape = shape_candidates[0]
+    chosen_shape = shape_candidates[shape_idx] if shape_candidates else None
 
     while attempt < max_attempts:
+        if stop_event is not None and stop_event.is_set():
+            raise _QueueCancelledError("排队已取消")
+
         valid_shapes = [sh for sh in shape_candidates if sh not in rejected_400_shapes] or [None]
         chosen_shape = valid_shapes[shape_idx % len(valid_shapes)]
         nbh = nbh_by_shape.setdefault(chosen_shape, uuid.uuid4())
@@ -1235,7 +1347,7 @@ def _allocate_fresh_session(session_name: str, gpu_type: str) -> SessionState:
             if adopted is not None:
                 print(f"WAKE_LOG: ✅ 检测到云端已在后台完成 {accel.value} 实例分配，直接接管！", flush=True)
                 return adopted
-            if not cleaned_412_orphans:
+            if allow_orphan_cleanup and not cleaned_412_orphans:
                 cleaned_412_orphans = True
                 try:
                     lingering = [a.endpoint for a in state.client.list_assignments() if a.endpoint]
@@ -1245,9 +1357,11 @@ def _allocate_fresh_session(session_name: str, gpu_type: str) -> SessionState:
                     print("WAKE_LOG: 🧹 检测到账号下残留未释放实例占用并发名额，正在自动清理后重试...", flush=True)
                     _unassign_endpoints_and_wait_quota_release(lingering, wait_s=8.0)
                     continue
-            raise RuntimeError(
+            existing = _list_existing_sessions_summary()
+            raise _QuotaLimit412Error(
                 f"Google Colab 拒绝分配 {gpu_desc} (HTTP 412)：当前账号并发实例数已达上限，或该时段高配机型触发临时配额限制。"
-                f"请确认未在其他浏览器标签页占用实例，稍后重试或临时切换为 A100 / L4。"
+                f"请确认未在其他浏览器标签页占用实例，稍后重试或临时切换为 A100 / L4。",
+                existing_sessions=existing,
             ) from quota_err
         except (ColabRequestError, requests.exceptions.RequestException) as req_err:
             status = get_status_code(req_err) if isinstance(req_err, ColabRequestError) else None
@@ -1258,13 +1372,32 @@ def _allocate_fresh_session(session_name: str, gpu_type: str) -> SessionState:
                 print(f"WAKE_LOG: ✅ 检测到云端已在后台完成 {accel.value} 实例分配，直接接管！", flush=True)
                 return adopted
 
+            # 1b) 若后端返回裸 HTTP 412，与 TooManyAssignmentsError 保持一致处理
+            if status == 412:
+                if allow_orphan_cleanup and not cleaned_412_orphans:
+                    cleaned_412_orphans = True
+                    try:
+                        lingering = [a.endpoint for a in state.client.list_assignments() if a.endpoint]
+                    except Exception:
+                        lingering = []
+                    if lingering:
+                        print("WAKE_LOG: 🧹 检测到账号下残留未释放实例占用并发名额，正在自动清理后重试...", flush=True)
+                        _unassign_endpoints_and_wait_quota_release(lingering, wait_s=8.0)
+                        continue
+                existing = _list_existing_sessions_summary()
+                raise _QuotaLimit412Error(
+                    f"Google Colab 拒绝分配 {gpu_desc} (HTTP 412)：当前账号并发实例数已达上限，或该时段高配机型触发临时配额限制。"
+                    f"请确认未在其他浏览器标签页占用实例，稍后重试或临时切换为 A100 / L4。",
+                    existing_sessions=existing,
+                ) from req_err
+
             # 2) 若当前机器规格报 400 Bad Request（如部分池不支持 shape=hm），立即切换候选规格且不消耗重试次数
             if status == 400 and chosen_shape is not None and None not in rejected_400_shapes:
                 rejected_400_shapes.add(chosen_shape)
                 shape_idx = 0
                 continue
             if status == 400:
-                raise RuntimeError(
+                raise _PlanIneligible400Error(
                     f"Google Colab 后端拒绝分配 {gpu_desc} (HTTP 400)：当前账号订阅等级可能暂不支持该机型或可用计算单元不足，"
                     f"建议切换为 A100 / L4 / T4 实例。"
                 ) from req_err
@@ -1273,6 +1406,7 @@ def _allocate_fresh_session(session_name: str, gpu_type: str) -> SessionState:
             if not retryable:
                 raise
 
+            last_status = status
             last_err_tag = f"HTTP {status}" if status else type(req_err).__name__
             attempt += 1
             shape_idx += 1
@@ -1285,16 +1419,22 @@ def _allocate_fresh_session(session_name: str, gpu_type: str) -> SessionState:
                 f"{delay:.0f} 秒后进行第 {attempt + 1}/{max_attempts} 次申请...",
                 flush=True,
             )
-            time.sleep(delay)
+            if stop_event is not None:
+                if stop_event.wait(delay):
+                    raise _QueueCancelledError("排队已取消") from None
+            else:
+                time.sleep(delay)
             adopted_after_wait = _try_adopt_matching_cloud_assignment(accel, session_name=session_name)
             if adopted_after_wait is not None:
                 print(f"WAKE_LOG: ✅ 检测到云端已完成 {accel.value} 实例分配，直接接管！", flush=True)
                 return adopted_after_wait
 
     if res is None:
-        raise RuntimeError(
+        raise _StockoutError(
             f"Google Colab 云端当前时段 {gpu_desc} 算力池库存不足 ({last_err_tag})，连续 {max_attempts} 次申请均未分到机器"
-            f"（属于 Colab 官方高配机型时段性缺货，非本地客户端故障）。建议稍等几分钟再试，或在左侧临时切换为 A100 / L4 实例。"
+            f"（属于 Colab 官方高配机型时段性缺货，非本地客户端故障）。建议稍等几分钟再试，或在左侧临时切换为 A100 / L4 实例。",
+            http_status=last_status,
+            retryable=True,
         )
 
     if isinstance(res, PostAssignmentResponse):
@@ -1446,168 +1586,101 @@ def _acquire_target_session(
         # 已复用目标型号实例：顺带释放重复同型号孤儿实例及异构旧实例（含未登记的云端孤儿），防止双倍扣费
         extra_eps = list(dead_matching_eps)
         for a in matching_assignments:
-            if a.endpoint != target_session.endpoint:
+            if getattr(a, "endpoint", None) and a.endpoint != target_session.endpoint:
                 extra_eps.append(a.endpoint)
         for a in other_assignments:
-            if a.endpoint and a.endpoint != target_session.endpoint:
+            if getattr(a, "endpoint", None) and a.endpoint != target_session.endpoint:
                 extra_eps.append(a.endpoint)
         for s in list(local_sessions.values()):
-            if s.endpoint and s.endpoint != target_session.endpoint:
+            if getattr(s, "endpoint", None) and s.endpoint != target_session.endpoint:
                 extra_eps.append(s.endpoint)
             if s.name != target_session.name:
                 with _quiet_colab_cli():
                     state.prune_session(s.name)
         if extra_eps:
             _unassign_endpoints_and_wait_quota_release(extra_eps, wait_s=5.0)
-    else:
-        # 2) 未找到可复用的目标型号实例：释放账号下占用的旧型号/失效孤儿实例并等待配额账本归零，再申请新机器
-        release_eps = list(dead_matching_eps) + [a.endpoint for a in other_assignments if a.endpoint]
-        for s in list(local_sessions.values()):
-            if getattr(s, "endpoint", None):
-                release_eps.append(s.endpoint)
-            with _quiet_colab_cli():
-                state.prune_session(s.name)
+        return target_session
 
-        if release_eps:
-            old_labels = sorted({a.accelerator.value for a in other_assignments} | (
-                {requested_accel.value} if dead_matching_eps else set()
-            ))
-            label_str = " / ".join(old_labels) if old_labels else "旧实例"
-            print(
-                f"WAKE_LOG: 🔄 当前已占用实例 [{label_str}]，正在彻底释放并等待配额就绪以切换为 [{requested_accel.value}]...",
-                flush=True,
-            )
-            _unassign_endpoints_and_wait_quota_release(release_eps, wait_s=8.0)
+    # 2) 无可复用健康主实例：释放旧异构/失效实例并等待配额就绪后按回退链分配
+    release_eps = list(dead_matching_eps) + [
+        a.endpoint for a in other_assignments if getattr(a, "endpoint", None)
+    ]
+    for s in list(local_sessions.values()):
+        if getattr(s, "endpoint", None):
+            release_eps.append(s.endpoint)
+        with _quiet_colab_cli():
+            state.prune_session(s.name)
 
-        target_session = _allocate_session_with_fallback(
-            session_name,
-            gpu_chain,
-            retry_rounds=retry_rounds,
-            retry_delay=retry_delay,
+    if release_eps:
+        old_labels = sorted(
+            {a.accelerator.value for a in other_assignments if getattr(a, "endpoint", None)}
+            | ({requested_accel.value} if dead_matching_eps else set())
         )
-        if not _wait_for_runtime_ready(target_session, timeout_s=50):
-            print("WAKE_LOG: ⏳ 容器仍在初始化，继续尝试连接内核...", flush=True)
+        label_str = " / ".join(old_labels) if old_labels else "旧实例"
+        print(
+            f"WAKE_LOG: 🔄 当前已占用实例 [{label_str}]，正在彻底释放并等待配额就绪以切换为 [{requested_accel.value}]...",
+            flush=True,
+        )
+        _unassign_endpoints_and_wait_quota_release(release_eps, wait_s=8.0)
+
+    target_session = _allocate_session_with_fallback(
+        session_name,
+        gpu_chain,
+        retry_rounds=retry_rounds,
+        retry_delay=retry_delay,
+    )
+    if not _wait_for_runtime_ready(target_session, timeout_s=50):
+        print("WAKE_LOG: ⏳ 容器仍在初始化，继续尝试连接内核...", flush=True)
 
     return target_session
 
 
-def cmd_wake(
-    gpu_type: str,
+def _deploy_app_on_session(
+    target_session: SessionState,
     app_py_path: str,
-    fallback_gpus: str = "",
-    retry_rounds: int = 1,
-    retry_delay: float = 15.0,
-    session_cu_cap: float = 0.0,
-    balance_floor_cu: float = 0.0,
-    max_uptime_minutes: int = 0,
-):
-    """
-    无浏览器一键唤醒 Colab GPU 并自动部署 EpochDesk 多模型服务端：
-    1. 支持按 GPU 优先级链自动回退与多轮排队重试（例如 G4 → A100 → L4）
-    2. 全量云端分配对账：遍历账号下全部云端 assignments（含未在本地登记的孤儿实例），优先复用同型号或链内健康实例，
-       并彻底释放异构/残留孤儿实例且等待配额归零，杜绝孤儿机器占满 G4/H100 单实例配额导致 503/412
-    3. 同步远端 Runtime 侧双保险 Cost Guard（单次 CU 上限 + 余额底线 + 最大运行时长）
-    4. 等待容器 Jupyter 端点 (/api/kernels) TLS/HTTP 握手就绪，规避 SSLEOFError
-    5. 上传本地最新 app.py 到 /content/app.py
-    6. 在远端内核安装依赖并后台拉起 app.py，提取 https://xxxx.gradio.live 隧道链接返回给 Mac 客户端
-    """
-    if not _has_valid_token():
-        print("WAKE_ERROR: 尚未授权登录 Google 账号，请先点击「🔑 绑定账号」", flush=True)
-        return
+    password: str,
+    initial_idle_minutes: int | None,
+    cost_guard_enabled: bool,
+    session_cu_cap: float,
+    balance_floor_cu: float,
+    initial_balance_cu: float,
+    max_uptime_minutes: int,
+) -> dict:
+    """向已就绪的 Colab 会话上传 app.py / 辅助模块并拉起服务端与 Gradio 隧道。"""
+    print("WAKE_LOG: 正在上传最新多模型开源服务端代码 (app.py)...", flush=True)
+    contents = ContentsClient(target_session)
+    for up_attempt in range(4):
+        try:
+            contents.upload(app_py_path, "content/app.py")
+            break
+        except Exception as up_err:
+            if up_attempt == 3:
+                raise up_err
+            time.sleep(2.5)
 
-    import getpass
-    password = os.environ.pop("EPOCHDESK_ADMIN_PASSWORD", "")
-    raw_idle_min = os.environ.get("EPOCHDESK_IDLE_TIMEOUT_MINUTES", "").strip()
-    try:
-        initial_idle_minutes = int(raw_idle_min) if raw_idle_min != "" else None
-    except ValueError:
-        initial_idle_minutes = None
-    cost_guard_enabled = os.environ.get("EPOCHDESK_COST_GUARD_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")
-    if session_cu_cap <= 0:
+    contents.upload(os.path.join(os.path.dirname(app_py_path), "runtime_auth.py"), "content/runtime_auth.py")
+    model_hub_path = os.path.join(os.path.dirname(app_py_path), "model_hub.py")
+    if os.path.isfile(model_hub_path):
+        contents.upload(model_hub_path, "content/model_hub.py")
+    rclone_conf_text = _build_rclone_drive_conf()
+    if rclone_conf_text:
+        tmp_rc_fd, tmp_rc_path = tempfile.mkstemp(prefix="epochdesk_rc_", suffix=".conf")
         try:
-            session_cu_cap = max(0.0, float(os.environ.get("EPOCHDESK_SESSION_CU_CAP", "0") or 0))
-        except ValueError:
-            session_cu_cap = 0.0
-    if balance_floor_cu <= 0:
-        try:
-            balance_floor_cu = max(0.0, float(os.environ.get("EPOCHDESK_BALANCE_FLOOR_CU", "0") or 0))
-        except ValueError:
-            balance_floor_cu = 0.0
-    if max_uptime_minutes <= 0:
-        try:
-            max_uptime_minutes = max(0, int(os.environ.get("EPOCHDESK_MAX_UPTIME_MINUTES", "0") or 0))
-        except ValueError:
-            max_uptime_minutes = 0
-    if not fallback_gpus:
-        fallback_gpus = os.environ.get("EPOCHDESK_FALLBACK_GPUS", "").strip()
-    if retry_rounds <= 1:
-        raw_rounds = os.environ.get("EPOCHDESK_RETRY_ROUNDS", "").strip()
-        if raw_rounds.isdigit():
-            retry_rounds = max(1, int(raw_rounds))
-    if retry_delay == 15.0:
-        raw_delay = os.environ.get("EPOCHDESK_RETRY_DELAY", "").strip()
-        try:
-            if raw_delay:
-                retry_delay = float(raw_delay)
-        except ValueError:
+            with os.fdopen(tmp_rc_fd, "w", encoding="utf-8") as rcf:
+                rcf.write(rclone_conf_text)
+            os.chmod(tmp_rc_path, 0o600)
+            contents.upload(tmp_rc_path, "content/.epochdesk_rclone.conf")
+        except Exception:
             pass
-    if not password and sys.stdin.isatty():
-        password = getpass.getpass("Management password (24+ URL-safe characters): ")
-    if not password:
-        print("WAKE_ERROR: Set a management password before deploying", flush=True)
-        return
+        finally:
+            if os.path.exists(tmp_rc_path):
+                try:
+                    os.remove(tmp_rc_path)
+                except Exception:
+                    pass
 
-    initial_balance_cu: float = -1.0
-    try:
-        pre_info = state.client.get_consumption_user_info()
-        initial_balance_cu = round(float(pre_info.paid_compute_units_balance), 2)
-        if cost_guard_enabled and balance_floor_cu > 0 and initial_balance_cu <= balance_floor_cu:
-            print(
-                f"WAKE_ERROR: 触发余额底线保护：当前余额 {initial_balance_cu:.2f} CU <= 底线 {balance_floor_cu:.1f} CU，已拒绝分配新实例。",
-                flush=True,
-            )
-            return
-    except Exception:
-        pass
-
-    try:
-        target_session = _acquire_target_session(gpu_type, fallback_gpus, retry_rounds, retry_delay)
-        print(f"WAKE_GPU:{target_session.accelerator}", flush=True)
-
-        print("WAKE_LOG: 正在上传最新多模型开源服务端代码 (app.py)...", flush=True)
-        contents = ContentsClient(target_session)
-        for up_attempt in range(4):
-            try:
-                contents.upload(app_py_path, "content/app.py")
-                break
-            except Exception as up_err:
-                if up_attempt == 3:
-                    raise up_err
-                time.sleep(2.5)
-
-        contents.upload(os.path.join(os.path.dirname(app_py_path), "runtime_auth.py"), "content/runtime_auth.py")
-        model_hub_path = os.path.join(os.path.dirname(app_py_path), "model_hub.py")
-        if os.path.isfile(model_hub_path):
-            contents.upload(model_hub_path, "content/model_hub.py")
-        rclone_conf_text = _build_rclone_drive_conf()
-        if rclone_conf_text:
-            tmp_rc_fd, tmp_rc_path = tempfile.mkstemp(prefix="epochdesk_rc_", suffix=".conf")
-            try:
-                with os.fdopen(tmp_rc_fd, "w", encoding="utf-8") as rcf:
-                    rcf.write(rclone_conf_text)
-                os.chmod(tmp_rc_path, 0o600)
-                contents.upload(tmp_rc_path, "content/.epochdesk_rclone.conf")
-            except Exception:
-                pass
-            finally:
-                if os.path.exists(tmp_rc_path):
-                    try:
-                        os.remove(tmp_rc_path)
-                    except Exception:
-                        pass
-
-        print("WAKE_LOG: 正在云端配置 Google Drive 持久化、多模型引擎并启动隧道 (约需 40~90 秒)...", flush=True)
-        boot_code = r"""
+    print("WAKE_LOG: 正在云端配置 Google Drive 持久化、多模型引擎并启动隧道 (约需 40~90 秒)...", flush=True)
+    boot_code = r"""
 import os, sys, time, re, shutil, subprocess
 
 with open(ADMIN_STAGE, encoding="ascii") as stream:
@@ -1711,11 +1784,19 @@ with open(log_path, "w") as out_f:
     child_env["EPOCHDESK_BALANCE_FLOOR_CU"] = str(REMOTE_BALANCE_FLOOR_CU)
     child_env["EPOCHDESK_INITIAL_BALANCE_CU"] = str(REMOTE_INITIAL_BALANCE_CU)
     child_env["EPOCHDESK_MAX_UPTIME_MINUTES"] = str(REMOTE_MAX_UPTIME_MINUTES)
-    subprocess.Popen([sys.executable, "-u", "/content/app.py"], cwd="/content", env=child_env, stdout=out_f, stderr=subprocess.STDOUT)
+    app_proc = subprocess.Popen(
+        [sys.executable, "-u", "/content/app.py"],
+        cwd="/content",
+        env=child_env,
+        stdin=subprocess.DEVNULL,
+        stdout=out_f,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
 
 url_re = re.compile(r"^EpochDesk URL: (https://[a-zA-Z0-9-]+\.gradio\.live)$", re.MULTILINE)
 found_url = None
-for _ in range(90):
+for _ in range(55):
     time.sleep(2)
     if os.path.exists(log_path):
         txt = open(log_path, "r", errors="replace").read()
@@ -1723,75 +1804,108 @@ for _ in range(90):
         if m:
             found_url = m.group(1)
             break
+    if app_proc.poll() is not None:
+        break
 
 if found_url:
     print("WAKE_URL:" + found_url, flush=True)
 else:
     tail = open(log_path, "r", errors="replace").read()[-600:] if os.path.exists(log_path) else "no log"
-    print("WAKE_ERROR: 启动超时，日志尾部: " + tail, flush=True)
+    rc = app_proc.poll()
+    if rc is not None:
+        print(f"WAKE_ERROR: 服务端异常退出 (exit={rc})，日志尾部: " + tail, flush=True)
+    else:
+        print("WAKE_ERROR: 启动超时，日志尾部: " + tail, flush=True)
 """
 
-        def _on_kid(kid):
-            target_session.kernel_id = kid
-            state.store.add(target_session)
+    def _on_kid(kid):
+        target_session.kernel_id = kid
+        state.store.add(target_session)
 
-        def _on_sid(sid):
-            target_session.session_id = sid
-            state.store.add(target_session)
+    def _on_sid(sid):
+        target_session.session_id = sid
+        state.store.add(target_session)
 
-        def _run_boot_on_runtime(use_saved_kernel: bool):
-            rt = ColabRuntime(
-                target_session.url,
-                target_session.token,
-                session_name=target_session.name,
-                history=state.history,
-                kernel_id=target_session.kernel_id if use_saved_kernel else None,
-                session_id=target_session.session_id if use_saved_kernel else None,
-                on_kernel_started=_on_kid,
-                on_session_started=_on_sid,
-            )
-            try:
-                # Each retry gets its own single-use file. The password never
-                # enters the execute_request source or the streamed wake log.
-                stage = ".epochdesk-management-" + uuid.uuid4().hex
-                with tempfile.TemporaryDirectory() as directory:
-                    password_file = os.path.join(directory, "management")
-                    with open(password_file, "w", encoding="ascii") as stream:
-                        stream.write(password)
-                    contents.upload(password_file, "content/" + stage)
-                code = (
-                    "ADMIN_STAGE = " + repr("/content/" + stage) + "\n"
-                    + "INITIAL_IDLE_MINUTES = " + repr(initial_idle_minutes) + "\n"
-                    + "REMOTE_COST_GUARD_ENABLED = " + repr(cost_guard_enabled) + "\n"
-                    + "REMOTE_SESSION_CU_CAP = " + repr(session_cu_cap) + "\n"
-                    + "REMOTE_BALANCE_FLOOR_CU = " + repr(balance_floor_cu) + "\n"
-                    + "REMOTE_INITIAL_BALANCE_CU = " + repr(initial_balance_cu) + "\n"
-                    + "REMOTE_MAX_UPTIME_MINUTES = " + repr(max_uptime_minutes) + "\n"
-                    + boot_code
-                )
-                return rt.execute_code(code, allow_stdin=False, timeout=300)
-            finally:
-                try:
-                    rt.stop()
-                except Exception:
-                    pass
-
+    def _run_boot_on_runtime(use_saved_kernel: bool):
+        rt = ColabRuntime(
+            target_session.url,
+            target_session.token,
+            session_name=target_session.name,
+            history=state.history,
+            kernel_id=target_session.kernel_id if use_saved_kernel else None,
+            session_id=target_session.session_id if use_saved_kernel else None,
+            on_kernel_started=_on_kid,
+            on_session_started=_on_sid,
+        )
         try:
-            outputs = _run_boot_on_runtime(use_saved_kernel=True)
-        except Exception:
-            target_session.kernel_id = None
-            target_session.session_id = None
-            outputs = _run_boot_on_runtime(use_saved_kernel=False)
+            # Each retry gets its own single-use file. The password never
+            # enters the execute_request source or the streamed wake log.
+            stage = ".epochdesk-management-" + uuid.uuid4().hex
+            with tempfile.TemporaryDirectory() as directory:
+                password_file = os.path.join(directory, "management")
+                with open(password_file, "w", encoding="ascii") as stream:
+                    stream.write(password)
+                contents.upload(password_file, "content/" + stage)
+            code = (
+                "ADMIN_STAGE = " + repr("/content/" + stage) + "\n"
+                + "INITIAL_IDLE_MINUTES = " + repr(initial_idle_minutes) + "\n"
+                + "REMOTE_COST_GUARD_ENABLED = " + repr(cost_guard_enabled) + "\n"
+                + "REMOTE_SESSION_CU_CAP = " + repr(session_cu_cap) + "\n"
+                + "REMOTE_BALANCE_FLOOR_CU = " + repr(balance_floor_cu) + "\n"
+                + "REMOTE_INITIAL_BALANCE_CU = " + repr(initial_balance_cu) + "\n"
+                + "REMOTE_MAX_UPTIME_MINUTES = " + repr(max_uptime_minutes) + "\n"
+                + boot_code
+            )
+            return rt.execute_code(code, allow_stdin=False, timeout=240)
+        finally:
+            try:
+                rt.stop()
+            except Exception:
+                pass
 
-        for out in outputs:
-            if "text" in out:
-                for line in out["text"].splitlines():
-                    print(line, flush=True)
-            elif out.get("output_type") == "error":
-                print("WAKE_ERROR: " + out.get("evalue", "Execution error"), flush=True)
+    def _is_timeout_exc(exc: BaseException) -> bool:
+        if isinstance(
+            exc,
+            (TimeoutError, socket.timeout, requests.exceptions.Timeout, websocket.WebSocketTimeoutException),
+        ):
+            return True
+        low_msg = str(exc).lower()
+        return "timeout" in low_msg or "timed out" in low_msg
 
-    except Exception as e:
-        print(f"WAKE_ERROR: {str(e)}", flush=True)
+    had_saved_kernel = bool(target_session.kernel_id)
+    try:
+        outputs = _run_boot_on_runtime(use_saved_kernel=True)
+    except Exception as boot_err:
+        if not had_saved_kernel or _is_timeout_exc(boot_err):
+            raise
+        target_session.kernel_id = None
+        target_session.session_id = None
+        outputs = _run_boot_on_runtime(use_saved_kernel=False)
+
+    found_url = ""
+    last_error = ""
+    for out in outputs or []:
+        if "text" in out:
+            for line in out["text"].splitlines():
+                print(line, flush=True)
+                if line.startswith("WAKE_URL:"):
+                    found_url = line[len("WAKE_URL:"):].strip()
+                elif line.startswith("WAKE_ERROR:"):
+                    last_error = line[len("WAKE_ERROR:"):].strip()
+        elif out.get("output_type") == "error":
+            err_msg = str(out.get("evalue", "Execution error"))
+            last_error = err_msg
+            print("WAKE_ERROR: " + err_msg, flush=True)
+
+    if not found_url and not last_error:
+        last_error = "云端部署未返回隧道地址，请重试"
+        print("WAKE_ERROR: " + last_error, flush=True)
+
+    return {
+        "ok": bool(found_url) and not last_error,
+        "url": found_url,
+        "error": last_error or ("" if found_url else "未获取到服务端链接"),
+    }
 
 
 _BARE_GUARD_CODE = r"""
@@ -1835,6 +1949,187 @@ print("BARE_GUARD_ACTIVE", flush=True)
 """
 
 
+def _setup_bare_guard_on_session(
+    target_session: SessionState,
+    cost_guard_enabled: bool,
+    session_cu_cap: float,
+    balance_floor_cu: float,
+    initial_balance_cu: float,
+    max_uptime_minutes: int,
+) -> dict:
+    """在裸机 Colab 会话的内核里启动 Cost Guard 线程并上传 research_sdk.py。"""
+    try:
+        rate = round(float(state.client.get_consumption_user_info().consumption_rate_hourly), 3)
+    except Exception:
+        rate = 0.0
+    eff_cap = float(session_cu_cap) if cost_guard_enabled else 0.0
+    eff_floor = float(balance_floor_cu) if cost_guard_enabled else 0.0
+    eff_max_min = int(max_uptime_minutes) if cost_guard_enabled else 0
+    guard_vars = (
+        f"GUARD_RATE = {rate!r}\nGUARD_CAP = {eff_cap!r}\n"
+        f"GUARD_FLOOR = {eff_floor!r}\nGUARD_INITIAL_BALANCE = {initial_balance_cu!r}\n"
+        f"GUARD_MAX_MINUTES = {eff_max_min!r}\n"
+    )
+    def _on_kid(kid):
+        target_session.kernel_id = kid
+        with _quiet_colab_cli():
+            state.store.add(target_session)
+
+    def _on_sid(sid):
+        target_session.session_id = sid
+        with _quiet_colab_cli():
+            state.store.add(target_session)
+
+    with _quiet_colab_cli():
+        rt = ColabRuntime(
+            target_session.url,
+            target_session.token,
+            session_name=target_session.name,
+            history=state.history,
+            kernel_id=target_session.kernel_id,
+            session_id=target_session.session_id,
+            on_kernel_started=_on_kid,
+            on_session_started=_on_sid,
+        )
+        try:
+            outputs = rt.execute_code(guard_vars + _BARE_GUARD_CODE, allow_stdin=False, timeout=60)
+        finally:
+            try:
+                rt.stop()
+            except Exception:
+                pass
+    guard_ok = any("BARE_GUARD_ACTIVE" in (o.get("text") or "") for o in (outputs or []))
+    error_outputs = [o for o in (outputs or []) if o.get("output_type") == "error"]
+    if error_outputs or not guard_ok:
+        err_msg = (
+            _extract_colab_error(outputs or [], "Bare Cost Guard execution error")
+            if error_outputs
+            else "Bare Cost Guard 未确认启动 (missing BARE_GUARD_ACTIVE)"
+        )
+        print(f"WAKE_ERROR: {err_msg}", flush=True)
+        return {
+            "ok": False,
+            "guard_active": False,
+            "error": err_msg,
+        }
+    sdk_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "research_sdk.py")
+    if os.path.isfile(sdk_path):
+        ContentsClient(target_session).upload(sdk_path, "content/research/research_sdk.py")
+    return {
+        "ok": True,
+        "session": target_session.name,
+        "gpu": target_session.accelerator,
+        "accelerator": target_session.accelerator,
+        "burn_rate_hourly": rate,
+        "balance_cu": initial_balance_cu,
+        "guard": {
+            "active": guard_ok,
+            "session_cu_cap": eff_cap,
+            "balance_floor_cu": eff_floor,
+            "max_uptime_minutes": eff_max_min,
+        },
+        "workdir": "/content/research",
+        "next": "colab_bridge.py exec --command '<cmd>' 运行命令；stop_all 释放实例",
+    }
+
+
+def cmd_wake(
+    gpu_type: str,
+    app_py_path: str,
+    fallback_gpus: str = "",
+    retry_rounds: int = 1,
+    retry_delay: float = 15.0,
+    session_cu_cap: float = 0.0,
+    balance_floor_cu: float = 0.0,
+    max_uptime_minutes: int = 0,
+):
+    """
+    无浏览器一键唤醒 Colab GPU 并自动部署 EpochDesk 多模型服务端：
+    1. 支持按 GPU 优先级链自动回退与多轮排队重试（例如 G4 → A100 → L4）
+    2. 全量云端分配对账：遍历账号下全部云端 assignments（含未在本地登记的孤儿实例），优先复用同型号或链内健康实例，
+       并彻底释放异构/残留孤儿实例且等待配额归零，杜绝孤儿机器占满 G4/H100 单实例配额导致 503/412
+    3. 同步远端 Runtime 侧双保险 Cost Guard（单次 CU 上限 + 余额底线 + 最大运行时长）
+    4. 等待容器 Jupyter 端点 (/api/kernels) TLS/HTTP 握手就绪，规避 SSLEOFError
+    5. 上传本地最新 app.py 到 /content/app.py
+    6. 在远端内核安装依赖并后台拉起 app.py，提取 https://xxxx.gradio.live 隧道链接返回给 Mac 客户端
+    """
+    if not _has_valid_token():
+        print("WAKE_ERROR: 尚未授权登录 Google 账号，请先点击「🔑 绑定账号」", flush=True)
+        return
+
+    import getpass
+    password = os.environ.pop("EPOCHDESK_ADMIN_PASSWORD", "")
+    raw_idle_min = os.environ.get("EPOCHDESK_IDLE_TIMEOUT_MINUTES", "").strip()
+    try:
+        initial_idle_minutes = int(raw_idle_min) if raw_idle_min != "" else None
+    except ValueError:
+        initial_idle_minutes = None
+    cost_guard_enabled = os.environ.get("EPOCHDESK_COST_GUARD_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")
+    if session_cu_cap <= 0:
+        try:
+            session_cu_cap = max(0.0, float(os.environ.get("EPOCHDESK_SESSION_CU_CAP", "0") or 0))
+        except ValueError:
+            session_cu_cap = 0.0
+    if balance_floor_cu <= 0:
+        try:
+            balance_floor_cu = max(0.0, float(os.environ.get("EPOCHDESK_BALANCE_FLOOR_CU", "0") or 0))
+        except ValueError:
+            balance_floor_cu = 0.0
+    if max_uptime_minutes <= 0:
+        try:
+            max_uptime_minutes = max(0, int(os.environ.get("EPOCHDESK_MAX_UPTIME_MINUTES", "0") or 0))
+        except ValueError:
+            max_uptime_minutes = 0
+    if not fallback_gpus:
+        fallback_gpus = os.environ.get("EPOCHDESK_FALLBACK_GPUS", "").strip()
+    if retry_rounds <= 1:
+        raw_rounds = os.environ.get("EPOCHDESK_RETRY_ROUNDS", "").strip()
+        if raw_rounds.isdigit():
+            retry_rounds = max(1, int(raw_rounds))
+    if retry_delay == 15.0:
+        raw_delay = os.environ.get("EPOCHDESK_RETRY_DELAY", "").strip()
+        try:
+            if raw_delay:
+                retry_delay = float(raw_delay)
+        except ValueError:
+            pass
+    if not password and sys.stdin.isatty():
+        password = getpass.getpass("Management password (24+ URL-safe characters): ")
+    if not password:
+        print("WAKE_ERROR: Set a management password before deploying", flush=True)
+        return
+
+    initial_balance_cu: float = -1.0
+    try:
+        pre_info = state.client.get_consumption_user_info()
+        initial_balance_cu = round(float(pre_info.paid_compute_units_balance), 2)
+        if cost_guard_enabled and balance_floor_cu > 0 and initial_balance_cu <= balance_floor_cu:
+            print(
+                f"WAKE_ERROR: 触发余额底线保护：当前余额 {initial_balance_cu:.2f} CU <= 底线 {balance_floor_cu:.1f} CU，已拒绝分配新实例。",
+                flush=True,
+            )
+            return
+    except Exception:
+        pass
+
+    try:
+        target_session = _acquire_target_session(gpu_type, fallback_gpus, retry_rounds, retry_delay)
+        print(f"WAKE_GPU:{target_session.accelerator}", flush=True)
+        _deploy_app_on_session(
+            target_session,
+            app_py_path,
+            password,
+            initial_idle_minutes,
+            cost_guard_enabled,
+            session_cu_cap,
+            balance_floor_cu,
+            initial_balance_cu,
+            max_uptime_minutes,
+        )
+    except Exception as e:
+        print(f"WAKE_ERROR: {str(e)}", flush=True)
+
+
 def cmd_wake_bare(
     gpu_type: str,
     fallback_gpus: str = "",
@@ -1849,10 +2144,11 @@ def cmd_wake_bare(
     if not _has_valid_token():
         print(json.dumps({"ok": False, "error": "not_logged_in", "hint": "先运行 colab_bridge.py auth_url 完成 Google 登录"}))
         return
+    cost_guard_enabled = os.environ.get("EPOCHDESK_COST_GUARD_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")
     try:
         info = state.client.get_consumption_user_info()
         initial_balance = round(float(info.paid_compute_units_balance), 2)
-        if balance_floor_cu > 0 and initial_balance <= balance_floor_cu:
+        if cost_guard_enabled and balance_floor_cu > 0 and initial_balance <= balance_floor_cu:
             print(json.dumps({
                 "ok": False,
                 "error": "balance_floor",
@@ -1861,42 +2157,516 @@ def cmd_wake_bare(
             return
         with contextlib.redirect_stdout(sys.stderr):
             session = _acquire_target_session(gpu_type, fallback_gpus, retry_rounds, retry_delay)
-        rate = round(float(state.client.get_consumption_user_info().consumption_rate_hourly), 3)
-        guard_vars = (
-            f"GUARD_RATE = {rate!r}\nGUARD_CAP = {float(session_cu_cap)!r}\n"
-            f"GUARD_FLOOR = {float(balance_floor_cu)!r}\nGUARD_INITIAL_BALANCE = {initial_balance!r}\n"
-            f"GUARD_MAX_MINUTES = {int(max_uptime_minutes)!r}\n"
-        )
-        with _quiet_colab_cli():
-            rt = ColabRuntime(session.url, session.token, session_name=session.name, history=state.history)
-            try:
-                outputs = rt.execute_code(guard_vars + _BARE_GUARD_CODE, allow_stdin=False, timeout=60)
-            finally:
-                try:
-                    rt.stop()
-                except Exception:
-                    pass
-        guard_ok = any("BARE_GUARD_ACTIVE" in (o.get("text") or "") for o in outputs)
-        sdk_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "research_sdk.py")
-        if os.path.isfile(sdk_path):
-            ContentsClient(session).upload(sdk_path, "content/research/research_sdk.py")
-        print(json.dumps({
-            "ok": True,
-            "session": session.name,
-            "accelerator": session.accelerator,
-            "burn_rate_hourly": rate,
-            "balance_cu": initial_balance,
-            "guard": {
-                "active": guard_ok,
-                "session_cu_cap": session_cu_cap,
-                "balance_floor_cu": balance_floor_cu,
-                "max_uptime_minutes": max_uptime_minutes,
-            },
-            "workdir": "/content/research",
-            "next": "colab_bridge.py exec --command '<cmd>' 运行命令；stop_all 释放实例",
-        }, ensure_ascii=False))
+            bare_payload = _setup_bare_guard_on_session(
+                session,
+                cost_guard_enabled,
+                session_cu_cap,
+                balance_floor_cu,
+                initial_balance,
+                max_uptime_minutes,
+            )
+        print(json.dumps(bare_payload, ensure_ascii=False))
     except Exception as e:
         print(json.dumps({"ok": False, "error": str(e), "hint": "换一个机型（--gpu L4 / A100）或稍后重试"}, ensure_ascii=False))
+
+
+def _emit_queue_status(
+    *,
+    gpu: str,
+    state: str,
+    attempt: int = 0,
+    elapsed_sec: float = 0.0,
+    max_wait_sec: float = 0.0,
+    interval_sec: float = 30.0,
+    next_retry_in_sec: float = 0.0,
+    blocked_by_412: bool = False,
+    existing_sessions: list[dict] | None = None,
+    last_http_status: int | None = None,
+    last_error: str = "",
+    release_existing: bool = False,
+    deploy_mode: str = "app",
+) -> dict:
+    payload = {
+        "gpu": str(gpu or "").upper(),
+        "state": state,
+        "attempt": int(attempt),
+        "elapsed_sec": max(0, int(round(float(elapsed_sec)))),
+        "max_wait_sec": max(0, int(round(float(max_wait_sec)))),
+        "interval_sec": max(0, int(round(float(interval_sec)))),
+        "next_retry_in_sec": max(0, int(round(float(next_retry_in_sec)))),
+        "blocked_by_412": bool(blocked_by_412),
+        "existing_sessions": list(existing_sessions or []),
+        "last_http_status": int(last_http_status) if last_http_status is not None else None,
+        "last_error": str(last_error or ""),
+        "release_existing": bool(release_existing),
+        "deploy_mode": str(deploy_mode or "app"),
+    }
+    print("QUEUE_STATUS:" + json.dumps(payload, ensure_ascii=False, separators=(",", ":")), flush=True)
+    return payload
+
+
+def cmd_queue(
+    gpu_type: str,
+    interval: float = 30.0,
+    max_wait: float = 60.0,
+    release_existing: bool = False,
+    deploy_mode: str = "app",
+    session_cu_cap: float = 0.0,
+    balance_floor_cu: float = 0.0,
+    max_uptime_minutes: int = 0,
+    app_py_path: str = "",
+    stop_event: threading.Event | None = None,
+):
+    """
+    单机型严格排队模式：
+    - 只申请指定的单个 --gpu，绝不自动降级到其他机型；
+    - 默认 --release-existing=False，绝不擅自杀死已在运行的其他 GPU 实例；
+    - 遇 HTTP 412 并发受限时上报 blocked_by_412 + existing_sessions 并持续定时重试；
+    - 遇 HTTP 503/504/429/网络波动时持续定时重试，直至拿到机器、超时或收到 SIGTERM/SIGINT 取消；
+    - 拿到目标机型后复用统一部署流程（app 或 bare 模式）。
+    """
+    eff_mode = (deploy_mode or "app").strip().lower()
+    if eff_mode not in ("app", "bare"):
+        eff_mode = "app"
+    eff_app_py = app_py_path or os.path.join(os.path.dirname(os.path.abspath(__file__)), "app.py")
+    interval_sec = max(10.0, min(600.0, float(interval if interval is not None else 30.0)))
+    max_wait_min = max(0.0, float(max_wait if max_wait is not None else 60.0))
+    max_wait_sec = max_wait_min * 60.0
+    start_ts = time.monotonic()
+
+    raw_gpu_key = (gpu_type or "").strip().lower()
+    canonical_gpu = raw_gpu_key.upper() if raw_gpu_key else ""
+    ev = stop_event if stop_event is not None else threading.Event()
+
+    def _emit_status(
+        *,
+        st: str,
+        attempt: int = 0,
+        next_retry_in_sec: float = 0.0,
+        blocked_by_412: bool = False,
+        existing_sessions: list[dict] | None = None,
+        last_http_status: int | None = None,
+        last_error: str = "",
+    ):
+        return _emit_queue_status(
+            gpu=canonical_gpu or str(gpu_type or "").upper(),
+            state=st,
+            attempt=attempt,
+            elapsed_sec=time.monotonic() - start_ts,
+            max_wait_sec=max_wait_sec,
+            interval_sec=interval_sec,
+            next_retry_in_sec=next_retry_in_sec,
+            blocked_by_412=blocked_by_412,
+            existing_sessions=existing_sessions,
+            last_http_status=last_http_status,
+            last_error=last_error,
+            release_existing=release_existing,
+            deploy_mode=eff_mode,
+        )
+
+    if raw_gpu_key not in GPU_ACCEL_MAP:
+        err_msg = f"不支持的 GPU 型号: {gpu_type}"
+        _emit_status(st="error", last_error=err_msg)
+        print(f"WAKE_ERROR: {err_msg}", flush=True)
+        return
+
+    requested_accel = GPU_ACCEL_MAP[raw_gpu_key]
+    gpu_desc = _gpu_display_label(requested_accel)
+
+    prev_handlers: dict[int, object] = {}
+    if threading.current_thread() is threading.main_thread():
+        def _handle_sig(_signum, _frame):
+            ev.set()
+
+        for sig_name in ("SIGTERM", "SIGINT"):
+            sig_obj = getattr(signal, sig_name, None)
+            if sig_obj is not None:
+                try:
+                    prev_handlers[sig_obj] = signal.getsignal(sig_obj)
+                    signal.signal(sig_obj, _handle_sig)
+                except Exception:
+                    pass
+
+    try:
+        import getpass
+
+        raw_idle_min = os.environ.get("EPOCHDESK_IDLE_TIMEOUT_MINUTES", "").strip()
+        try:
+            initial_idle_minutes = int(raw_idle_min) if raw_idle_min != "" else None
+        except ValueError:
+            initial_idle_minutes = None
+        cost_guard_enabled = os.environ.get("EPOCHDESK_COST_GUARD_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")
+        if session_cu_cap <= 0:
+            try:
+                session_cu_cap = max(0.0, float(os.environ.get("EPOCHDESK_SESSION_CU_CAP", "0") or 0))
+            except ValueError:
+                session_cu_cap = 0.0
+        if balance_floor_cu <= 0:
+            try:
+                balance_floor_cu = max(0.0, float(os.environ.get("EPOCHDESK_BALANCE_FLOOR_CU", "0") or 0))
+            except ValueError:
+                balance_floor_cu = 0.0
+        if max_uptime_minutes <= 0:
+            try:
+                max_uptime_minutes = max(0, int(os.environ.get("EPOCHDESK_MAX_UPTIME_MINUTES", "0") or 0))
+            except ValueError:
+                max_uptime_minutes = 0
+
+        password = ""
+        if eff_mode == "app":
+            password = os.environ.pop("EPOCHDESK_ADMIN_PASSWORD", "")
+            if not password and sys.stdin.isatty():
+                password = getpass.getpass("Management password (24+ URL-safe characters): ")
+            if not password:
+                err_msg = "Set a management password before deploying"
+                _emit_status(st="error", last_error=err_msg)
+                print(f"WAKE_ERROR: {err_msg}", flush=True)
+                return
+
+        if not _has_valid_token():
+            err_msg = "尚未授权登录 Google 账号，请先点击「🔑 绑定账号」"
+            _emit_status(st="error", last_error=err_msg)
+            print(f"WAKE_ERROR: {err_msg}", flush=True)
+            return
+
+        initial_balance_cu: float = -1.0
+        try:
+            pre_info = state.client.get_consumption_user_info()
+            initial_balance_cu = round(float(pre_info.paid_compute_units_balance), 2)
+            if cost_guard_enabled and balance_floor_cu > 0 and initial_balance_cu <= balance_floor_cu:
+                err_msg = (
+                    f"触发余额底线保护：当前余额 {initial_balance_cu:.2f} CU <= 底线 {balance_floor_cu:.1f} CU，"
+                    f"已拒绝分配新实例。"
+                )
+                _emit_status(st="error", last_error=err_msg)
+                print(f"WAKE_ERROR: {err_msg}", flush=True)
+                return
+        except Exception:
+            pass
+
+        attempt = 0
+
+        def _cleanup_fresh_session_on_cancel(fresh_session: SessionState):
+            ep = getattr(fresh_session, "endpoint", None)
+            if ep:
+                _unassign_endpoints_and_wait_quota_release([ep], wait_s=5.0)
+            if getattr(fresh_session, "name", None):
+                with _quiet_colab_cli():
+                    state.prune_session(fresh_session.name)
+            print("WAKE_LOG: 🧹 排队已取消，已自动释放刚分配的新实例以防误扣费", flush=True)
+            _emit_status(st="cancelled", attempt=attempt, last_error="排队已取消")
+
+        def _deploy_and_finish(target_session: SessionState, *, newly_allocated: bool = False):
+            print(f"WAKE_GPU:{target_session.accelerator}", flush=True)
+            _emit_status(st="acquired", attempt=attempt)
+            if ev.is_set():
+                if newly_allocated:
+                    _cleanup_fresh_session_on_cancel(target_session)
+                else:
+                    _emit_status(st="cancelled", attempt=attempt, last_error="排队已取消")
+                return
+            _emit_status(st="deploying", attempt=attempt)
+            try:
+                if eff_mode == "app":
+                    res = _deploy_app_on_session(
+                        target_session,
+                        eff_app_py,
+                        password,
+                        initial_idle_minutes,
+                        cost_guard_enabled,
+                        session_cu_cap,
+                        balance_floor_cu,
+                        initial_balance_cu,
+                        max_uptime_minutes,
+                    )
+                    if res.get("ok"):
+                        _emit_status(st="ready", attempt=attempt)
+                    else:
+                        _emit_status(st="error", attempt=attempt, last_error=res.get("error") or "部署失败")
+                else:
+                    bare_info = _setup_bare_guard_on_session(
+                        target_session,
+                        cost_guard_enabled,
+                        session_cu_cap,
+                        balance_floor_cu,
+                        initial_balance_cu,
+                        max_uptime_minutes,
+                    )
+                    if bare_info.get("ok"):
+                        print("WAKE_BARE_READY:" + json.dumps(bare_info, ensure_ascii=False), flush=True)
+                        _emit_status(st="ready", attempt=attempt)
+                    else:
+                        _emit_status(
+                            st="error",
+                            attempt=attempt,
+                            last_error=str(bare_info.get("error") or "裸机 Cost Guard 初始化失败"),
+                        )
+            except Exception as deploy_err:
+                _emit_status(st="error", attempt=attempt, last_error=str(deploy_err))
+                print(f"WAKE_ERROR: {deploy_err}", flush=True)
+
+        # Step 2: 对账已有云端实例
+        session_name = "epochdesk"
+        local_sessions, assignments = _safe_sync_sessions()
+        ep_to_local = {
+            s.endpoint: s for s in local_sessions.values() if getattr(s, "endpoint", None)
+        }
+        preferred_local = (
+            local_sessions.get(session_name)
+            or (list(local_sessions.values())[0] if local_sessions else None)
+        )
+        if preferred_local and getattr(preferred_local, "name", None):
+            session_name = preferred_local.name
+
+        matching_assignments = [a for a in assignments if a.accelerator == requested_accel]
+        non_matching_assignments = [a for a in assignments if a.accelerator != requested_accel]
+        dead_matching_eps: list[str] = []
+        adopted_session: SessionState | None = None
+
+        for a in matching_assignments:
+            if ev.is_set():
+                _emit_status(st="cancelled", attempt=attempt, last_error="排队已取消")
+                return
+            existing_local = ep_to_local.get(a.endpoint)
+            candidate = _session_from_listed_assignment(a, session_name=session_name, existing=existing_local)
+            print(
+                f"WAKE_LOG: ♻️ 正在检查已有目标实例 [{candidate.name}] ({a.accelerator.value}) 连通性...",
+                flush=True,
+            )
+            if _wait_for_runtime_ready(candidate, timeout_s=18, stop_event=ev):
+                adopted_session = candidate
+                with _quiet_colab_cli():
+                    state.store.add(adopted_session)
+                break
+            if ev.is_set():
+                _emit_status(st="cancelled", attempt=attempt, last_error="排队已取消")
+                return
+            print(f"WAKE_LOG: ⚠️ 旧实例 ({a.endpoint[:18]}...) 已失效，准备继续排队...", flush=True)
+            dead_matching_eps.append(a.endpoint)
+
+        if adopted_session is not None:
+            attempt = 1
+            if release_existing:
+                extra_eps = list(dead_matching_eps)
+                for a in assignments:
+                    if getattr(a, "endpoint", None) and a.endpoint != adopted_session.endpoint:
+                        extra_eps.append(a.endpoint)
+                for s in list(local_sessions.values()):
+                    if getattr(s, "endpoint", None) and s.endpoint != adopted_session.endpoint:
+                        extra_eps.append(s.endpoint)
+                    if s.name != adopted_session.name:
+                        with _quiet_colab_cli():
+                            state.prune_session(s.name)
+                if extra_eps:
+                    _unassign_endpoints_and_wait_quota_release(extra_eps, wait_s=5.0)
+            _deploy_and_finish(adopted_session, newly_allocated=False)
+            return
+
+        if release_existing:
+            release_eps = list(dead_matching_eps) + [
+                a.endpoint for a in non_matching_assignments if getattr(a, "endpoint", None)
+            ]
+            for s in list(local_sessions.values()):
+                if getattr(s, "endpoint", None):
+                    release_eps.append(s.endpoint)
+                with _quiet_colab_cli():
+                    state.prune_session(s.name)
+            if release_eps:
+                old_labels = sorted({a.accelerator.value for a in non_matching_assignments} | (
+                    {requested_accel.value} if dead_matching_eps else set()
+                ))
+                label_str = " / ".join(old_labels) if old_labels else "旧实例"
+                print(
+                    f"WAKE_LOG: 🧹 已开启释放已有实例选项，正在释放 [{label_str}] 并等待配额就绪后排队 [{canonical_gpu}]...",
+                    flush=True,
+                )
+                _unassign_endpoints_and_wait_quota_release(release_eps, wait_s=8.0)
+        elif non_matching_assignments:
+            existing_summary = _summarize_assignments(assignments, local_sessions)
+            running_desc = ", ".join(
+                f"{item['accelerator']}({item['endpoint'][:12]})" for item in existing_summary
+            )
+            print(
+                f"WAKE_LOG: ℹ️ 检测到账号已有运行中实例 [{running_desc}]，默认保护不释放，将直接排队申请 [{canonical_gpu}]...",
+                flush=True,
+            )
+
+        # Step 3: 单机型严格排队循环
+        wait_label = f"最长等待 {max_wait_min:g} 分钟" if max_wait_sec > 0 else "无等待上限"
+        print(
+            f"WAKE_LOG: ⏳ 启动单机型严格排队 [{gpu_desc}]（间隔 {interval_sec:.0f}s，{wait_label}，绝不降级其他机型）",
+            flush=True,
+        )
+
+        last_http_status: int | None = None
+        last_error: str = ""
+        blocked_by_412 = False
+        existing_sessions: list[dict] = []
+
+        while not ev.is_set():
+            elapsed = time.monotonic() - start_ts
+            if max_wait_sec > 0 and elapsed >= max_wait_sec:
+                timeout_msg = f"单机型排队超时：已等待 {int(round(elapsed))} 秒仍未分配到 {gpu_desc} 实例"
+                _emit_status(
+                    st="timeout",
+                    attempt=attempt,
+                    next_retry_in_sec=0,
+                    blocked_by_412=blocked_by_412,
+                    existing_sessions=existing_sessions,
+                    last_http_status=last_http_status,
+                    last_error=last_error or timeout_msg,
+                )
+                print(f"WAKE_ERROR: {timeout_msg}", flush=True)
+                return
+
+            attempt += 1
+            _emit_status(
+                st="queuing",
+                attempt=attempt,
+                next_retry_in_sec=0,
+                blocked_by_412=blocked_by_412,
+                existing_sessions=existing_sessions,
+                last_http_status=last_http_status,
+                last_error=last_error,
+            )
+
+            try:
+                sess = _allocate_fresh_session(
+                    session_name,
+                    canonical_gpu,
+                    max_attempts=1,
+                    allow_orphan_cleanup=release_existing,
+                    stop_event=ev,
+                    shape_start_idx=attempt - 1,
+                )
+            except _QueueCancelledError:
+                _emit_status(
+                    st="cancelled",
+                    attempt=attempt,
+                    next_retry_in_sec=0,
+                    blocked_by_412=blocked_by_412,
+                    existing_sessions=existing_sessions,
+                    last_http_status=last_http_status,
+                    last_error="排队已取消",
+                )
+                return
+            except _QuotaLimit412Error as err412:
+                last_http_status = 412
+                last_error = str(err412)
+                blocked_by_412 = True
+                existing_sessions = list(err412.existing_sessions) or _list_existing_sessions_summary()
+                _emit_status(
+                    st="blocked_412",
+                    attempt=attempt,
+                    next_retry_in_sec=interval_sec,
+                    blocked_by_412=True,
+                    existing_sessions=existing_sessions,
+                    last_http_status=412,
+                    last_error=last_error,
+                )
+                if release_existing:
+                    print(
+                        f"WAKE_LOG: ⚠️ HTTP 412 并发配额受限（第 {attempt} 次），"
+                        f"当前账号并发配额已满（可能有其他浏览器/会话占用实例），{interval_sec:.0f}s 后重试...",
+                        flush=True,
+                    )
+                else:
+                    print(
+                        f"WAKE_LOG: ⚠️ HTTP 412 并发配额受限（第 {attempt} 次），检测到 {len(existing_sessions)} 个已有实例占位，"
+                        f"默认不自动释放旧实例，{interval_sec:.0f}s 后重试...",
+                        flush=True,
+                    )
+            except _PlanIneligible400Error as err400:
+                last_http_status = 400
+                last_error = str(err400)
+                blocked_by_412 = False
+                existing_sessions = []
+                _emit_status(
+                    st="error",
+                    attempt=attempt,
+                    next_retry_in_sec=0,
+                    blocked_by_412=False,
+                    existing_sessions=[],
+                    last_http_status=400,
+                    last_error=last_error,
+                )
+                print(f"WAKE_ERROR: {last_error}", flush=True)
+                return
+            except Exception as err:
+                last_http_status = getattr(err, "http_status", None)
+                last_error = str(err)
+                blocked_by_412 = False
+                existing_sessions = []
+                _emit_status(
+                    st="queuing",
+                    attempt=attempt,
+                    next_retry_in_sec=interval_sec,
+                    blocked_by_412=False,
+                    existing_sessions=[],
+                    last_http_status=last_http_status,
+                    last_error=last_error,
+                )
+                tag = f"HTTP {last_http_status}" if last_http_status else type(err).__name__
+                print(
+                    f"WAKE_LOG: ⏳ 第 {attempt} 次申请 {canonical_gpu} 暂未分配到机器 ({tag})，{interval_sec:.0f}s 后继续排队...",
+                    flush=True,
+                )
+            else:
+                blocked_by_412 = False
+                existing_sessions = []
+                if ev.is_set():
+                    _cleanup_fresh_session_on_cancel(sess)
+                    return
+                if not _wait_for_runtime_ready(sess, timeout_s=50, stop_event=ev):
+                    if ev.is_set():
+                        _cleanup_fresh_session_on_cancel(sess)
+                        return
+                    print("WAKE_LOG: ⏳ 容器仍在初始化，继续尝试连接内核...", flush=True)
+                if ev.is_set():
+                    _cleanup_fresh_session_on_cancel(sess)
+                    return
+                _deploy_and_finish(sess, newly_allocated=True)
+                return
+
+            elapsed_after = time.monotonic() - start_ts
+            if max_wait_sec > 0:
+                remaining = max_wait_sec - elapsed_after
+                if remaining <= 0:
+                    timeout_msg = f"单机型排队超时：已等待 {int(round(elapsed_after))} 秒仍未分配到 {gpu_desc} 实例"
+                    _emit_status(
+                        st="timeout",
+                        attempt=attempt,
+                        next_retry_in_sec=0,
+                        blocked_by_412=blocked_by_412,
+                        existing_sessions=existing_sessions,
+                        last_http_status=last_http_status,
+                        last_error=last_error or timeout_msg,
+                    )
+                    print(f"WAKE_ERROR: {timeout_msg}", flush=True)
+                    return
+                sleep_s = min(interval_sec, remaining)
+            else:
+                sleep_s = interval_sec
+
+            if ev.wait(sleep_s):
+                break
+
+        if ev.is_set():
+            _emit_status(
+                st="cancelled",
+                attempt=attempt,
+                next_retry_in_sec=0,
+                blocked_by_412=blocked_by_412,
+                existing_sessions=existing_sessions,
+                last_http_status=last_http_status,
+                last_error="排队已取消",
+            )
+    finally:
+        for sig_obj, prev in prev_handlers.items():
+            try:
+                signal.signal(sig_obj, prev)
+            except Exception:
+                pass
 
 
 class _ProxyAuthExpiredError(RuntimeError):
@@ -3346,6 +4116,21 @@ def main(argv=None):
         default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "app.py"),
     )
 
+    p_queue = sub.add_parser("queue")
+    p_queue.add_argument("--gpu", type=str, required=True)
+    p_queue.add_argument("--interval", type=float, default=30.0)
+    p_queue.add_argument("--max-wait", type=float, default=60.0)
+    p_queue.add_argument("--release-existing", action="store_true", default=False)
+    p_queue.add_argument("--deploy-mode", type=str, choices=["app", "bare"], default="app")
+    p_queue.add_argument("--session-cu-cap", type=float, default=0.0)
+    p_queue.add_argument("--balance-floor-cu", type=float, default=0.0)
+    p_queue.add_argument("--max-uptime-minutes", type=int, default=0)
+    p_queue.add_argument(
+        "--app-py",
+        type=str,
+        default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "app.py"),
+    )
+
     sub.add_parser("keepalive")
     sub.add_parser("keepalive_daemon")
     sub.add_parser("stop_all")
@@ -3446,6 +4231,18 @@ def main(argv=None):
             balance_floor_cu=args.balance_floor_cu,
             max_uptime_minutes=args.max_uptime_minutes,
         )
+    elif args.cmd == "queue":
+        cmd_queue(
+            args.gpu,
+            interval=args.interval,
+            max_wait=args.max_wait,
+            release_existing=args.release_existing,
+            deploy_mode=args.deploy_mode,
+            session_cu_cap=args.session_cu_cap,
+            balance_floor_cu=args.balance_floor_cu,
+            max_uptime_minutes=args.max_uptime_minutes,
+            app_py_path=args.app_py,
+        )
     elif args.cmd == "keepalive":
         cmd_keepalive()
     elif args.cmd == "keepalive_daemon":
@@ -3490,12 +4287,28 @@ def main(argv=None):
 
 def run_cli(argv=None):
     """供独立 CLI 或打包后的 Windows exe (--bridge-cli) 子进程模式统一调用"""
+    rc = 0
     try:
         main(argv)
+    except SystemExit as se:
+        if isinstance(se.code, int):
+            rc = int(se.code)
+        elif se.code is None:
+            rc = 0
+        else:
+            print(str(se.code), file=sys.stderr)
+            rc = 1
+    except KeyboardInterrupt:
+        rc = 130
+    except Exception:
+        import traceback
+
+        traceback.print_exc(file=sys.stderr)
+        rc = 1
     finally:
         sys.stdout.flush()
         sys.stderr.flush()
-        os._exit(0)
+        os._exit(rc)
 
 
 if __name__ == "__main__":

@@ -50,6 +50,9 @@ MAX_ALERTS = 200
 OVERHEAT_HYSTERESIS_C = 5.0
 VALID_WEBHOOK_CHANNELS = ("feishu", "slack", "generic")
 VALID_BACKENDS = ("ssh", "colab")
+VALID_ALERT_LEVELS = frozenset({"info", "success", "warning", "critical"})
+VALID_ALERT_BACKENDS = ("colab", "ssh", "system")
+_FEISHU_LEVEL_COLORS = {"critical": "red", "warning": "orange", "success": "green"}
 _G4_TOKENS = ("G4", "PRO 6000", "PRO_6000", "BLACKWELL")
 
 _STATE_LOCK = threading.RLock()
@@ -1335,7 +1338,7 @@ def format_webhook_payload(alert: dict[str, Any], channel: str = "feishu") -> di
     body = str(alert.get("body") or "")
 
     if ch == "feishu":
-        color = "red" if severity == "critical" else ("orange" if severity == "warning" else "blue")
+        color = _FEISHU_LEVEL_COLORS.get(severity, "blue")
         return {
             "msg_type": "interactive",
             "card": {
@@ -1949,6 +1952,47 @@ def mark_colab_release(grace_seconds: float = 120.0) -> dict[str, Any]:
         return _build_payload(cfg, st)
 
 
+def emit_alert(
+    kind: str,
+    level: str,
+    backend: str,
+    target: str,
+    title: str,
+    body: str,
+    *,
+    meta: dict[str, Any] | None = None,
+    transport: Callable[[str, dict[str, Any], float], Any] | None = None,
+) -> dict[str, Any]:
+    eff_kind = (kind or "").strip() or "custom"
+    low_level = (level or "").strip().lower()
+    eff_level = low_level if low_level in VALID_ALERT_LEVELS else "info"
+    low_backend = (backend or "").strip().lower()
+    eff_backend = low_backend if low_backend in VALID_ALERT_BACKENDS else "system"
+    eff_target = (target or "").strip()
+    eff_title = (title or "").strip() or "EpochDesk Alert"
+    eff_body = (body or "").strip()
+    eff_meta = dict(meta) if isinstance(meta, dict) else {}
+
+    now_ts = time.time()
+    with _monitor_lock():
+        cfg = load_config()
+        st = load_state()
+        alert = _make_alert(
+            eff_kind,
+            eff_level,
+            eff_backend,
+            eff_target,
+            eff_title,
+            eff_body,
+            now_ts,
+            eff_meta,
+        )
+        st["alerts"] = ([alert] + list(st.get("alerts") or []))[:MAX_ALERTS]
+        saved_state = write_state(st)
+    _dispatch_webhooks(cfg, [alert], transport=transport)
+    return _build_payload(cfg, saved_state, new_alerts=[alert])
+
+
 def run_poll(
     *,
     colab_status: dict[str, Any] | None = None,
@@ -2171,6 +2215,15 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     p_wh.add_argument("--url", default="")
     p_wh.add_argument("--channel", default="")
 
+    p_ea = sub.add_parser("emit_alert")
+    p_ea.add_argument("--json", dest="alert_json", default="")
+    p_ea.add_argument("--kind", default="")
+    p_ea.add_argument("--level", default="info")
+    p_ea.add_argument("--backend", default="system")
+    p_ea.add_argument("--target", default="")
+    p_ea.add_argument("--title", default="")
+    p_ea.add_argument("--body", default="")
+
     return parser
 
 
@@ -2221,6 +2274,44 @@ def _cmd_test_webhook(ns: argparse.Namespace) -> int:
     return _json_out(test_webhook(url=eff_url, channel=ns.channel))
 
 
+def _load_alert_json(raw_arg: str) -> tuple[dict[str, Any] | None, str]:
+    raw_json = sys.stdin.read() if raw_arg == "-" else raw_arg
+    try:
+        parsed = json.loads(raw_json)
+    except json.JSONDecodeError as exc:
+        return None, f"Invalid alert JSON: {exc}"
+    if not isinstance(parsed, dict):
+        return None, "Alert JSON must be an object"
+    return parsed, ""
+
+
+def _cmd_emit_alert(ns: argparse.Namespace) -> int:
+    data: dict[str, Any] = {}
+    if ns.alert_json:
+        parsed, err = _load_alert_json(ns.alert_json)
+        if parsed is None:
+            return _json_out(_build_payload(load_config(), load_state(), ok=False, error=err))
+        data = parsed
+    kind = str(data.get("kind", ns.kind) or "").strip()
+    title = str(data.get("title", ns.title) or "").strip()
+    if not kind or not title:
+        return _json_out(
+            _build_payload(load_config(), load_state(), ok=False, error="emit_alert requires non-empty kind and title")
+        )
+    raw_meta = data.get("meta")
+    return _json_out(
+        emit_alert(
+            kind,
+            str(data.get("level", ns.level) or "info"),
+            str(data.get("backend", ns.backend) or "system"),
+            str(data.get("target", ns.target) or ""),
+            title,
+            str(data.get("body", ns.body) or ""),
+            meta=raw_meta if isinstance(raw_meta, dict) else None,
+        )
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     ns = _build_cli_parser().parse_args(argv)
     handlers = {
@@ -2237,6 +2328,7 @@ def main(argv: list[str] | None = None) -> int:
         "clear_alerts": lambda _a: _json_out(clear_alerts()),
         "mark_colab_release": lambda _a: _json_out(mark_colab_release()),
         "test_webhook": _cmd_test_webhook,
+        "emit_alert": _cmd_emit_alert,
     }
     return handlers[ns.subcommand](ns)
 
