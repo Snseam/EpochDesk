@@ -209,7 +209,14 @@ extension StudioViewModel {
         if let rate = decoded.burn_rate_hourly { officialBurnRate = rate }
         if let count = decoded.active_assignments {
             activeVMCount = count
+            if count > 0, !isWakingColab, !isConnected, !didSyncInitialSessionGPU,
+               let activeAccel = decoded.sessions?.first?.accelerator,
+               let canonical = Self.canonicalWakeGPUChoice(from: activeAccel) {
+                didSyncInitialSessionGPU = true
+                setIfChanged(&wakeGPUChoice, canonical)
+            }
             if count == 0 && !isConnected {
+                didSyncInitialSessionGPU = false
                 colabEnvSeq += 1
                 isProbingColabEnv = false
                 colabEnvInfo = nil
@@ -267,6 +274,7 @@ extension StudioViewModel {
         officialCUBalance = nil
         officialBurnRate = nil
         activeVMCount = 0
+        didSyncInitialSessionGPU = false
         colabServerURL = ""
         monitorActionSeq += 1
         monitorColabSnapshot = nil
@@ -308,6 +316,11 @@ extension StudioViewModel {
             officialCUBalance = decoded.paid_balance
             officialBurnRate = decoded.burn_rate_hourly
             activeVMCount = decoded.active_assignments ?? 0
+            if let activeAccel = decoded.sessions?.first?.accelerator,
+               let canonical = Self.canonicalWakeGPUChoice(from: activeAccel) {
+                didSyncInitialSessionGPU = true
+                setIfChanged(&wakeGPUChoice, canonical)
+            }
             if let bal = decoded.paid_balance {
                 totalBudgetCU = bal
             }
@@ -339,10 +352,25 @@ extension StudioViewModel {
         if line.hasPrefix("WAKE_GPU:") {
             let actualGpu = String(line.dropFirst("WAKE_GPU:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
             if !actualGpu.isEmpty {
-                self.liveConsoleLines.append(L(
-                    "已分配云端机型: \(actualGpu)",
-                    "Provisioned cloud GPU: \(actualGpu)"
-                ))
+                self.activeWakeActualGPU = actualGpu
+                if let canonical = Self.canonicalWakeGPUChoice(from: actualGpu) {
+                    self.setIfChanged(&self.wakeGPUChoice, canonical)
+                }
+                let requestedCanonical = Self.canonicalWakeGPUChoice(from: gpu) ?? gpu.uppercased()
+                let actualCanonical = Self.canonicalWakeGPUChoice(from: actualGpu) ?? actualGpu.uppercased()
+                if actualCanonical != requestedCanonical {
+                    let msg = L(
+                        "已回退并分配云端机型: \(actualGpu)（原请求 \(gpu)）",
+                        "Fell back and provisioned cloud GPU: \(actualGpu) (requested \(gpu))"
+                    )
+                    self.liveConsoleLines.append(msg)
+                    self.statusMessage = msg
+                } else {
+                    self.liveConsoleLines.append(L(
+                        "已分配云端机型: \(actualGpu)",
+                        "Provisioned cloud GPU: \(actualGpu)"
+                    ))
+                }
             }
         } else if line.hasPrefix("WAKE_URL:") {
             let url = String(line.dropFirst("WAKE_URL:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -358,9 +386,10 @@ extension StudioViewModel {
                 "成功获取云端隧道地址: \(self.maskedURLDisplay(url))",
                 "Obtained public tunnel URL: \(self.maskedURLDisplay(url))"
             ))
+            let readyGpu = self.activeWakeActualGPU.isEmpty ? gpu : self.activeWakeActualGPU
             self.statusMessage = L(
-                "云端 \(gpu) 实例已唤醒就绪，正在同步模型状态...",
-                "Cloud \(gpu) instance is ready. Syncing model status..."
+                "云端 \(readyGpu) 实例已唤醒就绪，正在同步模型状态...",
+                "Cloud \(readyGpu) instance is ready. Syncing model status..."
             )
         } else if line.hasPrefix("WAKE_ERROR:") {
             let errBody = String(line.dropFirst("WAKE_ERROR:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -386,6 +415,7 @@ extension StudioViewModel {
         stopActiveWakeProcess()
         stopKeepaliveDaemon()
         wakeObtainedURLThisRun = false
+        activeWakeActualGPU = ""
         isWakingColab = true
         statusMessage = L(
             "正在通过 Google Colab API 后台分配 \(wakeGPUChoice) 实例并部署多模型引擎...",
@@ -746,7 +776,12 @@ extension StudioViewModel {
         if !didAttemptColabEnvProbe && colabEnvInfo == nil && shouldAutoProbeEnv {
             Task { await probeColabEnvironment(force: false) }
         }
-        setIfChanged(&gpuName, stripEmoji(decoded.gpu_name ?? "Colab GPU"))
+        let nextGpuName = stripEmoji(decoded.gpu_name ?? "Colab GPU")
+        setIfChanged(&gpuName, nextGpuName)
+        if !wasConnected, let canonical = Self.canonicalWakeGPUChoice(from: nextGpuName) {
+            didSyncInitialSessionGPU = true
+            setIfChanged(&wakeGPUChoice, canonical)
+        }
         setIfChanged(&vramFreeGB, decoded.vram_free_gb ?? 0.0)
         setIfChanged(&vramTotalGB, decoded.vram_total_gb ?? 0.0)
         setIfChanged(&vramUsedGB, decoded.vram_used_gb ?? 0.0)

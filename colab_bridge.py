@@ -1391,7 +1391,7 @@ def _acquire_target_session(
     retry_rounds: int = 1,
     retry_delay: float = 15.0,
 ) -> SessionState:
-    """复用账号下匹配回退链的健康实例；否则释放异构/失效实例后按回退链分配新实例。"""
+    """复用账号下匹配用户目标机型的健康实例；否则释放异构/失效实例后按回退链分配新实例。"""
     session_name = "epochdesk"
     gpu_chain = _parse_gpu_priority_chain(gpu_type, fallback_gpus)
     allowed_accels = [_resolve_gpu_accel(g) for g in gpu_chain]
@@ -1410,11 +1410,11 @@ def _acquire_target_session(
         session_name = preferred_local.name
 
     target_session: SessionState | None = None
-    matching_assignments = sorted(
-        [a for a in assignments if a.accelerator in allowed_accels],
-        key=lambda a: allowed_accels.index(a.accelerator),
-    )
-    other_assignments = [a for a in assignments if a.accelerator not in allowed_accels]
+    # 仅复用与用户当前显式选择的目标机型一致的活跃实例；
+    # 若账号上只运行着回退链里的低配卡（例如用户从 T4 切到 A100 且默认回退链含 T4），
+    # 不能直接复用旧卡，必须释放旧卡并优先尝试分配用户请求的目标机型。
+    matching_assignments = [a for a in assignments if a.accelerator == requested_accel]
+    other_assignments = [a for a in assignments if a.accelerator != requested_accel]
     dead_matching_eps: list[str] = []
 
     # 1) 优先在账号全部云端活跃分配中查找与目标/回退链匹配的最高优先级健康实例

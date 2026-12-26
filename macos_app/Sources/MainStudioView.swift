@@ -615,16 +615,21 @@ struct MainStudioView: View {
                 Button {
                     Task { await vm.wakeColabHeadless() }
                 } label: {
+                    let switchingGPU = vm.isConnected
+                        && vm.connectedCanonicalGPUChoice != nil
+                        && vm.connectedCanonicalGPUChoice != vm.wakeGPUChoice
                     HStack(spacing: 5) {
                         if vm.isWakingColab {
                             ProgressView().controlSize(.small)
                         } else {
-                            Image(systemName: "bolt.fill")
+                            Image(systemName: switchingGPU ? "arrow.triangle.2.circlepath" : "bolt.fill")
                                 .font(.caption)
                         }
                         Text(vm.isWakingColab
                              ? L("唤醒部署中...", "Deploying...")
-                             : L("唤醒实例并部署", "Wake & Deploy"))
+                             : (switchingGPU
+                                ? L("切换为 \(vm.wakeGPUChoice)", "Switch to \(vm.wakeGPUChoice)")
+                                : L("唤醒实例并部署", "Wake & Deploy")))
                             .fontWeight(.medium)
                     }
                     .frame(maxWidth: .infinity)

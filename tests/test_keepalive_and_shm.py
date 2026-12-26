@@ -334,6 +334,39 @@ class HighTierAllocationReconciliationTest(unittest.TestCase):
         self.assertEqual(set(unassigned), {"gpu-a100-hm-1", "gpu-l4-s-orphan"})
         self.assertEqual(len(unassigned), 2)
 
+    def test_acquire_does_not_reuse_fallback_gpu_when_higher_tier_requested(self):
+        from colab_cli.client import Accelerator, Shape
+
+        s_t4 = SessionState(
+            name="epochdesk",
+            token="tok_t4",
+            url="https://8080-t4.prod.r.colab.dev",
+            endpoint="gpu-t4-hm-1",
+            accelerator="T4",
+        )
+        a_t4 = _fake_assignment("gpu-t4-hm-1", Accelerator.T4, Shape.HIGH_RAM, token="tok_t4")
+        s_a100 = SessionState(
+            name="epochdesk",
+            token="tok_a100",
+            url="https://8080-a100.prod.r.colab.dev",
+            endpoint="gpu-a100-hm-1",
+            accelerator="A100",
+        )
+
+        fake_client = mock.MagicMock()
+        fake_client.list_assignments.return_value = []
+
+        with mock.patch("colab_bridge._safe_sync_sessions", return_value=({"epochdesk": s_t4}, [a_t4])), \
+             mock.patch("colab_bridge._allocate_session_with_fallback", return_value=s_a100) as m_alloc, \
+             mock.patch("colab_bridge._wait_for_runtime_ready", return_value=True), \
+             mock.patch.object(colab_bridge.state, "prune_session"), \
+             mock.patch.object(colab_bridge.state, "_client", fake_client):
+            sess = colab_bridge._acquire_target_session("A100", fallback_gpus="T4,L4", retry_rounds=2)
+
+        self.assertEqual(sess.accelerator, "A100")
+        fake_client.unassign.assert_called_once_with("gpu-t4-hm-1")
+        m_alloc.assert_called_once_with("epochdesk", ["A100", "T4", "L4"], retry_rounds=2, retry_delay=15.0)
+
 
 def _load_minimax_h3_image_helpers(tmp_root: str):
     import json

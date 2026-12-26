@@ -1032,6 +1032,14 @@ struct ColabJobResponse: Codable {
     var telemetry: LiveTelemetrySnapshot?
 }
 
+struct BridgeSessionSummary: Codable {
+    var name: String?
+    var endpoint: String?
+    var accelerator: String?
+    var variant: String?
+    var shape: String?
+}
+
 struct BridgeAuthStatusResponse: Codable {
     var ok: Bool?
     var logged_in: Bool?
@@ -1040,6 +1048,7 @@ struct BridgeAuthStatusResponse: Codable {
     var paid_balance: Double?
     var burn_rate_hourly: Double?
     var active_assignments: Int?
+    var sessions: [BridgeSessionSummary]?
     var message: String?
     var warning: String?
     var error: String?
