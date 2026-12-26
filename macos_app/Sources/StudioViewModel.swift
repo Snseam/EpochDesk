@@ -256,18 +256,51 @@ class StudioViewModel: ObservableObject {
             syncActiveBackendToLocalGateway()
         }
     }
-    @Published var gpuRetryRounds: Int = {
-        let saved = UserDefaults.standard.integer(forKey: "gpuRetryRounds")
-        return (1...5).contains(saved) ? saved : 2
-    }() {
-        didSet {
-            UserDefaults.standard.set(gpuRetryRounds, forKey: "gpuRetryRounds")
-            syncActiveBackendToLocalGateway()
-        }
-    }
     @Published var isWakingColab: Bool = false {
         didSet { syncMacOSRuntimeActivityAssertion() }
     }
+
+    // 单机型持续排队偏好（与即时唤醒缺货降级回退完全解耦）
+    @Published var colabQueueIntervalSec: Int = {
+        let saved = UserDefaults.standard.integer(forKey: "colabQueueIntervalSec")
+        return [15, 30, 60, 120].contains(saved) ? saved : 30
+    }() {
+        didSet { UserDefaults.standard.set(colabQueueIntervalSec, forKey: "colabQueueIntervalSec") }
+    }
+    @Published var colabQueueMaxWaitMinutes: Int = {
+        if UserDefaults.standard.object(forKey: "colabQueueMaxWaitMinutes") == nil { return 60 }
+        let saved = UserDefaults.standard.integer(forKey: "colabQueueMaxWaitMinutes")
+        return [0, 15, 30, 60, 120].contains(saved) ? saved : 60
+    }() {
+        didSet { UserDefaults.standard.set(colabQueueMaxWaitMinutes, forKey: "colabQueueMaxWaitMinutes") }
+    }
+    @Published var colabQueueDeployMode: String = {
+        let saved = UserDefaults.standard.string(forKey: "colabQueueDeployMode") ?? "app"
+        return ["app", "bare"].contains(saved) ? saved : "app"
+    }() {
+        didSet { UserDefaults.standard.set(colabQueueDeployMode, forKey: "colabQueueDeployMode") }
+    }
+    @Published var colabQueueReleaseExistingDefault: Bool = UserDefaults.standard.bool(forKey: "colabQueueReleaseExistingDefault") {
+        didSet { UserDefaults.standard.set(colabQueueReleaseExistingDefault, forKey: "colabQueueReleaseExistingDefault") }
+    }
+
+    // 单机型持续排队实时状态
+    @Published var isQueuingColab: Bool = false {
+        didSet { syncMacOSRuntimeActivityAssertion() }
+    }
+    @Published var colabQueueTargetGPU: String = ""
+    @Published var colabQueueActiveDeployMode: String = "app"
+    @Published var colabQueueState: String = ""
+    @Published var colabQueueAttempt: Int = 0
+    @Published var colabQueueElapsedSec: Int = 0
+    @Published var colabQueueMaxWaitSec: Int = 0
+    @Published var colabQueueBlockedBy412: Bool = false
+    @Published var colabQueueExistingSessions: [ColabBridgeSessionItem] = []
+    @Published var colabQueueLastError: String = ""
+    @Published var colabQueueReleaseExistingActive: Bool = false
+    @Published var showColabQueueConfirm: Bool = false
+    @Published var pendingQueueTargetGPU: String = ""
+    @Published var pendingQueueReleaseExisting: Bool = false
 
     // 远端 GPU 与多模型驻留状态
     @Published var isConnected: Bool = false {
@@ -933,7 +966,26 @@ class StudioViewModel: ObservableObject {
     // macOS 防 App Nap 休眠断言与常驻外部 Runtime Proxy 保活守护进程状态
     var runtimeActivityToken: NSObjectProtocol? = nil
     var activeWakeProcess: Process? = nil
+    var activeWakeAbortFlag: ProcessAbortFlag? = nil
     var wakeObtainedURLThisRun: Bool = false
+    var wakeCancelledByUser: Bool = false
+    var wakeCancelWasSilent: Bool = false
+    var wakeTimedOutThisRun: Bool = false
+    var activeWakeRunID: UUID? = nil
+    var activeQueueProcess: Process? = nil
+    var activeQueueAbortFlag: ProcessAbortFlag? = nil
+    var colabQueueElapsedTimer: Timer? = nil
+    var colabQueueStartedAt: Date? = nil
+    var activeQueueRunID: UUID? = nil
+    var queueCancelledByUser: Bool = false
+    var queueCancelWasSilent: Bool = false
+    var didNotifyQueue412ThisRun: Bool = false
+    var didNotifyQueueAcquiredThisRun: Bool = false
+    var didNotifyQueueReadyThisRun: Bool = false
+    var didNotifyQueueTimeoutThisRun: Bool = false
+    var didNotifyQueueErrorThisRun: Bool = false
+    var queueObtainedURLThisRun: Bool = false
+    var queueBareReadyThisRun: Bool = false
     var keepaliveDaemonProcess: Process? = nil
     var keepaliveDaemonStdinPipe: Pipe? = nil
     var keepaliveDaemonStdoutPipe: Pipe? = nil
@@ -947,7 +999,7 @@ class StudioViewModel: ObservableObject {
     var appTerminateObserver: NSObjectProtocol? = nil
 
     func syncMacOSRuntimeActivityAssertion() {
-        let shouldHold = isConnected || isWakingColab || isGenerating || isDownloadingWeights || isLoadingModel
+        let shouldHold = isConnected || isWakingColab || isQueuingColab || isGenerating || isDownloadingWeights || isLoadingModel
         if shouldHold {
             if runtimeActivityToken == nil {
                 runtimeActivityToken = ProcessInfo.processInfo.beginActivity(
@@ -1118,7 +1170,10 @@ class StudioViewModel: ObservableObject {
         ramHistoryPct = []
         diskHistoryPct = []
         lastTelemetrySampleDate = .distantPast
+        uptimeSeconds = 0
+        idleRemainingSeconds = -1
         cuBurnRatePerHour = 0.0
+        sessionCUUsed = 0.0
         loadedContextLengthTokens = 0
         remoteContextSynced = false
         remoteIdleSynced = false
@@ -1219,7 +1274,8 @@ class StudioViewModel: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.flushPendingHubTokenSaves()
-                self?.stopActiveWakeProcess()
+                self?.cancelColabWake(silent: true)
+                self?.cancelColabGPUQueue(silent: true)
                 self?.stopKeepaliveDaemon()
                 self?.stopMachineMonitorPolling()
             }
@@ -1380,6 +1436,34 @@ class StudioViewModel: ObservableObject {
         return String(format: "%02d:%02d:%02d", h, m, s)
     }
 
+    var colabQueueElapsedText: String {
+        let sec = max(0, colabQueueElapsedSec)
+        let h = sec / 3600
+        let m = (sec % 3600) / 60
+        let s = sec % 60
+        if h > 0 {
+            return String(format: "%02d:%02d:%02d", h, m, s)
+        }
+        return String(format: "%02d:%02d", m, s)
+    }
+
+    func colabQueueMaxWaitLabel(minutes: Int) -> String {
+        switch minutes {
+        case 0:
+            return L("不限", "Unlimited")
+        case 60:
+            return L("1 小时", "1 hour")
+        case 120:
+            return L("2 小时", "2 hours")
+        default:
+            if minutes > 0 && minutes % 60 == 0 {
+                let h = minutes / 60
+                return L("\(h) 小时", "\(h)h")
+            }
+            return L("\(minutes) 分钟", "\(minutes) min")
+        }
+    }
+
     var formattedIdleRemaining: String {
         if idleTimeoutMinutes <= 0 || idleRemainingSeconds < 0 {
             return L("已关闭自动休眠", "Auto-sleep disabled")
@@ -1403,7 +1487,29 @@ class StudioViewModel: ObservableObject {
     }
 
 
+    var shouldSuppressSilentColabStatusProbe: Bool {
+        isWakingColab || (
+            isQueuingColab && (
+                !isConnected
+                || colabQueueReleaseExistingActive
+                || ["acquired", "deploying", "ready"].contains(colabQueueState)
+                || queueObtainedURLThisRun
+                || queueBareReadyThisRun
+            )
+        )
+    }
+
+    var shouldSuppressColabKeepaliveDuringQueue: Bool {
+        isQueuingColab && (
+            colabQueueReleaseExistingActive
+            || ["acquired", "deploying", "ready"].contains(colabQueueState)
+            || queueObtainedURLThisRun
+            || queueBareReadyThisRun
+        )
+    }
+
     func checkColabStatus(silent: Bool = false) async {
+        if silent && shouldSuppressSilentColabStatusProbe { return }
         if silent && activeColabStatusChecks > 0 { return }
         activeColabStatusChecks += 1
         defer { activeColabStatusChecks = max(0, activeColabStatusChecks - 1) }
@@ -1440,6 +1546,7 @@ class StudioViewModel: ObservableObject {
             var req = try adminRequest(url)
             req.timeoutInterval = isGenerating ? 28 : (silent ? 20 : 22)
             let (data, resp) = try await adminSession.data(for: req)
+            if silent && shouldSuppressSilentColabStatusProbe { return }
             let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
 
             if statusCode == 404 {
@@ -1494,6 +1601,7 @@ class StudioViewModel: ObservableObject {
                 }
             }
         } catch {
+            if silent && shouldSuppressSilentColabStatusProbe { return }
             consecutiveStatusFailures += 1
             let failureLimit = isGenerating ? 8 : 5
             if !silent {
@@ -2176,8 +2284,9 @@ class StudioViewModel: ObservableObject {
     }
 
     func disconnectRemoteColab() async {
+        cancelColabWake(silent: true)
+        cancelColabGPUQueue(silent: true)
         await markExpectedColabRelease()
-        stopActiveWakeProcess()
         stopKeepaliveDaemon()
         stopPortForwarding()
         remoteCostGuardActive = false
@@ -2249,6 +2358,7 @@ class StudioViewModel: ObservableObject {
         lastIdleSyncAttemptAt = .distantPast
         lastContextSyncAttemptAt = .distantPast
         uptimeSeconds = 0
+        idleRemainingSeconds = -1
         cuBurnRatePerHour = 0.0
         sessionCUUsed = 0.0
         lastRecordedSessionCU = 0.0

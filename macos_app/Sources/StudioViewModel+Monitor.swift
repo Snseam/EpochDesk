@@ -343,9 +343,9 @@ extension StudioViewModel {
            cliLoggedIn,
            monitorConfig.colab.auto_wake_on_available,
            !isWakingColab,
+           !isQueuingColab,
            !isConnected {
             let gpu = rawGPU.uppercased()
-            wakeGPUChoice = gpu
             var updated = monitorConfig
             updated.colab.auto_wake_on_available = false
             monitorConfig = updated
@@ -353,13 +353,22 @@ extension StudioViewModel {
                 source: .colab,
                 level: .success,
                 message: L(
-                    "订阅的 Colab 机型 \(gpu) 检测到可用卡，自动触发一次性唤醒并关闭自动唤醒开关防止循环",
-                    "Subscribed Colab GPU \(gpu) is available — triggering one-shot auto-wake and disabling auto-wake to prevent loops"
+                    "订阅的 Colab 机型 \(gpu) 检测到可用卡，自动触发一次性唤醒（不降级）并关闭自动唤醒开关防止循环",
+                    "Subscribed Colab GPU \(gpu) is available — triggering one-shot strict auto-wake (no fallback) and disabling auto-wake to prevent loops"
                 )
             )
-            Task {
-                await saveMonitorConfig(updated)
-                await wakeColabHeadless()
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.saveMonitorConfig(updated)
+                guard self.cliLoggedIn,
+                      !self.isWakingColab,
+                      !self.isQueuingColab,
+                      !self.isConnected,
+                      !self.monitorConfig.colab.auto_wake_on_available else {
+                    return
+                }
+                self.wakeGPUChoice = gpu
+                await self.wakeColabHeadless(allowFallback: false)
             }
         }
     }
@@ -700,9 +709,43 @@ extension StudioViewModel {
     }
 
     func markExpectedColabRelease() async {
-        monitorActionSeq += 1
         _ = await enqueueMonitorMutation {
             await self.runMachineMonitorCommand(["mark_colab_release"], timeoutSec: 10)
+        }
+    }
+
+    func emitMonitorEventAlert(
+        kind: String,
+        level: String,
+        backend: String,
+        target: String,
+        title: String,
+        body: String
+    ) async {
+        monitorActionSeq += 1
+        let seq = monitorActionSeq
+        let args = [
+            "emit_alert",
+            "--kind=\(kind)",
+            "--level=\(level)",
+            "--backend=\(backend)",
+            "--target=\(target)",
+            "--title=\(title)",
+            "--body=\(body)",
+        ]
+        let out = await enqueueMonitorMutation {
+            await self.runMachineMonitorCommand(args, timeoutSec: 20)
+        }
+        guard let payload = decodeMonitorPayload(from: out), payload.ok else { return }
+        if seq == monitorActionSeq {
+            applyMonitorPayload(payload, allowConfigAndAlertOverwrite: true, dispatchNewAlertsAndActions: false)
+        } else if !payload.new_alerts.isEmpty {
+            let existingIDs = Set(monitorAlerts.map(\.id))
+            let fresh = payload.new_alerts.filter { !existingIDs.contains($0.id) }
+            if !fresh.isEmpty {
+                monitorAlerts.insert(contentsOf: fresh, at: 0)
+                setIfChanged(&monitorUnreadCount, monitorAlerts.filter { !$0.acknowledged }.count)
+            }
         }
     }
 

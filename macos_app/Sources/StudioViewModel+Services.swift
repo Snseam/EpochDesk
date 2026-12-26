@@ -3,8 +3,26 @@ import AppKit
 import AVKit
 import UniformTypeIdentifiers
 import ObjectiveC.runtime
+import Darwin
 
 // MARK: - StudioViewModel 扩展：Google OAuth 桥接、自定义 HF 模型热榜与详情、ComfyUI 与网关同步
+
+final class ProcessAbortFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var aborted = false
+
+    func markAborted() {
+        lock.lock()
+        aborted = true
+        lock.unlock()
+    }
+
+    var isAborted: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return aborted
+    }
+}
 
 final class KeepalivePipeLineBuffer: @unchecked Sendable {
     private let lock = NSLock()
@@ -263,7 +281,8 @@ extension StudioViewModel {
     }
 
     func logoutGoogleAccount() async {
-        stopActiveWakeProcess()
+        cancelColabWake(silent: true)
+        cancelColabGPUQueue(silent: true)
         stopKeepaliveDaemon()
         _ = await runBridgeCommand(["auth_logout"], installIfMissing: false)
         cliLoggedIn = false
@@ -342,10 +361,34 @@ extension StudioViewModel {
     }
 
     func stopActiveWakeProcess() {
-        if let proc = activeWakeProcess, proc.isRunning {
-            proc.terminate()
-        }
+        activeWakeAbortFlag?.markAborted()
+        guard let proc = activeWakeProcess else { return }
         activeWakeProcess = nil
+        if proc.isRunning {
+            let pid = proc.processIdentifier
+            proc.terminate()
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.5) {
+                if proc.isRunning && pid > 0 {
+                    kill(pid, SIGKILL)
+                }
+            }
+        }
+    }
+
+    func cancelColabWake(silent: Bool = false) {
+        let wasActive = isWakingColab || activeWakeProcess != nil || activeWakeRunID != nil
+        wakeCancelledByUser = true
+        wakeCancelWasSilent = silent
+        activeWakeRunID = nil
+        activeWakeAbortFlag?.markAborted()
+        activeWakeAbortFlag = nil
+        stopActiveWakeProcess()
+        isWakingColab = false
+        if !silent && wasActive {
+            let msg = L("已取消 Colab 唤醒部署。", "Cancelled Colab wake & deployment.")
+            statusMessage = msg
+            appendLocalLog(source: .colab, level: .warning, message: msg)
+        }
     }
 
     func handleWakeOutputLine(_ line: String, gpu: String, password: String) {
@@ -407,13 +450,23 @@ extension StudioViewModel {
         }
     }
 
-    func wakeColabHeadless() async {
+    func wakeColabHeadless(allowFallback: Bool = true) async {
         guard cliLoggedIn else {
             statusMessage = L("请先绑定 Google 账号后再使用免网页一键唤醒。", "Please bind your Google account before using headless 1-click wake.")
             return
         }
+        if isQueuingColab || activeQueueProcess != nil || activeQueueRunID != nil {
+            cancelColabGPUQueue(silent: true)
+        }
         stopActiveWakeProcess()
         stopKeepaliveDaemon()
+        let runID = UUID()
+        let abortFlag = ProcessAbortFlag()
+        activeWakeRunID = runID
+        activeWakeAbortFlag = abortFlag
+        wakeCancelledByUser = false
+        wakeCancelWasSilent = false
+        wakeTimedOutThisRun = false
         wakeObtainedURLThisRun = false
         activeWakeActualGPU = ""
         isWakingColab = true
@@ -430,14 +483,29 @@ extension StudioViewModel {
             )
         )
 
+        let cleanupWakeRun: () -> Void = {
+            if self.activeWakeRunID == runID {
+                self.activeWakeRunID = nil
+                if self.activeWakeAbortFlag === abortFlag {
+                    self.activeWakeAbortFlag = nil
+                }
+                self.isWakingColab = false
+            }
+        }
+
         guard let pyBin = await ensureBridgePythonBin(installIfMissing: true) else {
-            isWakingColab = false
+            cleanupWakeRun()
             return
         }
+        guard activeWakeRunID == runID, !wakeCancelledByUser, !wakeTimedOutThisRun, cliLoggedIn else {
+            cleanupWakeRun()
+            return
+        }
+
         let script = self.bridgeScript
         let gpu = self.wakeGPUChoice
-        let fallbackList = self.gpuFallbackEnabled ? self.gpuFallbackChain : ""
-        let retryRounds = self.gpuFallbackEnabled ? self.gpuRetryRounds : 1
+        let fallbackList = (allowFallback && self.gpuFallbackEnabled) ? self.gpuFallbackChain : ""
+        let retryRounds = 1
         let password = UUID().uuidString + UUID().uuidString
         let idleMin = self.idleTimeoutMinutes
         let appPy = self.appPyPath
@@ -450,7 +518,9 @@ extension StudioViewModel {
             "EPOCHDESK_IDLE_TIMEOUT_MINUTES": "\(idleMin)",
             "EPOCHDESK_COST_GUARD_ENABLED": self.costGuardEnabled ? "1" : "0",
             "EPOCHDESK_SESSION_CU_CAP": "\(effectiveCap)",
-            "EPOCHDESK_BALANCE_FLOOR_CU": "\(effectiveFloor)"
+            "EPOCHDESK_BALANCE_FLOOR_CU": "\(effectiveFloor)",
+            "EPOCHDESK_FALLBACK_GPUS": fallbackList,
+            "EPOCHDESK_RETRY_ROUNDS": "1"
         ]) { _, new in new }
         proc.arguments = [
             script, "wake",
@@ -464,46 +534,100 @@ extension StudioViewModel {
         let pipe = Pipe()
         proc.standardOutput = pipe
         proc.standardError = pipe
+        let lineBuffer = KeepalivePipeLineBuffer()
+
+        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            if data.isEmpty {
+                handle.readabilityHandler = nil
+                return
+            }
+            if abortFlag.isAborted {
+                handle.readabilityHandler = nil
+                return
+            }
+            let lines = lineBuffer.appendAndExtractLines(data)
+            guard !lines.isEmpty else { return }
+            Task { @MainActor [weak self] in
+                guard let self,
+                      self.activeWakeRunID == runID,
+                      !self.wakeTimedOutThisRun,
+                      !self.wakeCancelledByUser else { return }
+                for line in lines {
+                    self.handleWakeOutputLine(line, gpu: gpu, password: password)
+                }
+            }
+        }
+
+        guard activeWakeRunID == runID, !wakeCancelledByUser, !wakeTimedOutThisRun, cliLoggedIn else {
+            pipe.fileHandleForReading.readabilityHandler = nil
+            try? pipe.fileHandleForWriting.close()
+            try? pipe.fileHandleForReading.close()
+            cleanupWakeRun()
+            return
+        }
+
+        do {
+            try proc.run()
+        } catch {
+            pipe.fileHandleForReading.readabilityHandler = nil
+            try? pipe.fileHandleForWriting.close()
+            try? pipe.fileHandleForReading.close()
+            if activeWakeRunID == runID {
+                let errMsg = L(
+                    "启动唤醒进程失败: \(error.localizedDescription)",
+                    "Failed to launch wake process: \(error.localizedDescription)"
+                )
+                self.statusMessage = errMsg
+                self.appendLocalLog(source: .colab, level: .error, message: errMsg)
+                cleanupWakeRun()
+            }
+            return
+        }
+        try? pipe.fileHandleForWriting.close()
         self.activeWakeProcess = proc
 
-        let lineBuffer = KeepalivePipeLineBuffer()
+        let watchdogTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 360_000_000_000)
+            guard !Task.isCancelled, let self, self.activeWakeRunID == runID else { return }
+            abortFlag.markAborted()
+            self.wakeTimedOutThisRun = true
+            self.activeWakeRunID = nil
+            self.isWakingColab = false
+            self.stopActiveWakeProcess()
+            if self.activeWakeAbortFlag === abortFlag {
+                self.activeWakeAbortFlag = nil
+            }
+            let timeoutMsg = L(
+                "唤醒部署超时（超过 6 分钟未就绪），已自动终止唤醒进程并解除锁定；可重试或使用单机型持续排队。",
+                "Wake & deploy timed out after 6 minutes. Terminated process and unlocked controls; retry or use Single-GPU Queue."
+            )
+            self.appendLocalLog(source: .colab, level: .error, message: timeoutMsg)
+            self.statusMessage = timeoutMsg
+            Task { @MainActor [weak self] in
+                await self?.refreshOfficialColabAccountUsage()
+            }
+        }
 
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-                    let data = handle.availableData
-                    guard !data.isEmpty else { return }
-                    let lines = lineBuffer.appendAndExtractLines(data)
-                    guard !lines.isEmpty else { return }
-                    Task { @MainActor [weak self] in
-                        guard let self else { return }
-                        for line in lines {
-                            self.handleWakeOutputLine(line, gpu: gpu, password: password)
-                        }
-                    }
-                }
-
-                do {
-                    try proc.run()
-                    proc.waitUntilExit()
-                } catch {
-                    Task { @MainActor [weak self] in
-                        guard let self else { return }
-                        self.statusMessage = L(
-                            "启动唤醒进程失败: \(error.localizedDescription)",
-                            "Failed to launch wake process: \(error.localizedDescription)"
-                        )
-                    }
-                }
+                proc.waitUntilExit()
                 pipe.fileHandleForReading.readabilityHandler = nil
-                let tailData = pipe.fileHandleForReading.readDataToEndOfFile()
-                var finalLines = lineBuffer.appendAndExtractLines(tailData)
-                if let rem = lineBuffer.flushRemainingLine() {
-                    finalLines.append(rem)
+                var finalLines: [String] = []
+                if proc.terminationReason == .exit && !abortFlag.isAborted {
+                    let tailData = pipe.fileHandleForReading.readDataToEndOfFile()
+                    finalLines = lineBuffer.appendAndExtractLines(tailData)
+                    if let rem = lineBuffer.flushRemainingLine() {
+                        finalLines.append(rem)
+                    }
                 }
+                try? pipe.fileHandleForReading.close()
                 let capturedFinal = finalLines
                 Task { @MainActor [weak self] in
-                    if let self {
+                    if let self,
+                       self.activeWakeRunID == runID,
+                       !self.wakeCancelledByUser,
+                       !self.wakeTimedOutThisRun {
                         for line in capturedFinal {
                             self.handleWakeOutputLine(line, gpu: gpu, password: password)
                         }
@@ -513,16 +637,589 @@ extension StudioViewModel {
             }
         }
 
+        watchdogTask.cancel()
+        if activeWakeRunID != runID {
+            if self.activeWakeProcess === proc {
+                self.activeWakeProcess = nil
+            }
+            if self.activeWakeAbortFlag === abortFlag {
+                self.activeWakeAbortFlag = nil
+            }
+            if wakeCancelledByUser && !wakeCancelWasSilent && !wakeTimedOutThisRun && activeWakeRunID == nil && cliLoggedIn {
+                await refreshOfficialColabAccountUsage()
+            }
+            return
+        }
         if self.activeWakeProcess === proc {
             self.activeWakeProcess = nil
         }
-        isWakingColab = false
+        cleanupWakeRun()
+        if wakeCancelledByUser || wakeTimedOutThisRun {
+            if !wakeCancelWasSilent && !wakeTimedOutThisRun && cliLoggedIn {
+                await refreshOfficialColabAccountUsage()
+            }
+            return
+        }
         await refreshOfficialColabAccountUsage()
         if wakeObtainedURLThisRun && !colabServerURL.isEmpty {
             await checkColabStatus()
             await ensureKeepaliveDaemonRunning()
             if preferLocalSSHForward {
                 await startPortForwarding(switchServerURLToLocal: true)
+            }
+        }
+    }
+
+    // MARK: - 单机型持续监控排队（不降级，与即时唤醒缺货回退完全解耦）
+
+    func stopActiveQueueProcess() {
+        activeQueueAbortFlag?.markAborted()
+        colabQueueElapsedTimer?.invalidate()
+        colabQueueElapsedTimer = nil
+        guard let proc = activeQueueProcess else { return }
+        activeQueueProcess = nil
+        if proc.isRunning {
+            let pid = proc.processIdentifier
+            proc.terminate()
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.5) {
+                if proc.isRunning && pid > 0 {
+                    kill(pid, SIGKILL)
+                }
+            }
+        }
+    }
+
+    func requestStartColabQueue(gpu: String? = nil) {
+        guard cliLoggedIn else {
+            statusMessage = L(
+                "请先绑定 Google 账号后再使用单机型持续排队。",
+                "Please bind your Google account before starting Single-GPU Queue."
+            )
+            return
+        }
+        if !isQueuingColab {
+            colabQueueExistingSessions = []
+            colabQueueBlockedBy412 = false
+        }
+        let clean = (gpu ?? wakeGPUChoice).trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        pendingQueueTargetGPU = clean.isEmpty ? wakeGPUChoice.uppercased() : clean
+        pendingQueueReleaseExisting = colabQueueReleaseExistingDefault
+        showColabQueueConfirm = true
+        if !isConnected {
+            Task { await refreshOfficialColabAccountUsage() }
+        }
+    }
+
+    func cancelColabGPUQueue(silent: Bool = false) {
+        let wasActive = isQueuingColab || activeQueueProcess != nil || activeQueueRunID != nil
+        let target = colabQueueTargetGPU
+        queueCancelledByUser = true
+        queueCancelWasSilent = silent
+        activeQueueRunID = nil
+        activeQueueAbortFlag?.markAborted()
+        activeQueueAbortFlag = nil
+        stopActiveQueueProcess()
+        isQueuingColab = false
+        colabQueueState = wasActive ? "cancelled" : ""
+        colabQueueBlockedBy412 = false
+        colabQueueExistingSessions = []
+        colabQueueReleaseExistingActive = false
+        colabQueueStartedAt = nil
+        if !silent && wasActive {
+            let gpuTag = target.isEmpty ? wakeGPUChoice : target
+            let msg = L("已取消单机型排队（\(gpuTag)）。", "Cancelled Single-GPU Queue (\(gpuTag)).")
+            statusMessage = msg
+            appendLocalLog(source: .colab, level: .warning, message: msg)
+        }
+    }
+
+    func releaseExistingAndContinueQueue() async {
+        let target = colabQueueTargetGPU.isEmpty ? wakeGPUChoice.uppercased() : colabQueueTargetGPU.uppercased()
+        appendLocalLog(
+            source: .colab,
+            level: .warning,
+            message: L(
+                "用户确认释放其他旧实例，正在重启单机型排队（\(target)）...",
+                "User confirmed releasing existing runtime(s); restarting Single-GPU Queue for \(target)..."
+            )
+        )
+        await startColabGPUQueue(gpu: target, releaseExisting: true)
+    }
+
+    private func dispatchQueueNotification(
+        kind: String,
+        level: String,
+        gpu: String,
+        title: String,
+        body: String
+    ) {
+        if monitorConfig.notifications.macos_enabled {
+            ResearchWebViewController.postMacOSNotification(title: title, body: body)
+        }
+        if monitorConfig.notifications.in_app_toast_enabled {
+            showResearchToast("\(title) — \(body)")
+        }
+        let logLevel: LogLevel = {
+            switch level.lowercased() {
+            case "error", "critical": return .error
+            case "warning", "warn": return .warning
+            case "success", "ok": return .success
+            default: return .info
+            }
+        }()
+        appendLocalLog(source: .colab, level: logLevel, message: "[Queue · \(gpu)] \(title) — \(body)")
+        Task {
+            await self.emitMonitorEventAlert(
+                kind: kind,
+                level: level,
+                backend: "colab",
+                target: gpu,
+                title: title,
+                body: body
+            )
+        }
+    }
+
+    func handleQueueOutputLine(_ line: String, gpu: String, password: String, deployMode: String) {
+        if line.hasPrefix("QUEUE_STATUS:") {
+            let jsonStr = String(line.dropFirst("QUEUE_STATUS:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let data = jsonStr.data(using: .utf8),
+                  let payload = try? JSONDecoder().decode(ColabQueueStatusPayload.self, from: data) else {
+                return
+            }
+            let effectiveGPU = payload.gpu.isEmpty ? gpu : payload.gpu.uppercased()
+            setIfChanged(&colabQueueTargetGPU, effectiveGPU)
+            if !payload.deploy_mode.isEmpty {
+                setIfChanged(&colabQueueActiveDeployMode, payload.deploy_mode)
+            }
+            setIfChanged(&colabQueueState, payload.state)
+            setIfChanged(&colabQueueAttempt, payload.attempt)
+            if payload.elapsed_sec > colabQueueElapsedSec {
+                colabQueueElapsedSec = payload.elapsed_sec
+            }
+            setIfChanged(&colabQueueMaxWaitSec, payload.max_wait_sec)
+            let is412 = payload.blocked_by_412
+                || payload.state == "blocked_412"
+                || (payload.state == "queuing" && payload.last_http_status == 412)
+            setIfChanged(&colabQueueBlockedBy412, is412)
+            if !payload.existing_sessions.isEmpty || !is412 {
+                setIfChanged(&colabQueueExistingSessions, payload.existing_sessions)
+            }
+            setIfChanged(&colabQueueReleaseExistingActive, payload.release_existing)
+            if let lastErr = payload.last_error {
+                setIfChanged(&colabQueueLastError, stripEmoji(lastErr))
+            } else if !is412 && (payload.state == "acquired" || payload.state == "deploying" || payload.state == "ready") {
+                setIfChanged(&colabQueueLastError, "")
+            }
+
+            if is412 && !didNotifyQueue412ThisRun {
+                didNotifyQueue412ThisRun = true
+                let accNames = payload.existing_sessions
+                    .compactMap { $0.accelerator?.isEmpty == false ? $0.accelerator : $0.variant }
+                    .joined(separator: ", ")
+                let existingHint = accNames.isEmpty ? "" : L("（当前实例：\(accNames)）", " (active: \(accNames))")
+                let title = L(
+                    "排队 \(effectiveGPU) 受限于并发配额 (HTTP 412)",
+                    "Queue \(effectiveGPU) Blocked by Concurrency Limit (HTTP 412)"
+                )
+                let body = L(
+                    "账号下已有运行中实例\(existingHint)，未自动强杀。请在排队面板一键释放旧实例并继续排队。",
+                    "Existing runtime active\(existingHint) and not auto-killed. Use 1-click release in the queue card to continue."
+                )
+                statusMessage = title
+                dispatchQueueNotification(kind: "colab_queue_blocked_412", level: "warning", gpu: effectiveGPU, title: title, body: body)
+            } else if payload.state == "acquired" && !didNotifyQueueAcquiredThisRun {
+                didNotifyQueueAcquiredThisRun = true
+                let effectiveMode = payload.deploy_mode.isEmpty ? deployMode : payload.deploy_mode
+                let title = L("已抢到 Colab \(effectiveGPU) 算力卡！", "Acquired Colab \(effectiveGPU) GPU!")
+                let body = effectiveMode == "bare"
+                    ? L("第 \(payload.attempt) 次尝试成功，正在准备纯算力裸机...", "Succeeded on attempt #\(payload.attempt); preparing bare runtime...")
+                    : L("第 \(payload.attempt) 次尝试成功，正在部署云端推理服务...", "Succeeded on attempt #\(payload.attempt); deploying cloud inference server...")
+                statusMessage = body
+                dispatchQueueNotification(kind: "colab_queue_acquired", level: "success", gpu: effectiveGPU, title: title, body: body)
+            } else if payload.state == "ready" && !didNotifyQueueReadyThisRun {
+                didNotifyQueueReadyThisRun = true
+                let effectiveMode = payload.deploy_mode.isEmpty ? deployMode : payload.deploy_mode
+                let title = L("Colab \(effectiveGPU) 单机型排队就绪！", "Colab \(effectiveGPU) Queue Ready!")
+                let body = effectiveMode == "bare"
+                    ? L("\(effectiveGPU) 纯算力裸机已就绪（耗时 \(colabQueueElapsedText)）。", "\(effectiveGPU) bare compute runtime is ready (\(colabQueueElapsedText)).")
+                    : L("\(effectiveGPU) 推理服务与隧道已部署就绪（耗时 \(colabQueueElapsedText)）。", "\(effectiveGPU) inference server & tunnel are ready (\(colabQueueElapsedText)).")
+                statusMessage = body
+                dispatchQueueNotification(kind: "colab_queue_ready", level: "success", gpu: effectiveGPU, title: title, body: body)
+            } else if payload.state == "timeout" && !didNotifyQueueTimeoutThisRun {
+                didNotifyQueueTimeoutThisRun = true
+                let title = L("Colab \(effectiveGPU) 单机型排队已超时", "Colab \(effectiveGPU) Queue Timed Out")
+                let body = L(
+                    "共尝试 \(payload.attempt) 次（耗时 \(colabQueueElapsedText)），暂未等到 \(effectiveGPU) 可用配额。",
+                    "Tried \(payload.attempt) times (\(colabQueueElapsedText)) without acquiring \(effectiveGPU)."
+                )
+                statusMessage = body
+                dispatchQueueNotification(kind: "colab_queue_timeout", level: "warning", gpu: effectiveGPU, title: title, body: body)
+            } else if payload.state == "error", let lastErr = payload.last_error, !lastErr.isEmpty {
+                statusMessage = L("排队出错: \(stripEmoji(lastErr))", "Queue error: \(stripEmoji(lastErr))")
+            }
+        } else if line.hasPrefix("WAKE_GPU:") {
+            let actualGpu = String(line.dropFirst("WAKE_GPU:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !actualGpu.isEmpty {
+                appendLocalLog(
+                    source: .colab,
+                    level: .success,
+                    message: L("单机型排队已分配云端机型: \(actualGpu)", "Queue provisioned cloud GPU: \(actualGpu)")
+                )
+            }
+        } else if line.hasPrefix("WAKE_URL:") {
+            let url = String(line.dropFirst("WAKE_URL:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            self.colabServerURL = url
+            self.adminPassword = password
+            self.queueObtainedURLThisRun = true
+            self.lastRecordedSessionCU = 0.0
+            self.sessionCapTriggered = false
+            self.balanceFloorTriggered = false
+            self.remoteCostGuardSynced = false
+            self.syncActiveBackendToLocalGateway()
+            appendLocalLog(
+                source: .colab,
+                level: .success,
+                message: L(
+                    "排队成功获取云端隧道地址: \(self.maskedURLDisplay(url))",
+                    "Queue obtained cloud tunnel URL: \(self.maskedURLDisplay(url))"
+                )
+            )
+            statusMessage = L(
+                "云端 \(gpu) 排队实例已就绪，正在同步模型状态...",
+                "Queued cloud \(gpu) instance is ready. Syncing model status..."
+            )
+        } else if line.hasPrefix("WAKE_BARE_READY:") {
+            let jsonStr = String(line.dropFirst("WAKE_BARE_READY:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            self.queueBareReadyThisRun = true
+            self.stopKeepaliveDaemon()
+            self.colabServerURL = ""
+            self.resetStaleRemoteRuntimeState(reason: "")
+            var bareGPU = gpu
+            if let data = jsonStr.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let g = obj["gpu"] as? String, !g.isEmpty {
+                bareGPU = g.uppercased()
+            }
+            let title = L("Colab \(bareGPU) 纯算力裸机已就绪！", "Colab \(bareGPU) Bare Runtime Ready!")
+            let body = L(
+                "已成功抢占 \(bareGPU) 裸机实例（未启动 app.py），可直接通过终端或 SSH 转发使用。",
+                "Acquired \(bareGPU) bare runtime (without app.py). Ready for Terminal or SSH port forwarding."
+            )
+            statusMessage = body
+            if !didNotifyQueueReadyThisRun {
+                didNotifyQueueReadyThisRun = true
+                dispatchQueueNotification(kind: "colab_queue_ready", level: "success", gpu: bareGPU, title: title, body: body)
+            } else {
+                appendLocalLog(source: .colab, level: .success, message: "[Queue · \(bareGPU)] \(body)")
+            }
+        } else if line.hasPrefix("WAKE_ERROR:") {
+            let errBody = String(line.dropFirst("WAKE_ERROR:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            let displayErr = stripEmoji(errBody.isEmpty ? line : errBody)
+            setIfChanged(&colabQueueLastError, displayErr)
+            if !didNotifyQueueTimeoutThisRun {
+                statusMessage = L("排队失败: \(displayErr)", "Queue failed: \(displayErr)")
+                if !didNotifyQueueErrorThisRun {
+                    didNotifyQueueErrorThisRun = true
+                    let title = L("Colab \(gpu) 单机型排队失败", "Colab \(gpu) Queue Failed")
+                    dispatchQueueNotification(
+                        kind: "colab_queue_error",
+                        level: "warning",
+                        gpu: gpu,
+                        title: title,
+                        body: displayErr
+                    )
+                }
+            }
+        } else if line.hasPrefix("WAKE_LOG:") {
+            let clean = String(line.dropFirst("WAKE_LOG:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty {
+                appendLocalLog(source: .colab, level: .info, message: "[Queue] \(clean)")
+                statusMessage = clean
+            }
+        } else if !line.hasPrefix("[colab]") && !line.contains("Assignment request failed") && !line.contains("urllib3") {
+            appendLocalLog(source: .colab, level: nil, message: "[Queue] \(line)")
+        }
+    }
+
+    func startColabGPUQueue(gpu: String, releaseExisting: Bool) async {
+        guard cliLoggedIn else {
+            statusMessage = L(
+                "请先绑定 Google 账号后再使用单机型持续排队。",
+                "Please bind your Google account before starting Single-GPU Queue."
+            )
+            return
+        }
+        if isWakingColab || activeWakeProcess != nil || activeWakeRunID != nil {
+            cancelColabWake(silent: true)
+        }
+
+        let cleanGPU = gpu.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let effectiveGPU = cleanGPU.isEmpty ? wakeGPUChoice.uppercased() : cleanGPU
+        let interval = [15, 30, 60, 120].contains(colabQueueIntervalSec) ? colabQueueIntervalSec : 30
+        let maxWaitMin = [0, 15, 30, 60, 120].contains(colabQueueMaxWaitMinutes) ? colabQueueMaxWaitMinutes : 60
+        let deployMode = ["app", "bare"].contains(colabQueueDeployMode) ? colabQueueDeployMode : "app"
+        let runID = UUID()
+        let abortFlag = ProcessAbortFlag()
+
+        let prevProc = activeQueueProcess
+        stopActiveQueueProcess()
+
+        activeQueueRunID = runID
+        activeQueueAbortFlag = abortFlag
+        queueCancelledByUser = false
+        queueCancelWasSilent = false
+        didNotifyQueue412ThisRun = false
+        didNotifyQueueAcquiredThisRun = false
+        didNotifyQueueReadyThisRun = false
+        didNotifyQueueTimeoutThisRun = false
+        didNotifyQueueErrorThisRun = false
+        queueObtainedURLThisRun = false
+        queueBareReadyThisRun = false
+
+        isQueuingColab = true
+        colabQueueTargetGPU = effectiveGPU
+        colabQueueActiveDeployMode = deployMode
+        colabQueueState = "queuing"
+        colabQueueAttempt = 0
+        colabQueueElapsedSec = 0
+        colabQueueMaxWaitSec = maxWaitMin * 60
+        colabQueueBlockedBy412 = false
+        colabQueueExistingSessions = []
+        colabQueueLastError = ""
+        colabQueueReleaseExistingActive = releaseExisting
+        colabQueueStartedAt = Date()
+
+        if releaseExisting {
+            stopKeepaliveDaemon()
+            colabServerURL = ""
+            resetStaleRemoteRuntimeState(reason: "")
+        }
+
+        let startMsg = L(
+            "启动单机型持续排队：\(effectiveGPU)（不降级 · 每 \(interval)s · 最长 \(colabQueueMaxWaitLabel(minutes: maxWaitMin)) · \(deployMode == "bare" ? "纯算力裸机" : "完整服务")）",
+            "Started Single-GPU Queue: \(effectiveGPU) (no fallback · every \(interval)s · max \(colabQueueMaxWaitLabel(minutes: maxWaitMin)) · \(deployMode == "bare" ? "Bare" : "Full Server"))"
+        )
+        statusMessage = startMsg
+        appendLocalLog(source: .colab, level: .info, message: startMsg)
+
+        colabQueueElapsedTimer?.invalidate()
+        colabQueueElapsedTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.activeQueueRunID == runID, self.isQueuingColab,
+                      let started = self.colabQueueStartedAt else { return }
+                let elapsed = max(0, Int(Date().timeIntervalSince(started)))
+                if elapsed > self.colabQueueElapsedSec {
+                    self.colabQueueElapsedSec = elapsed
+                }
+            }
+        }
+
+        let cleanupQueueRun: () -> Void = {
+            if self.activeQueueRunID == runID {
+                self.colabQueueElapsedTimer?.invalidate()
+                self.colabQueueElapsedTimer = nil
+                self.activeQueueRunID = nil
+                if self.activeQueueAbortFlag === abortFlag {
+                    self.activeQueueAbortFlag = nil
+                }
+                self.isQueuingColab = false
+                self.colabQueueReleaseExistingActive = false
+                self.colabQueueBlockedBy412 = false
+                self.colabQueueExistingSessions = []
+                self.colabQueueStartedAt = nil
+            }
+        }
+
+        if let prevProc, prevProc.isRunning {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let softDeadline = Date().addingTimeInterval(1.55)
+                    while prevProc.isRunning && Date() < softDeadline {
+                        Thread.sleep(forTimeInterval: 0.05)
+                    }
+                    if prevProc.isRunning {
+                        let pid = prevProc.processIdentifier
+                        if pid > 0 { kill(pid, SIGKILL) }
+                        let hardDeadline = Date().addingTimeInterval(0.25)
+                        while prevProc.isRunning && Date() < hardDeadline {
+                            Thread.sleep(forTimeInterval: 0.05)
+                        }
+                    }
+                    continuation.resume()
+                }
+            }
+            guard activeQueueRunID == runID, !queueCancelledByUser, cliLoggedIn else {
+                cleanupQueueRun()
+                return
+            }
+        }
+
+        if releaseExisting {
+            await markExpectedColabRelease()
+            guard activeQueueRunID == runID, !queueCancelledByUser, cliLoggedIn else {
+                cleanupQueueRun()
+                return
+            }
+        }
+
+        guard let pyBin = await ensureBridgePythonBin(installIfMissing: true) else {
+            cleanupQueueRun()
+            return
+        }
+        guard activeQueueRunID == runID, !queueCancelledByUser, cliLoggedIn else {
+            cleanupQueueRun()
+            return
+        }
+
+        let script = self.bridgeScript
+        let password = UUID().uuidString + UUID().uuidString
+        let idleMin = self.idleTimeoutMinutes
+        let appPy = self.appPyPath
+        let effectiveCap = self.costGuardEnabled ? self.sessionCULimit : 0.0
+        let effectiveFloor = self.costGuardEnabled ? self.balanceFloorCU : 0.0
+
+        var args = [
+            script, "queue",
+            "--gpu", effectiveGPU,
+            "--interval", "\(interval)",
+            "--max-wait", "\(maxWaitMin)",
+            "--deploy-mode", deployMode,
+            "--session-cu-cap", "\(effectiveCap)",
+            "--balance-floor-cu", "\(effectiveFloor)",
+            "--app-py", appPy
+        ]
+        if releaseExisting {
+            args.append("--release-existing")
+        }
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: pyBin)
+        proc.environment = ProcessInfo.processInfo.environment.merging([
+            "EPOCHDESK_ADMIN_PASSWORD": password,
+            "EPOCHDESK_IDLE_TIMEOUT_MINUTES": "\(idleMin)",
+            "EPOCHDESK_COST_GUARD_ENABLED": self.costGuardEnabled ? "1" : "0",
+            "EPOCHDESK_SESSION_CU_CAP": "\(effectiveCap)",
+            "EPOCHDESK_BALANCE_FLOOR_CU": "\(effectiveFloor)"
+        ]) { _, new in new }
+        proc.arguments = args
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = pipe
+        let lineBuffer = KeepalivePipeLineBuffer()
+
+        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            if data.isEmpty {
+                handle.readabilityHandler = nil
+                return
+            }
+            if abortFlag.isAborted {
+                handle.readabilityHandler = nil
+                return
+            }
+            let lines = lineBuffer.appendAndExtractLines(data)
+            guard !lines.isEmpty else { return }
+            Task { @MainActor [weak self] in
+                guard let self,
+                      self.activeQueueRunID == runID,
+                      !self.queueCancelledByUser else { return }
+                for line in lines {
+                    self.handleQueueOutputLine(line, gpu: effectiveGPU, password: password, deployMode: deployMode)
+                }
+            }
+        }
+
+        guard activeQueueRunID == runID, !queueCancelledByUser, cliLoggedIn else {
+            pipe.fileHandleForReading.readabilityHandler = nil
+            try? pipe.fileHandleForWriting.close()
+            try? pipe.fileHandleForReading.close()
+            cleanupQueueRun()
+            return
+        }
+
+        do {
+            try proc.run()
+        } catch {
+            pipe.fileHandleForReading.readabilityHandler = nil
+            try? pipe.fileHandleForWriting.close()
+            try? pipe.fileHandleForReading.close()
+            if activeQueueRunID == runID {
+                let errMsg = L(
+                    "启动排队进程失败: \(error.localizedDescription)",
+                    "Failed to launch queue process: \(error.localizedDescription)"
+                )
+                self.colabQueueLastError = errMsg
+                self.colabQueueState = "error"
+                self.statusMessage = errMsg
+                self.appendLocalLog(source: .colab, level: .error, message: errMsg)
+                cleanupQueueRun()
+            }
+            return
+        }
+        try? pipe.fileHandleForWriting.close()
+        self.activeQueueProcess = proc
+
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                proc.waitUntilExit()
+                pipe.fileHandleForReading.readabilityHandler = nil
+                var finalLines: [String] = []
+                if proc.terminationReason == .exit && !abortFlag.isAborted {
+                    let tailData = pipe.fileHandleForReading.readDataToEndOfFile()
+                    finalLines = lineBuffer.appendAndExtractLines(tailData)
+                    if let rem = lineBuffer.flushRemainingLine() {
+                        finalLines.append(rem)
+                    }
+                }
+                try? pipe.fileHandleForReading.close()
+                let capturedFinal = finalLines
+                Task { @MainActor [weak self] in
+                    if let self, self.activeQueueRunID == runID, !self.queueCancelledByUser {
+                        for line in capturedFinal {
+                            self.handleQueueOutputLine(line, gpu: effectiveGPU, password: password, deployMode: deployMode)
+                        }
+                    }
+                    continuation.resume()
+                }
+            }
+        }
+
+        if activeQueueRunID != runID {
+            if self.activeQueueProcess === proc {
+                self.activeQueueProcess = nil
+            }
+            if self.activeQueueAbortFlag === abortFlag {
+                self.activeQueueAbortFlag = nil
+            }
+            if queueCancelledByUser && !queueCancelWasSilent && activeQueueRunID == nil && cliLoggedIn {
+                await refreshOfficialColabAccountUsage()
+            }
+            return
+        }
+        if self.activeQueueProcess === proc {
+            self.activeQueueProcess = nil
+        }
+        cleanupQueueRun()
+
+        if queueCancelledByUser {
+            if !queueCancelWasSilent && cliLoggedIn {
+                await refreshOfficialColabAccountUsage()
+            }
+            return
+        }
+
+        await refreshOfficialColabAccountUsage()
+        if queueObtainedURLThisRun && !colabServerURL.isEmpty {
+            await checkColabStatus()
+            await ensureKeepaliveDaemonRunning()
+            if preferLocalSSHForward {
+                await startPortForwarding(switchServerURLToLocal: true)
+            }
+        } else if queueBareReadyThisRun {
+            // Bare runtime is already provisioned and account usage refreshed above.
+            if shouldAutoProbeEnv {
+                Task { await probeColabEnvironment(force: false) }
             }
         }
     }
@@ -563,7 +1260,7 @@ extension StudioViewModel {
     }
 
     func ensureKeepaliveDaemonRunning() async {
-        guard cliLoggedIn, isConnected, !isWakingColab else { return }
+        guard cliLoggedIn, isConnected, !isWakingColab, !shouldSuppressColabKeepaliveDuringQueue else { return }
         if let existing = keepaliveDaemonProcess, existing.isRunning {
             return
         }
@@ -572,7 +1269,7 @@ extension StudioViewModel {
         defer { isStartingKeepaliveDaemon = false }
 
         guard let pyBin = await ensureBridgePythonBin(installIfMissing: false) else { return }
-        guard cliLoggedIn, isConnected, !isWakingColab else { return }
+        guard cliLoggedIn, isConnected, !isWakingColab, !shouldSuppressColabKeepaliveDuringQueue else { return }
         if let existing = keepaliveDaemonProcess, existing.isRunning {
             return
         }
@@ -631,7 +1328,7 @@ extension StudioViewModel {
     }
 
     func keepaliveColabRuntime() async {
-        guard cliLoggedIn, !isWakingColab else { return }
+        guard cliLoggedIn, !isWakingColab, !shouldSuppressColabKeepaliveDuringQueue else { return }
         if isConnected {
             await ensureKeepaliveDaemonRunning()
             if keepaliveDaemonProcess?.isRunning == true {
@@ -654,7 +1351,7 @@ extension StudioViewModel {
     func startBackgroundTelemetryLoop() {
         heartbeatTask?.cancel()
         heartbeatTask = Task {
-            if !normalizedBaseURL.isEmpty {
+            if !normalizedBaseURL.isEmpty && !shouldSuppressSilentColabStatusProbe {
                 await checkColabStatus(silent: true)
             }
             var tick = 0
@@ -684,17 +1381,17 @@ extension StudioViewModel {
                 if isConnected {
                     offlineProbeMod = 4
                     // 生成任务进行中由 pollColabJob 附带 telemetry 实时更新图表，仅每 15s 低频同步一次全局状态，避免争抢 Gradio 隧道
-                    if !isGenerating || tick % 6 == 0 {
+                    if (!isGenerating || tick % 6 == 0) && !shouldSuppressSilentColabStatusProbe {
                         await checkColabStatus(silent: true)
                     }
-                    if cliLoggedIn && !isWakingColab {
+                    if cliLoggedIn && !isWakingColab && !shouldSuppressColabKeepaliveDuringQueue {
                         await ensureKeepaliveDaemonRunning()
                     }
                 } else {
                     if keepaliveDaemonProcess != nil {
                         stopKeepaliveDaemon()
                     }
-                    if !currentBaseURL.isEmpty && (baseURLChanged || tick % offlineProbeMod == 0) {
+                    if !currentBaseURL.isEmpty && !shouldSuppressSilentColabStatusProbe && (baseURLChanged || tick % offlineProbeMod == 0) {
                         await checkColabStatus(silent: true)
                         if !isConnected {
                             offlineProbeMod = min(30, offlineProbeMod * 2)
@@ -707,7 +1404,7 @@ extension StudioViewModel {
                 if elapsedSec >= usageInterval && cliLoggedIn && !isWakingColab && !isConnected {
                     elapsedSec = 0
                     await refreshOfficialColabAccountUsage()
-                } else if tick % 24 == 0 && cliLoggedIn && !isWakingColab && isConnected && keepaliveDaemonProcess?.isRunning != true {
+                } else if tick % 24 == 0 && cliLoggedIn && !isWakingColab && !shouldSuppressColabKeepaliveDuringQueue && isConnected && keepaliveDaemonProcess?.isRunning != true {
                     await keepaliveColabRuntime()
                 }
             }
@@ -849,7 +1546,7 @@ extension StudioViewModel {
         setIfChanged(&isDownloadingWeights, decoded.is_downloading ?? false)
         setIfChanged(&isLoadingModel, decoded.is_loading_vram ?? false)
         syncMacOSRuntimeActivityAssertion()
-        if cliLoggedIn && !isWakingColab && keepaliveDaemonProcess?.isRunning != true {
+        if cliLoggedIn && !isWakingColab && !shouldSuppressColabKeepaliveDuringQueue && keepaliveDaemonProcess?.isRunning != true {
             Task { await ensureKeepaliveDaemonRunning() }
         }
         if let p = decoded.task_progress { setIfChanged(&modelTaskProgress, p) }

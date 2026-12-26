@@ -423,7 +423,7 @@ extension StudioViewModel {
             "--comfy-port", "\(comfyGatewayPort)",
             "--gpu", wakeGPUChoice,
             "--fallback-gpus", gpuFallbackEnabled ? gpuFallbackChain : "",
-            "--retry-rounds", "\(gpuFallbackEnabled ? gpuRetryRounds : 1)",
+            "--retry-rounds", "1",
             "--idle-minutes", "\(localGatewayIdleMinutes)",
             "--session-cu-cap", "\(costGuardEnabled ? sessionCULimit : 0.0)",
             "--balance-floor-cu", "\(costGuardEnabled ? balanceFloorCU : 0.0)",
@@ -527,7 +527,7 @@ extension StudioViewModel {
             "api_key": apiKeyEnabled ? apiAccessKey : "",
             "gpu": wakeGPUChoice,
             "fallback_gpus": gpuFallbackEnabled ? gpuFallbackChain : "",
-            "retry_rounds": gpuFallbackEnabled ? gpuRetryRounds : 1,
+            "retry_rounds": 1,
             "idle_minutes": localGatewayIdleMinutes,
             "session_cu_cap": costGuardEnabled ? sessionCULimit : 0.0,
             "balance_floor_cu": costGuardEnabled ? balanceFloorCU : 0.0,
@@ -719,7 +719,8 @@ extension StudioViewModel {
     func switchToSavedGoogleAccount(_ email: String) async {
         let clean = email.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
-        stopActiveWakeProcess()
+        cancelColabWake(silent: true)
+        cancelColabGPUQueue(silent: true)
         stopKeepaliveDaemon()
         stopPortForwarding()
         statusMessage = L("正在切换至账号 \(clean)...", "Switching to Google account \(clean)...")
@@ -859,7 +860,6 @@ extension StudioViewModel {
     func reloadActiveResearchTab() {
         guard let idx = researchTabs.firstIndex(where: { $0.id == activeResearchTabId }) else { return }
         researchTabs[idx].reloadNonce += 1
-        ResearchWebViewController.shared.reloadTab(researchTabs[idx].id, urlString: researchTabs[idx].urlString)
     }
 
     private func isResearchServerHealthy() async -> Bool {
@@ -880,6 +880,10 @@ extension StudioViewModel {
                 researchServerRunning = true
                 researchServerStatusText = L("科研驾驶舱服务运行中 (:\(researchServerPort))", "Research Server live (:\(researchServerPort))")
                 if !wasRunning {
+                    if ResearchWebViewController.shared.needsRecovery(for: ResearchBrowserTab.cockpitTabId),
+                       let idx = researchTabs.firstIndex(where: { $0.id == ResearchBrowserTab.cockpitTabId }) {
+                        researchTabs[idx].reloadNonce += 1
+                    }
                     appendLocalLog(
                         source: .research,
                         level: .success,

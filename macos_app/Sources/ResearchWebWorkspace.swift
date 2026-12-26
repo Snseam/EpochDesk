@@ -23,6 +23,8 @@ final class ResearchWebViewController: NSObject, WKNavigationDelegate, WKUIDeleg
     private var lastReloadNonces: [UUID: Int] = [:]
     private var appliedThemes: [UUID: String] = [:]
     private var appliedLanguages: [UUID: String] = [:]
+    private var webContentTerminations: [UUID: [Date]] = [:]
+    private var failedTabs: Set<UUID> = []
     weak var viewModel: StudioViewModel?
     var currentTheme: String = "dark"
     var currentLanguage: String = LanguageManager.shared.lang.rawValue
@@ -44,13 +46,7 @@ final class ResearchWebViewController: NSObject, WKNavigationDelegate, WKUIDeleg
                 lastReloadNonces[tab.id] = tab.reloadNonce
                 appliedThemes.removeValue(forKey: tab.id)
                 appliedLanguages.removeValue(forKey: tab.id)
-                if let url = URL(string: tab.urlString) {
-                    if existing.url == nil {
-                        existing.load(URLRequest(url: url))
-                    } else {
-                        existing.reload()
-                    }
-                }
+                reloadTab(tab.id, urlString: tab.urlString)
             } else {
                 var jsParts: [String] = []
                 if appliedThemes[tab.id] != theme {
@@ -101,6 +97,8 @@ final class ResearchWebViewController: NSObject, WKNavigationDelegate, WKUIDeleg
             lastReloadNonces.removeValue(forKey: key)
             appliedThemes.removeValue(forKey: key)
             appliedLanguages.removeValue(forKey: key)
+            webContentTerminations.removeValue(forKey: key)
+            failedTabs.remove(key)
         }
     }
 
@@ -123,9 +121,41 @@ final class ResearchWebViewController: NSObject, WKNavigationDelegate, WKUIDeleg
         }
     }
 
+    func needsRecovery(for tabId: UUID) -> Bool {
+        guard let wv = webViews[tabId] else { return false }
+        if failedTabs.contains(tabId) {
+            return true
+        }
+        guard let url = wv.url else { return true }
+        return url.scheme?.lowercased() == "about"
+    }
+
+    private func resolveTargetURL(for webView: WKWebView, error: NSError? = nil) -> String? {
+        if let failingStr = error?.userInfo[NSURLErrorFailingURLStringErrorKey] as? String,
+           !failingStr.isEmpty {
+            return failingStr
+        }
+        if let failingURL = error?.userInfo[NSURLErrorFailingURLErrorKey] as? URL,
+           !failingURL.absoluteString.isEmpty {
+            return failingURL.absoluteString
+        }
+        let tabID = webViews.first(where: { $0.value === webView })?.key
+        if let loaded = tabID.flatMap({ loadedURLs[$0] }), !loaded.isEmpty {
+            return loaded
+        }
+        if let currentURL = webView.url,
+           currentURL.scheme?.lowercased() != "about",
+           !currentURL.absoluteString.isEmpty {
+            return currentURL.absoluteString
+        }
+        return nil
+    }
+
     func reloadTab(_ id: UUID, urlString: String) {
         guard let wv = webViews[id] else { return }
-        if let url = URL(string: urlString), wv.url == nil || wv.url?.absoluteString == "about:blank" {
+        let targetURL = (!urlString.isEmpty ? urlString : nil) ?? resolveTargetURL(for: wv)
+        if let targetURL, let url = URL(string: targetURL),
+           wv.url == nil || wv.url?.scheme?.lowercased() == "about" {
             wv.load(URLRequest(url: url))
         } else {
             wv.reload()
@@ -138,6 +168,9 @@ final class ResearchWebViewController: NSObject, WKNavigationDelegate, WKUIDeleg
         currentLanguage = LanguageManager.shared.lang.rawValue
         let js = "window.setEpochDeskTheme?.('\(currentTheme)'); window.setEpochDeskLang?.('\(currentLanguage)');"
         if let id = webViews.first(where: { $0.value === webView })?.key {
+            if let scheme = webView.url?.scheme?.lowercased(), scheme != "about" {
+                failedTabs.remove(id)
+            }
             appliedThemes[id] = currentTheme
             appliedLanguages[id] = currentLanguage
         }
@@ -149,11 +182,95 @@ final class ResearchWebViewController: NSObject, WKNavigationDelegate, WKUIDeleg
         // 忽略取消导航错误 (-999)
         guard nsErr.code != NSURLErrorCancelled else { return }
         let portStr = "\(viewModel?.researchServerPort ?? StudioViewModel.defaultResearchServerPort)"
-        guard let failedURL = webView.url?.absoluteString ?? loadedURLs.first(where: { $0.value.contains(portStr) && webViews[$0.key] === webView })?.value else {
+        let tabID = webViews.first(where: { $0.value === webView })?.key
+        guard let failedURL = resolveTargetURL(for: webView, error: nsErr) else { return }
+        if failedURL.contains("127.0.0.1:\(portStr)") || failedURL.contains("localhost:\(portStr)") {
+            if let tabID { failedTabs.insert(tabID) }
+            let html = Self.researchConnectingHTML(
+                isDark: currentTheme == "dark",
+                targetURL: failedURL,
+                errorText: error.localizedDescription,
+                autoReload: true
+            )
+            webView.loadHTMLString(html, baseURL: nil)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        let nsErr = error as NSError
+        guard nsErr.code != NSURLErrorCancelled else { return }
+        let portStr = "\(viewModel?.researchServerPort ?? StudioViewModel.defaultResearchServerPort)"
+        let tabID = webViews.first(where: { $0.value === webView })?.key
+        guard let failedURL = resolveTargetURL(for: webView, error: nsErr) else { return }
+        if failedURL.contains("127.0.0.1:\(portStr)") || failedURL.contains("localhost:\(portStr)") {
+            if let tabID { failedTabs.insert(tabID) }
+            viewModel?.appendLocalLog(
+                source: .research,
+                level: .warning,
+                message: L(
+                    "科研驾驶舱页面加载失败，已展示恢复重连页：\(error.localizedDescription)",
+                    "Research Cockpit navigation failed; showing recovery page: \(error.localizedDescription)"
+                )
+            )
+            let html = Self.researchConnectingHTML(
+                isDark: currentTheme == "dark",
+                targetURL: failedURL,
+                errorText: error.localizedDescription,
+                autoReload: true
+            )
+            webView.loadHTMLString(html, baseURL: nil)
+        }
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard let id = webViews.first(where: { $0.value === webView })?.key else {
+            webView.reload()
             return
         }
-        if failedURL.contains("127.0.0.1:\(portStr)") || failedURL.contains("localhost:\(portStr)") {
-            let html = Self.researchConnectingHTML(isDark: currentTheme == "dark", targetURL: failedURL, errorText: error.localizedDescription)
+        let portStr = "\(viewModel?.researchServerPort ?? StudioViewModel.defaultResearchServerPort)"
+        let targetURL = resolveTargetURL(for: webView)
+            ?? "http://127.0.0.1:\(portStr)"
+        let isCockpitPort = targetURL.contains("127.0.0.1:\(portStr)") || targetURL.contains("localhost:\(portStr)")
+        appliedThemes.removeValue(forKey: id)
+        appliedLanguages.removeValue(forKey: id)
+
+        let now = Date()
+        var recent = (webContentTerminations[id] ?? []).filter { now.timeIntervalSince($0) < 30.0 }
+        recent.append(now)
+        webContentTerminations[id] = recent
+
+        if recent.count < 3 {
+            viewModel?.appendLocalLog(
+                source: .research,
+                level: .warning,
+                message: L(
+                    "科研工作区渲染进程异常终止（30 秒内第 \(recent.count) 次），正在自动重新加载页面...",
+                    "Research WebView content process terminated (#\(recent.count) in 30s); auto-reloading page..."
+                )
+            )
+            if let url = URL(string: targetURL) {
+                webView.load(URLRequest(url: url))
+            } else {
+                webView.reload()
+            }
+        } else {
+            failedTabs.insert(id)
+            let errText = L(
+                "网页渲染进程在 30 秒内连续异常重启 \(recent.count) 次，已暂停自动刷新以防死循环；请点击下方按钮手动重连。",
+                "Web content process crashed \(recent.count) times within 30s; paused auto-reload to avoid a loop. Click below to reconnect manually."
+            )
+            viewModel?.appendLocalLog(source: .research, level: .error, message: errText)
+            let pausedHeading = isCockpitPort
+                ? L("科研驾驶舱页面已暂停自动恢复", "Research Cockpit Recovery Paused")
+                : L("页面已暂停自动恢复", "Page Recovery Paused")
+            let html = Self.researchConnectingHTML(
+                isDark: currentTheme == "dark",
+                targetURL: targetURL,
+                errorText: errText,
+                heading: pausedHeading,
+                isLocalCockpit: isCockpitPort,
+                autoReload: false
+            )
             webView.loadHTMLString(html, baseURL: nil)
         }
     }
@@ -320,12 +437,66 @@ final class ResearchWebViewController: NSObject, WKNavigationDelegate, WKUIDeleg
         }
     }
 
-    private static func researchConnectingHTML(isDark: Bool, targetURL: String, errorText: String) -> String {
+    private static func escapeHTML(_ text: String) -> String {
+        text
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "'", with: "&#39;")
+    }
+
+    private static func encodeJSStringLiteral(_ text: String) -> String {
+        let encoded: String
+        if let data = try? JSONSerialization.data(withJSONObject: text, options: [.fragmentsAllowed]),
+           let json = String(data: data, encoding: .utf8) {
+            encoded = json
+        } else {
+            let fallback = text
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+                .replacingOccurrences(of: "\n", with: "\\n")
+                .replacingOccurrences(of: "\r", with: "\\r")
+            encoded = "\"\(fallback)\""
+        }
+        return encoded
+            .replacingOccurrences(of: "<", with: "\\u003c")
+            .replacingOccurrences(of: ">", with: "\\u003e")
+            .replacingOccurrences(of: "&", with: "\\u0026")
+            .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+            .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+    }
+
+    private static func researchConnectingHTML(
+        isDark: Bool,
+        targetURL: String,
+        errorText: String,
+        heading: String = L("正在连接本地科研驾驶舱服务", "Connecting to Research Cockpit"),
+        isLocalCockpit: Bool = true,
+        autoReload: Bool = true
+    ) -> String {
         let bg = isDark ? "#0d1117" : "#f5f7fb"
         let card = isDark ? "#161b22" : "#ffffff"
         let fg = isDark ? "#e6edf3" : "#1f2328"
         let sub = isDark ? "#8b949e" : "#57606a"
         let border = isDark ? "#30363d" : "#d0d7de"
+        let safeURL = escapeHTML(targetURL)
+        let jsTargetURL = encodeJSStringLiteral(targetURL)
+        let safeHeading = escapeHTML(heading)
+        let safeError = escapeHTML(errorText)
+        let subtitle: String
+        if autoReload {
+            subtitle = L("如果 <code>research_server.py</code> 正在首次启动中，页面将在 2 秒后自动重连。",
+                         "If <code>research_server.py</code> is starting up, this page will reconnect automatically in 2 seconds.")
+        } else if isLocalCockpit {
+            subtitle = escapeHTML(L("请检查本地服务状态后，点击下方按钮手动重新加载。",
+                                    "Check local server status and click the button below to reload manually."))
+        } else {
+            subtitle = escapeHTML(L("点击下方按钮手动重新加载该页面。",
+                                    "Click the button below to reload this page manually."))
+        }
+        let retryLabel = escapeHTML(L("立即重试连接", "Retry Connection Now"))
+        let autoTimerJS = autoReload ? "setTimeout(() => { window.location.replace(targetURL); }, 2200);" : ""
         return """
         <!doctype html>
         <html>
@@ -342,14 +513,18 @@ final class ResearchWebViewController: NSObject, WKNavigationDelegate, WKUIDeleg
         </head>
         <body>
           <div class="box">
-            <h2>正在连接本地科研驾驶舱服务</h2>
-            <p>目标地址：<code>\(targetURL)</code></p>
-            <p>如果 <code>research_server.py</code> 正在首次启动中，页面将在 2 秒后自动重连。</p>
-            <p style="font-size:11.5px;opacity:0.75;">\(errorText)</p>
-            <button onclick="window.location.replace('\(targetURL)')">立即重试连接</button>
+            <h2>\(safeHeading)</h2>
+            <p>\(escapeHTML(L("目标地址：", "Target URL: ")))<code>\(safeURL)</code></p>
+            <p>\(subtitle)</p>
+            <p style="font-size:11.5px;opacity:0.75;">\(safeError)</p>
+            <button id="retry-btn">\(retryLabel)</button>
           </div>
           <script>
-            setTimeout(() => { window.location.replace('\(targetURL)'); }, 2200);
+            const targetURL = \(jsTargetURL);
+            document.getElementById('retry-btn')?.addEventListener('click', () => {
+              window.location.replace(targetURL);
+            });
+            \(autoTimerJS)
           </script>
         </body>
         </html>

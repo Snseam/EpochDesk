@@ -70,7 +70,7 @@ extension StudioViewModel {
             return L("缺货回退：关闭，只试 \(wakeGPUChoice)", "Fallback: off, \(wakeGPUChoice) only")
         }
         let chain = effectiveGPUChainLabel(gpuFallbackChain)
-        return L("缺货回退：\(chain) · \(gpuRetryRounds) 轮", "Fallback: \(chain) · \(gpuRetryRounds)x")
+        return L("缺货回退：\(chain)（仅即时唤醒）", "Fallback: \(chain) (wake only)")
     }
 
     var costGuardSummaryText: String {
@@ -640,6 +640,7 @@ struct ColabSettingsTab: View {
     var body: some View {
         Form {
             fallbackSection
+            queueSection
             costGuardSection
             ColabServerSection(vm: vm)
             PortForwardSettingsSection(vm: vm)
@@ -648,28 +649,61 @@ struct ColabSettingsTab: View {
 
     var fallbackSection: some View {
         Section {
-            Toggle(L("缺货时自动回退 / 排队", "Fall back & queue when out of stock"), isOn: $vm.gpuFallbackEnabled)
+            Toggle(L("缺货时自动降级回退其他机型", "Auto-fallback to other GPUs when out of stock"), isOn: $vm.gpuFallbackEnabled)
                 .accessibilityIdentifier("colab.fallbackToggle")
-            Picker(L("尝试顺序", "Try order"), selection: $vm.gpuFallbackChain) {
+            Picker(L("回退顺序", "Fallback order"), selection: $vm.gpuFallbackChain) {
                 ForEach(StudioViewModel.gpuFallbackChainPresets, id: \.self) { preset in
                     Text(vm.effectiveGPUChainLabel(preset)).tag(preset)
                 }
             }
             .disabled(!vm.gpuFallbackEnabled)
             .accessibilityIdentifier("colab.fallbackChainPicker")
-            Picker(L("轮次", "Rounds"), selection: $vm.gpuRetryRounds) {
-                ForEach([1, 2, 3, 5], id: \.self) { rounds in
-                    Text(L("\(rounds) 轮", "\(rounds)x")).tag(rounds)
-                }
-            }
-            .disabled(!vm.gpuFallbackEnabled)
-            .accessibilityIdentifier("colab.fallbackRoundsPicker")
         } header: {
-            Text(L("缺货回退", "Out-of-Stock Fallback"))
+            Text(L("缺货降级回退（仅即时唤醒）", "Out-of-Stock Fallback (Immediate Wake Only)"))
         } footer: {
             SettingsFootnote(L(
-                "唤醒时先试左栏选中的 \(vm.wakeGPUChoice)，缺货再按这个顺序依次尝试。",
-                "Wake tries \(vm.wakeGPUChoice) (picked in the sidebar) first, then this order when it is out of stock."
+                "仅对「唤醒实例并部署」生效：先试左栏选中的 \(vm.wakeGPUChoice)，缺货时按此顺序单轮依次尝试；若只想死等某一款显卡，请使用下方的「单机型持续排队」。",
+                "Applies only to immediate 'Wake & Deploy': tries \(vm.wakeGPUChoice) first, then falls back in this order for a single pass. To wait exclusively for one GPU without downgrading, use Single-GPU Queue below."
+            ))
+        }
+    }
+
+    var queueSection: some View {
+        Section {
+            Picker(L("尝试间隔", "Retry interval"), selection: $vm.colabQueueIntervalSec) {
+                Text("15s").tag(15)
+                Text("30s").tag(30)
+                Text("60s").tag(60)
+                Text("120s").tag(120)
+            }
+            .accessibilityIdentifier("colab.queueIntervalPicker")
+
+            Picker(L("最长等待", "Max wait"), selection: $vm.colabQueueMaxWaitMinutes) {
+                Text(L("15 分钟", "15 min")).tag(15)
+                Text(L("30 分钟", "30 min")).tag(30)
+                Text(L("1 小时", "1 hour")).tag(60)
+                Text(L("2 小时", "2 hours")).tag(120)
+                Text(L("不限", "Unlimited")).tag(0)
+            }
+            .accessibilityIdentifier("colab.queueMaxWaitPicker")
+
+            Picker(L("抢到后模式", "Post-acquire mode"), selection: $vm.colabQueueDeployMode) {
+                Text(L("完整服务 (app.py)", "Full Server (app.py)")).tag("app")
+                Text(L("纯算力裸机 (Bare)", "Bare Compute Runtime")).tag("bare")
+            }
+            .accessibilityIdentifier("colab.queueDeployModePicker")
+
+            Toggle(
+                L("默认排队前释放其他旧实例以腾出并发配额", "Release existing non-matching runtimes before queueing by default"),
+                isOn: $vm.colabQueueReleaseExistingDefault
+            )
+            .accessibilityIdentifier("colab.queueReleaseExistingDefaultToggle")
+        } header: {
+            Text(L("单机型持续排队（不降级）", "Single-GPU Continuous Queue (No Fallback)"))
+        } footer: {
+            SettingsFootnote(L(
+                "默认关闭「释放旧实例」，绝不未经确认强杀正在运行任务的机器；若排队中遇到 HTTP 412 并发配额受限，排队面板会实时提醒并提供一键释放旧实例继续排队。",
+                "Off by default so running jobs are never killed unexpectedly. If HTTP 412 concurrency limit occurs while queueing, the live queue panel will alert you and offer a 1-click release option."
             ))
         }
     }

@@ -40,18 +40,22 @@ final class EpochDeskMenuBarController: NSObject, NSMenuDelegate {
         guard let statusItem, let vm, let button = statusItem.button else { return }
         let rate = vm.displayBurnRate
         let isBurning = rate > 0.01 || vm.activeVMCount > 0 || vm.isConnected
+        let isQueuing = vm.isQueuingColab
+        let isQueue412 = isQueuing && vm.colabQueueBlockedBy412
         let activeSSHAliases = Set(vm.monitorConfig.ssh_hosts.filter(\.enabled).map(\.alias))
         let subscribedSSHSnapshots = vm.monitorSSHSnapshots.filter { activeSSHAliases.contains($0.alias) }
         let onlineSSH = subscribedSSHSnapshots.filter { $0.ok && $0.connected }
         let unreadCount = vm.monitorUnreadCount
         let hasCostWarning = !vm.costGuardWarningMessage.isEmpty
-        let hasWarning = hasCostWarning || unreadCount > 0
+        let hasWarning = hasCostWarning || unreadCount > 0 || isQueue412
 
         let symbolName: String
         if hasWarning {
             symbolName = "exclamationmark.triangle.fill"
         } else if isBurning {
             symbolName = "bolt.fill"
+        } else if isQueuing {
+            symbolName = "hourglass"
         } else if !onlineSSH.isEmpty {
             symbolName = "server.rack"
         } else if vm.localGatewayRunning {
@@ -66,6 +70,11 @@ final class EpochDeskMenuBarController: NSObject, NSMenuDelegate {
             let shortGpu = Self.shortGpuLabel(vm.gpuName, fallback: vm.wakeGPUChoice)
             let sshTag = onlineSSH.isEmpty ? "" : " · \(onlineSSH.count) SSH"
             newTitle = String(format: " %@ · %.2f CU/h%@%@", shortGpu, rate, sshTag, unreadSuffix)
+        } else if isQueuing {
+            let gpuTag = vm.colabQueueTargetGPU.isEmpty ? vm.wakeGPUChoice : vm.colabQueueTargetGPU
+            let prefix = L("排队", "Queue")
+            let suffix412 = isQueue412 ? " 412" : ""
+            newTitle = " \(prefix) \(gpuTag) #\(vm.colabQueueAttempt)\(suffix412)\(unreadSuffix)"
         } else if let topSSH = onlineSSH.first {
             let sshSummary = Self.shortSSHBarSummary(topSSH, totalOnline: onlineSSH.count)
             newTitle = " \(sshSummary)\(unreadSuffix)"
@@ -186,6 +195,40 @@ final class EpochDeskMenuBarController: NSObject, NSMenuDelegate {
             )
             alertItem.target = self
             menu.addItem(alertItem)
+        }
+
+        // 1.4 单机型持续排队状态与快捷取消
+        if vm.isQueuingColab {
+            menu.addItem(.separator())
+            let gpuTag = vm.colabQueueTargetGPU.isEmpty ? vm.wakeGPUChoice : vm.colabQueueTargetGPU
+            let detail = vm.colabQueueBlockedBy412
+                ? L("HTTP 412 并发受限", "HTTP 412 Quota Blocked")
+                : L("第 \(vm.colabQueueAttempt) 次 · \(vm.colabQueueElapsedText)", "#\(vm.colabQueueAttempt) · \(vm.colabQueueElapsedText)")
+            let qStatusItem = NSMenuItem(
+                title: L("⏳ 单机型排队: \(gpuTag) (\(detail))", "⏳ Single-GPU Queue: \(gpuTag) (\(detail))"),
+                action: nil,
+                keyEquivalent: ""
+            )
+            qStatusItem.isEnabled = false
+            menu.addItem(qStatusItem)
+
+            if vm.colabQueueBlockedBy412 {
+                let releaseContinueItem = NSMenuItem(
+                    title: L("释放旧实例并继续排队 (\(gpuTag))", "Release Old & Continue Queue (\(gpuTag))"),
+                    action: #selector(handleReleaseAndContinueQueue),
+                    keyEquivalent: ""
+                )
+                releaseContinueItem.target = self
+                menu.addItem(releaseContinueItem)
+            }
+
+            let cancelQueueItem = NSMenuItem(
+                title: L("取消单机型排队", "Cancel Single-GPU Queue"),
+                action: #selector(handleCancelColabQueue),
+                keyEquivalent: ""
+            )
+            cancelQueueItem.target = self
+            menu.addItem(cancelQueueItem)
         }
 
         // 1.5 Colab 机型订阅状态
@@ -446,6 +489,17 @@ final class EpochDeskMenuBarController: NSObject, NSMenuDelegate {
         guard let vm else { return }
         Task { @MainActor in
             await vm.disconnectRemoteColab()
+        }
+    }
+
+    @objc private func handleCancelColabQueue() {
+        vm?.cancelColabGPUQueue()
+    }
+
+    @objc private func handleReleaseAndContinueQueue() {
+        guard let vm else { return }
+        Task { @MainActor in
+            await vm.releaseExistingAndContinueQueue()
         }
     }
 

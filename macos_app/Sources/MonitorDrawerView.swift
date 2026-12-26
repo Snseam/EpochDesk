@@ -13,6 +13,11 @@ struct MonitorDrawerView: View {
     @ObservedObject var vm: StudioViewModel
     let palette: StudioPalette
     let openSettings: (SettingsTab) -> Void
+    @State private var queueTargetGPU: String = ""
+
+    private var effectiveQueuePickerGPU: String {
+        queueTargetGPU.isEmpty ? vm.wakeGPUChoice : queueTargetGPU
+    }
 
     private var subscribedSSHHosts: [SSHHostSubscription] {
         vm.monitorConfig.ssh_hosts.filter(\.enabled)
@@ -39,6 +44,9 @@ struct MonitorDrawerView: View {
             alertTimelineCard
         }
         .onAppear {
+            if queueTargetGPU.isEmpty {
+                queueTargetGPU = vm.wakeGPUChoice
+            }
             if vm.sshHosts.isEmpty {
                 Task { await vm.refreshSSHHosts() }
             }
@@ -173,12 +181,12 @@ struct MonitorDrawerView: View {
 
                 VStack(alignment: .leading, spacing: 5) {
                     HStack {
-                        Text(L("订阅可用机型（有卡时通知）", "Subscribe GPUs (notify when eligible)"))
+                        Text(L("账号资格监控（eligibleGpus）", "Account Eligibility Watch (eligibleGpus)"))
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(.secondary)
                         Spacer()
                         if snap?.logged_in == true {
-                            Text(L("绿点=当前有卡", "Green=available"))
+                            Text(L("绿点=账号有资格", "Green=eligible"))
                                 .font(.system(size: 9.5))
                                 .foregroundStyle(.secondary)
                         }
@@ -205,17 +213,79 @@ struct MonitorDrawerView: View {
                             Task { await vm.saveMonitorConfig(next) }
                         }
                     )) {
-                        Text(L("目标机型有卡时自动唤醒", "Auto-wake when subscribed GPU available"))
-                            .font(.system(size: 11, weight: .medium))
+                        Text(L(
+                            "账号具备所选机型资格时自动唤醒（严格单机型，不降级）",
+                            "Auto-wake when account is eligible for selected GPU (strict single GPU, no fallback)"
+                        ))
+                        .font(.system(size: 11, weight: .medium))
+                        .fixedSize(horizontal: false, vertical: true)
                     }
                     .toggleStyle(.switch)
                     .controlSize(.mini)
                     .disabled(vm.monitorConfig.colab.subscribed_gpus.isEmpty)
                     .accessibilityIdentifier("monitor.colabAutoWakeToggle")
 
-                    Text(L("触发一次后自动关闭，避免循环唤醒与额外扣费。", "Triggers once then auto-disables to avoid wake loops."))
+                    Text(L("触发一次后自动关闭（严格不降级），避免循环唤醒与额外扣费。", "Triggers once (strict no-fallback) then auto-disables to avoid wake loops."))
                         .font(.system(size: 9.5))
                         .foregroundStyle(.secondary)
+                }
+
+                Divider()
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "hourglass")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                        Text(L("单机型持续排队（不降级）", "Single-GPU Queue (No Fallback)"))
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+
+                    if vm.isQueuingColab {
+                        ColabQueueLiveCard(vm: vm, palette: palette)
+                    } else {
+                        HStack(spacing: 6) {
+                            Picker(L("排队机型", "Queue GPU"), selection: Binding(
+                                get: { effectiveQueuePickerGPU },
+                                set: { queueTargetGPU = $0 }
+                            )) {
+                                ForEach(MonitorFormatting.colabGPUChoices, id: \.self) { gpu in
+                                    Text(gpu).tag(gpu)
+                                }
+                            }
+                            .labelsHidden()
+                            .controlSize(.small)
+                            .frame(width: 92)
+                            .accessibilityIdentifier("monitor.queueGpuPicker")
+                            .accessibilityLabel(L("选择单机型排队目标显卡", "Select target GPU for Single-GPU Queue"))
+
+                            Button {
+                                vm.requestStartColabQueue(gpu: effectiveQueuePickerGPU)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "play.fill")
+                                        .font(.system(size: 9))
+                                    Text(L("开始排队", "Start Queue"))
+                                        .font(.system(size: 11, weight: .semibold))
+                                }
+                                .frame(maxWidth: .infinity)
+                            }
+                            .controlSize(.small)
+                            .buttonStyle(.borderedProminent)
+                            .disabled(!vm.cliLoggedIn || vm.isWakingColab)
+                            .accessibilityIdentifier("monitor.startQueueButton")
+                            .accessibilityLabel(L("开始单机型排队等待 \(effectiveQueuePickerGPU)", "Start Single-GPU Queue for \(effectiveQueuePickerGPU)"))
+                        }
+
+                        Text(L(
+                            "按间隔实测抢占目标机型（每 \(vm.colabQueueIntervalSec)s · 最长 \(vm.colabQueueMaxWaitLabel(minutes: vm.colabQueueMaxWaitMinutes))），绝不降级到其他卡。",
+                            "Actively probes target GPU every \(vm.colabQueueIntervalSec)s (max \(vm.colabQueueMaxWaitLabel(minutes: vm.colabQueueMaxWaitMinutes))), never falling back."
+                        ))
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                    }
                 }
 
                 if snap?.logged_in == true || vm.cliLoggedIn {
@@ -833,5 +903,328 @@ struct MonitorDrawerView: View {
         default:
             return ("info.circle.fill", .blue)
         }
+    }
+}
+
+// MARK: - 共享组件：单机型持续排队实时状态卡（Colab 面板 & 监控抽屉复用）
+
+struct ColabQueueLiveCard: View {
+    @ObservedObject var vm: StudioViewModel
+    let palette: StudioPalette
+
+    private var targetGPU: String {
+        vm.colabQueueTargetGPU.isEmpty ? vm.wakeGPUChoice : vm.colabQueueTargetGPU
+    }
+
+    private var stateBadge: (label: String, color: Color) {
+        if vm.colabQueueBlockedBy412 || vm.colabQueueState == "blocked_412" {
+            return (L("配额受限 412", "Quota 412"), .orange)
+        }
+        switch vm.colabQueueState {
+        case "acquired":
+            return (L("已抢到卡", "Acquired"), .green)
+        case "deploying":
+            return (
+                vm.colabQueueActiveDeployMode == "bare"
+                    ? L("配置纯算力环境", "Preparing bare runtime")
+                    : L("部署云端服务", "Deploying cloud server"),
+                Color.accentColor
+            )
+        case "ready":
+            return (L("已就绪", "Ready"), .green)
+        case "timeout":
+            return (L("已超时", "Timeout"), .orange)
+        case "error":
+            return (L("异常", "Error"), .red)
+        default:
+            return (L("排队中", "Queuing"), Color.accentColor)
+        }
+    }
+
+    private var maxWaitDisplay: String {
+        if vm.colabQueueMaxWaitSec <= 0 {
+            return L("不限", "∞")
+        }
+        return vm.colabQueueMaxWaitLabel(minutes: max(1, vm.colabQueueMaxWaitSec / 60))
+    }
+
+    private var existingAcceleratorsText: String {
+        let names = vm.colabQueueExistingSessions.compactMap { session -> String? in
+            if let acc = session.accelerator?.trimmingCharacters(in: .whitespacesAndNewlines), !acc.isEmpty {
+                return acc
+            }
+            if let variant = session.variant?.trimmingCharacters(in: .whitespacesAndNewlines), !variant.isEmpty {
+                return variant
+            }
+            return nil
+        }
+        return names.joined(separator: ", ")
+    }
+
+    var body: some View {
+        let badge = stateBadge
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                if vm.colabQueueBlockedBy412 {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.orange)
+                } else {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .frame(width: 12, height: 12)
+                }
+
+                Text(targetGPU)
+                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.primary)
+
+                Text(badge.label)
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle(badge.color)
+                    .padding(.horizontal, 5.5)
+                    .padding(.vertical, 1.5)
+                    .background(Capsule().fill(badge.color.opacity(0.14)))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+
+                Spacer(minLength: 4)
+
+                Button(L("取消排队", "Cancel")) {
+                    vm.cancelColabGPUQueue()
+                }
+                .controlSize(.mini)
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("colab.queueCancelButton")
+                .accessibilityLabel(L("取消 \(targetGPU) 单机型排队", "Cancel Single-GPU Queue for \(targetGPU)"))
+            }
+
+            HStack(spacing: 5) {
+                Text(vm.colabQueueAttempt > 0
+                     ? L("第 \(vm.colabQueueAttempt) 次", "#\(vm.colabQueueAttempt)")
+                     : L("准备第 1 次…", "Starting #1…"))
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.primary)
+                Text("·")
+                    .foregroundStyle(.secondary)
+                Text("\(vm.colabQueueElapsedText) / \(maxWaitDisplay)")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 2)
+                Text(vm.colabQueueActiveDeployMode == "bare" ? "Bare" : "app.py")
+                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 4.5)
+                    .padding(.vertical, 1)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.06)))
+            }
+
+            if !vm.colabQueueLastError.isEmpty && !vm.colabQueueBlockedBy412 {
+                Text(vm.colabQueueLastError)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if vm.colabQueueBlockedBy412 {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .top, spacing: 5) {
+                        Image(systemName: "exclamationmark.octagon.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.orange)
+                            .padding(.top, 1)
+                        VStack(alignment: .leading, spacing: 2.5) {
+                            Text(L("HTTP 412 并发实例配额受限", "HTTP 412 Concurrency Quota Limit"))
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundStyle(.orange)
+                            Text(L(
+                                "账号下存在其他运行中实例（默认未强杀）。可手动停止或一键释放旧实例后继续排队。",
+                                "Another runtime is active under your account (not auto-killed). Release it below to continue queueing."
+                            ))
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                            if !existingAcceleratorsText.isEmpty {
+                                Text(L("当前占用：\(existingAcceleratorsText)", "Active: \(existingAcceleratorsText)"))
+                                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(.orange)
+                                    .lineLimit(2)
+                            }
+                        }
+                    }
+
+                    Button {
+                        Task { await vm.releaseExistingAndContinueQueue() }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                                .font(.system(size: 10.5))
+                            Text(L("释放旧实例并继续排队", "Release Old & Continue Queue"))
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.borderedProminent)
+                    .tint(.orange)
+                    .accessibilityIdentifier("colab.queueReleaseAndContinueButton")
+                    .accessibilityLabel(L("释放旧实例并继续排队等待 \(targetGPU)", "Release existing runtime and continue queueing for \(targetGPU)"))
+                }
+                .padding(7)
+                .background(RoundedRectangle(cornerRadius: 7).fill(Color.orange.opacity(0.11)))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7)
+                        .strokeBorder(Color.orange.opacity(0.45), lineWidth: 0.9)
+                )
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 8)
+                .fill(vm.colabQueueBlockedBy412 ? Color.orange.opacity(0.06) : Color.accentColor.opacity(0.06))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(vm.colabQueueBlockedBy412 ? Color.orange.opacity(0.55) : palette.cardBorder, lineWidth: 0.9)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("colab.queueLiveCard")
+    }
+}
+
+// MARK: - 单机型持续排队确认弹窗
+
+struct ColabQueueConfirmSheet: View {
+    @ObservedObject var vm: StudioViewModel
+
+    private var targetGPU: String {
+        vm.pendingQueueTargetGPU.isEmpty ? vm.wakeGPUChoice.uppercased() : vm.pendingQueueTargetGPU
+    }
+
+    private var activeRuntimeCount: Int {
+        max(vm.activeVMCount, vm.isConnected ? 1 : 0, vm.colabQueueExistingSessions.count)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Image(systemName: "hourglass.badge.plus")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(L("启动单机型持续排队", "Start Single-GPU Continuous Queue"))
+                        .font(.headline)
+                    HStack(spacing: 6) {
+                        Text(targetGPU)
+                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Color.accentColor))
+                        Text(L("严格单机型不降级", "Strict single GPU · No fallback"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(L("尝试间隔", "Retry Interval"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text("\(vm.colabQueueIntervalSec)s")
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                }
+                HStack {
+                    Text(L("最长等待", "Max Wait"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(vm.colabQueueMaxWaitLabel(minutes: vm.colabQueueMaxWaitMinutes))
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                }
+                HStack {
+                    Text(L("抢到后部署模式", "Post-Acquire Mode"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(vm.colabQueueDeployMode == "bare"
+                         ? L("纯算力裸机 (Bare)", "Bare Compute Runtime")
+                         : L("完整服务 (app.py)", "Full Server (app.py)"))
+                        .font(.system(size: 11.5, weight: .semibold))
+                }
+            }
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.045)))
+
+            if activeRuntimeCount > 0 {
+                HStack(alignment: .top, spacing: 7) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.orange)
+                        .padding(.top, 1)
+                    Text(L(
+                        "当前账号检测到 \(activeRuntimeCount) 台活跃 Colab 实例。继续排队不会强杀该实例，但若达到并发配额上限可能触发 HTTP 412。",
+                        "Detected \(activeRuntimeCount) active Colab runtime(s) under this account. Queueing will not kill it by default, though hitting the concurrency quota may return HTTP 412."
+                    ))
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(9)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.11)))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(Color.orange.opacity(0.35), lineWidth: 0.8)
+                )
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                Toggle(
+                    L("排队前释放其他旧实例以腾出并发配额", "Release other existing instances before queueing to free concurrency quota"),
+                    isOn: $vm.pendingQueueReleaseExisting
+                )
+                .toggleStyle(.checkbox)
+                .font(.callout)
+                .accessibilityIdentifier("colab.queueConfirm.releaseExistingToggle")
+
+                Text(L(
+                    "默认不强杀正在跑任务的机器；如遇 HTTP 412 并发配额受限，排队面板会提示并提供一键释放。",
+                    "Running jobs are never killed by default; if HTTP 412 concurrency limit occurs, the queue panel will alert you and offer a 1-click release."
+                ))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack {
+                Spacer()
+                Button(L("取消", "Cancel"), role: .cancel) {
+                    vm.showColabQueueConfirm = false
+                }
+                .keyboardShortcut(.cancelAction)
+                .accessibilityIdentifier("colab.queueConfirm.cancelButton")
+
+                Button(L("开始排队", "Start Queue")) {
+                    let gpu = targetGPU
+                    let releaseExisting = vm.pendingQueueReleaseExisting
+                    vm.showColabQueueConfirm = false
+                    Task {
+                        await vm.startColabGPUQueue(gpu: gpu, releaseExisting: releaseExisting)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .accessibilityIdentifier("colab.queueConfirm.startButton")
+            }
+            .padding(.top, 4)
+        }
+        .padding(20)
+        .frame(width: 430)
     }
 }

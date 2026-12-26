@@ -165,6 +165,31 @@ extension StudioViewModel {
     }
 
     var contextAwareBannerText: String {
+        if isQueuingColab {
+            let target = colabQueueTargetGPU.isEmpty ? wakeGPUChoice : colabQueueTargetGPU
+            if colabQueueBlockedBy412 {
+                return L(
+                    "⚠️ 排队 \(target) 受限于 HTTP 412 并发配额（第 \(colabQueueAttempt) 次 · \(colabQueueElapsedText)）",
+                    "⚠️ Queue \(target) blocked by HTTP 412 quota (attempt #\(colabQueueAttempt) · \(colabQueueElapsedText))"
+                )
+            }
+            if colabQueueState == "deploying" || colabQueueState == "acquired" {
+                if colabQueueActiveDeployMode == "bare" {
+                    return L(
+                        "已抢到 \(target)，正在配置纯算力环境（\(colabQueueElapsedText)）...",
+                        "Acquired \(target), preparing bare runtime (\(colabQueueElapsedText))..."
+                    )
+                }
+                return L(
+                    "已抢到 \(target)，正在部署云端服务（\(colabQueueElapsedText)）...",
+                    "Acquired \(target), deploying cloud server (\(colabQueueElapsedText))..."
+                )
+            }
+            return L(
+                "单机型排队中：\(target)（第 \(colabQueueAttempt) 次 · \(colabQueueElapsedText)）",
+                "Single-GPU Queue: \(target) (attempt #\(colabQueueAttempt) · \(colabQueueElapsedText))"
+            )
+        }
         if isWakingColab || isDownloadingWeights || isLoadingModel || isGenerating || comfyStarting || sshConnecting || sshModelDownloading || colabBareDownloading || sshServeLaunching {
             if sshModelDownloading {
                 return L("正在向 SSH 主机 \(selectedSSHHostAlias) 后台拉取模型权重...", "Pulling model weights to SSH host \(selectedSSHHostAlias)...")

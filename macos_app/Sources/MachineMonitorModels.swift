@@ -101,6 +101,102 @@ struct ColabBridgeSessionItem: Identifiable, Codable, Equatable, Hashable {
     }
 }
 
+private func decodeFlexibleOptionalInt<K: CodingKey>(
+    from container: KeyedDecodingContainer<K>,
+    forKey key: K
+) -> Int? {
+    if let intVal = try? container.decodeIfPresent(Int.self, forKey: key) {
+        return intVal
+    }
+    if let dblVal = try? container.decodeIfPresent(Double.self, forKey: key) {
+        return Int(dblVal.rounded())
+    }
+    if let strVal = try? container.decodeIfPresent(String.self, forKey: key),
+       let parsed = Int(strVal.trimmingCharacters(in: .whitespacesAndNewlines)) {
+        return parsed
+    }
+    return nil
+}
+
+struct ColabQueueStatusPayload: Codable, Equatable {
+    var gpu: String
+    var state: String
+    var attempt: Int
+    var elapsed_sec: Int
+    var max_wait_sec: Int
+    var interval_sec: Int
+    var next_retry_in_sec: Int
+    var blocked_by_412: Bool
+    var existing_sessions: [ColabBridgeSessionItem]
+    var last_http_status: Int?
+    var last_error: String?
+    var release_existing: Bool
+    var deploy_mode: String
+
+    init(
+        gpu: String = "",
+        state: String = "queuing",
+        attempt: Int = 0,
+        elapsed_sec: Int = 0,
+        max_wait_sec: Int = 0,
+        interval_sec: Int = 30,
+        next_retry_in_sec: Int = 0,
+        blocked_by_412: Bool = false,
+        existing_sessions: [ColabBridgeSessionItem] = [],
+        last_http_status: Int? = nil,
+        last_error: String? = nil,
+        release_existing: Bool = false,
+        deploy_mode: String = "app"
+    ) {
+        self.gpu = gpu
+        self.state = state
+        self.attempt = attempt
+        self.elapsed_sec = elapsed_sec
+        self.max_wait_sec = max_wait_sec
+        self.interval_sec = interval_sec
+        self.next_retry_in_sec = next_retry_in_sec
+        self.blocked_by_412 = blocked_by_412
+        self.existing_sessions = existing_sessions
+        self.last_http_status = last_http_status
+        self.last_error = last_error
+        self.release_existing = release_existing
+        self.deploy_mode = deploy_mode
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case gpu
+        case state
+        case attempt
+        case elapsed_sec
+        case max_wait_sec
+        case interval_sec
+        case next_retry_in_sec
+        case blocked_by_412
+        case existing_sessions
+        case last_http_status
+        case last_error
+        case release_existing
+        case deploy_mode
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.gpu = (try? c.decodeIfPresent(String.self, forKey: .gpu)) ?? ""
+        self.state = (try? c.decodeIfPresent(String.self, forKey: .state)) ?? "queuing"
+        self.attempt = decodeFlexibleInt(from: c, forKey: .attempt, default: 0)
+        self.elapsed_sec = decodeFlexibleInt(from: c, forKey: .elapsed_sec, default: 0)
+        self.max_wait_sec = decodeFlexibleInt(from: c, forKey: .max_wait_sec, default: 0)
+        self.interval_sec = decodeFlexibleInt(from: c, forKey: .interval_sec, default: 30)
+        self.next_retry_in_sec = decodeFlexibleInt(from: c, forKey: .next_retry_in_sec, default: 0)
+        self.blocked_by_412 = (try? c.decodeIfPresent(Bool.self, forKey: .blocked_by_412)) ?? false
+        self.existing_sessions = (try? c.decodeIfPresent([ColabBridgeSessionItem].self, forKey: .existing_sessions)) ?? []
+        self.last_http_status = decodeFlexibleOptionalInt(from: c, forKey: .last_http_status)
+        self.last_error = try? c.decodeIfPresent(String.self, forKey: .last_error)
+        self.release_existing = (try? c.decodeIfPresent(Bool.self, forKey: .release_existing)) ?? false
+        self.deploy_mode = (try? c.decodeIfPresent(String.self, forKey: .deploy_mode)) ?? "app"
+    }
+}
+
 struct MonitorRules: Codable, Equatable, Hashable {
     var idle_enabled: Bool
     var idle_util_pct: Double

@@ -231,7 +231,7 @@ struct EnhancedRunLogPanel: View {
                     ProgressView(value: vm.progressValue)
                         .progressViewStyle(.linear)
                         .controlSize(.small)
-                } else if vm.isWakingColab || vm.sshConnecting || vm.sshModelDownloading || vm.colabBareDownloading || vm.sshServeLaunching {
+                } else if vm.isWakingColab || vm.isQueuingColab || vm.sshConnecting || vm.sshModelDownloading || vm.colabBareDownloading || vm.sshServeLaunching {
                     ProgressView()
                         .progressViewStyle(.linear)
                         .controlSize(.small)
@@ -254,6 +254,9 @@ struct EnhancedRunLogPanel: View {
     }
 
     private var bannerIcon: String {
+        if vm.isQueuingColab {
+            return vm.colabQueueBlockedBy412 ? "exclamationmark.triangle.fill" : "hourglass"
+        }
         if isTaskStreaming { return "bolt.horizontal.circle.fill" }
         if vm.computeBackend == .ssh {
             return vm.sshConnected ? "checkmark.circle.fill" : "server.rack"
@@ -262,14 +265,31 @@ struct EnhancedRunLogPanel: View {
     }
 
     private var bannerTint: Color {
-        if isTaskStreaming { return Color.accentColor }
+        if vm.isQueuingColab && vm.colabQueueBlockedBy412 { return Color.orange }
+        if isTaskStreaming || vm.isQueuingColab { return Color.accentColor }
         let connected = vm.computeBackend == .ssh ? vm.sshConnected : vm.isConnected
         return connected ? Color.green : Color.secondary
     }
 
     @ViewBuilder
     private var bannerQuickAction: some View {
-        if !isTaskStreaming {
+        if vm.isWakingColab {
+            Button(L("取消", "Cancel")) {
+                vm.cancelColabWake()
+            }
+            .controlSize(.mini)
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("runLog.cancelWakeButton")
+            .accessibilityLabel(L("取消 Colab 唤醒部署", "Cancel Colab wake deployment"))
+        } else if vm.isQueuingColab {
+            Button(L("取消", "Cancel")) {
+                vm.cancelColabGPUQueue()
+            }
+            .controlSize(.mini)
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("runLog.cancelQueueButton")
+            .accessibilityLabel(L("取消单机型排队", "Cancel Single-GPU Queue"))
+        } else if !isTaskStreaming {
             if vm.computeBackend == .colab && !vm.isConnected && vm.cliLoggedIn {
                 Button(L("唤醒", "Wake")) {
                     Task { await vm.wakeColabHeadless() }

@@ -145,7 +145,7 @@ struct ActivityRailView: View {
         case .colab:
             if vm.isConnected {
                 statusDotPill(color: .green)
-            } else if vm.isWakingColab || !vm.costGuardWarningMessage.isEmpty {
+            } else if vm.isWakingColab || vm.isQueuingColab || !vm.costGuardWarningMessage.isEmpty {
                 statusDotPill(color: .orange)
             }
         case .ssh:

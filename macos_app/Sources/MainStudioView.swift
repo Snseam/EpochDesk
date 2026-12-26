@@ -19,6 +19,7 @@ struct MainStudioView: View {
 
     var isTaskStreaming: Bool {
         vm.isWakingColab
+            || vm.isQueuingColab
             || vm.isDownloadingWeights
             || vm.isLoadingModel
             || vm.isUnloadingModel
@@ -108,6 +109,9 @@ struct MainStudioView: View {
         }
         .sheet(isPresented: $vm.showAddCustomModelSheet) {
             AddCustomHFModelMacSheet(vm: vm)
+        }
+        .sheet(isPresented: $vm.showColabQueueConfirm) {
+            ColabQueueConfirmSheet(vm: vm)
         }
         .onAppear {
             EpochDeskMenuBarController.shared.openMainWindow = { [openWindow] in
@@ -595,7 +599,11 @@ struct MainStudioView: View {
         }
 
         if vm.cliLoggedIn {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Text(L("目标机型", "GPU"))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 4)
                 Picker(L("机型", "GPU"), selection: $vm.wakeGPUChoice) {
                     Text("G4 · PRO 6000").tag("G4")
                     Text("H100 · 80GB").tag("H100")
@@ -604,26 +612,30 @@ struct MainStudioView: View {
                     Text("T4 · 16GB").tag("T4")
                 }
                 .labelsHidden()
-                .frame(width: 138)
+                .frame(width: 156)
+                .disabled(vm.isWakingColab)
                 .help(L(
                     "第一次建议 T4（16GB，约 2.2 CU/小时）；跑大模型选 G4 (NVIDIA RTX PRO 6000 Blackwell · 96GB 显存)",
                     "T4 (16GB, about 2.2 CU/h) is a good first choice; pick G4 (NVIDIA RTX PRO 6000 Blackwell · 96GB VRAM) for large models"
                 ))
                 .accessibilityIdentifier("colab.gpuPicker")
                 .accessibilityLabel(L("Colab GPU 机型", "Colab GPU type"))
+            }
 
-                let switchingGPU = vm.isConnected
-                    && vm.connectedCanonicalGPUChoice != nil
-                    && vm.connectedCanonicalGPUChoice != vm.wakeGPUChoice
+            let switchingGPU = vm.isConnected
+                && vm.connectedCanonicalGPUChoice != nil
+                && vm.connectedCanonicalGPUChoice != vm.wakeGPUChoice
+
+            HStack(spacing: 5) {
                 Button {
                     Task { await vm.wakeColabHeadless() }
                 } label: {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
                         if vm.isWakingColab {
-                            ProgressView().controlSize(.small)
+                            ProgressView().controlSize(.mini)
                         } else {
                             Image(systemName: switchingGPU ? "arrow.triangle.2.circlepath" : "bolt.fill")
-                                .font(.caption)
+                                .font(.caption2)
                         }
                         Text(vm.isWakingColab
                              ? L("唤醒部署中...", "Deploying...")
@@ -631,15 +643,56 @@ struct MainStudioView: View {
                                 ? L("切换为 \(vm.wakeGPUChoice)", "Switch to \(vm.wakeGPUChoice)")
                                 : L("唤醒实例并部署", "Wake & Deploy")))
                             .fontWeight(.medium)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     }
                     .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
+                .controlSize(.small)
                 .disabled(vm.isWakingColab)
                 .accessibilityIdentifier("colab.wakeButton")
                 .accessibilityLabel(switchingGPU
                     ? L("切换为 \(vm.wakeGPUChoice) 实例并部署", "Switch to \(vm.wakeGPUChoice) runtime & deploy")
                     : L("唤醒 \(vm.wakeGPUChoice) 实例并部署", "Wake \(vm.wakeGPUChoice) runtime & deploy"))
+
+                if vm.isWakingColab {
+                    Button(L("取消", "Cancel")) {
+                        vm.cancelColabWake()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .fixedSize()
+                    .help(L("立即终止当前唤醒部署流程并解除按钮锁定", "Terminate current wake deployment and unlock controls"))
+                    .accessibilityIdentifier("colab.cancelWakeButton")
+                    .accessibilityLabel(L("取消唤醒部署", "Cancel wake deployment"))
+                } else if !vm.isQueuingColab {
+                    Button {
+                        vm.requestStartColabQueue(gpu: vm.wakeGPUChoice)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "hourglass")
+                                .font(.caption2)
+                            Text(L("排队等 \(vm.wakeGPUChoice)", "Queue \(vm.wakeGPUChoice)"))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .fixedSize()
+                    .help(L(
+                        "单机型持续排队等待 \(vm.wakeGPUChoice)，严格不降级到其他机型",
+                        "Continuously queue for \(vm.wakeGPUChoice) without downgrading to another GPU"
+                    ))
+                    .accessibilityIdentifier("colab.queueButton")
+                    .accessibilityLabel(L("排队等 \(vm.wakeGPUChoice)", "Queue \(vm.wakeGPUChoice)"))
+                }
+            }
+
+            if vm.isQueuingColab {
+                ColabQueueLiveCard(vm: vm, palette: StudioPalette(colorScheme: colorScheme))
+                    .padding(.top, 2)
             }
 
             settingsSummaryRow(
