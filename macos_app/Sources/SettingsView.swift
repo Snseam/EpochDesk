@@ -283,23 +283,39 @@ struct OAuthCodeInputRow: View {
     @ObservedObject var vm: StudioViewModel
 
     var body: some View {
-        HStack(spacing: 6) {
-            TextField(
-                L("授权码", "Auth Code"),
-                text: $vm.oauthCodeText,
-                prompt: Text(L("粘贴浏览器显示的授权码", "Paste auth code from browser"))
-            )
-            .textFieldStyle(.roundedBorder)
-            .labelsHidden()
-            .accessibilityIdentifier("colab.oauthCodeField")
-            Button(L("确认", "Confirm")) { Task { await vm.submitGoogleOAuthCode() } }
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                TextField(
+                    L("授权码", "Auth Code"),
+                    text: $vm.oauthCodeText,
+                    prompt: Text(L("粘贴浏览器显示的授权码或回调链接", "Paste auth code or callback URL from browser"))
+                )
+                .textFieldStyle(.roundedBorder)
+                .labelsHidden()
+                .disabled(vm.isSubmittingOAuthCode)
+                .onSubmit { Task { await vm.submitGoogleOAuthCode() } }
+                .accessibilityIdentifier("colab.oauthCodeField")
+                Button(vm.isSubmittingOAuthCode ? L("验证中…", "Verifying…") : L("确认", "Confirm")) {
+                    Task { await vm.submitGoogleOAuthCode() }
+                }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
-            Button(L("取消", "Cancel")) {
-                vm.showOAuthCodeInput = false
-                vm.oauthCodeText = ""
+                .disabled(vm.isSubmittingOAuthCode || vm.oauthCodeText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button(L("取消", "Cancel")) {
+                    vm.showOAuthCodeInput = false
+                    vm.oauthCodeText = ""
+                    vm.oauthErrorMessage = ""
+                }
+                .controlSize(.small)
+                .disabled(vm.isSubmittingOAuthCode)
             }
-            .controlSize(.small)
+            if !vm.oauthErrorMessage.isEmpty {
+                Text(vm.oauthErrorMessage)
+                    .font(.caption2)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
         }
     }
 }

@@ -179,6 +179,9 @@ class StudioViewModel: ObservableObject {
     @Published var accountEmail: String = ""
     @Published var showOAuthCodeInput: Bool = false
     @Published var oauthCodeText: String = ""
+    @Published var isStartingOAuth: Bool = false
+    @Published var isSubmittingOAuthCode: Bool = false
+    @Published var oauthErrorMessage: String = ""
     @Published var officialCUBalance: Double? = nil
 
     var displayAccountLabel: String {

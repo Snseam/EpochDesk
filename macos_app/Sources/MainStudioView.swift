@@ -580,10 +580,13 @@ struct MainStudioView: View {
                 .accessibilityIdentifier("colab.accountMenu")
                 .accessibilityLabel(L("Google 账号菜单", "Google account menu"))
             } else {
-                Button(L("绑定", "Bind")) { Task { await vm.startGoogleOAuthLogin() } }
-                    .controlSize(.small)
-                    .accessibilityIdentifier("colab.bindAccountButton")
-                    .accessibilityLabel(L("绑定 Google 账号", "Bind Google account"))
+                Button(vm.isStartingOAuth ? L("打开授权页…", "Opening…") : L("绑定", "Bind")) {
+                    Task { await vm.startGoogleOAuthLogin() }
+                }
+                .controlSize(.small)
+                .disabled(vm.isStartingOAuth)
+                .accessibilityIdentifier("colab.bindAccountButton")
+                .accessibilityLabel(L("绑定 Google 账号", "Bind Google account"))
             }
         }
 

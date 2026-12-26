@@ -231,13 +231,19 @@ extension StudioViewModel {
     }
 
     func startGoogleOAuthLogin(switchingAccount: Bool = false) async {
+        guard !isStartingOAuth else { return }
+        isStartingOAuth = true
+        oauthErrorMessage = ""
+        defer { isStartingOAuth = false }
         let out = await runBridgeCommand(["auth_url"], installIfMissing: true)
         guard let data = out.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let authURLStr = json["auth_url"] as? String,
               let url = URL(string: authURLStr) else {
             if !statusMessage.contains("初始化") && !statusMessage.contains("Initializ") && !statusMessage.contains("Python") {
-                statusMessage = L("获取 Google 授权链接失败", "Failed to obtain Google OAuth authorization URL")
+                let err = L("获取 Google 授权链接失败", "Failed to obtain Google OAuth authorization URL")
+                statusMessage = err
+                oauthErrorMessage = err
             }
             return
         }
@@ -257,6 +263,7 @@ extension StudioViewModel {
         accountEmail = ""
         showOAuthCodeInput = false
         oauthCodeText = ""
+        oauthErrorMessage = ""
         officialCUBalance = nil
         officialBurnRate = nil
         activeVMCount = 0
@@ -270,15 +277,21 @@ extension StudioViewModel {
     }
 
     func submitGoogleOAuthCode() async {
+        guard !isSubmittingOAuthCode else { return }
         let code = oauthCodeText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !code.isEmpty else { return }
+        isSubmittingOAuthCode = true
+        oauthErrorMessage = ""
+        defer { isSubmittingOAuthCode = false }
         let prevEmail = accountEmail
         let wasLoggedIn = cliLoggedIn
         statusMessage = L("正在验证授权码并同步账户余额...", "Verifying authorization code & syncing CU balance...")
-        let out = await runBridgeCommand(["auth_code", code], installIfMissing: true)
+        let out = await runBridgeCommand(["auth_code", "--", code], installIfMissing: true)
         guard let data = out.data(using: .utf8),
               let decoded = try? JSONDecoder().decode(BridgeAuthStatusResponse.self, from: data) else {
-            statusMessage = L("授权验证失败，请重试。", "Authorization verification failed. Please try again.")
+            let err = L("授权验证失败，请重试。", "Authorization verification failed. Please try again.")
+            statusMessage = err
+            oauthErrorMessage = err
             return
         }
         if decoded.logged_in == true {
@@ -291,6 +304,7 @@ extension StudioViewModel {
             accountEmail = newEmail
             showOAuthCodeInput = false
             oauthCodeText = ""
+            oauthErrorMessage = ""
             officialCUBalance = decoded.paid_balance
             officialBurnRate = decoded.burn_rate_hourly
             activeVMCount = decoded.active_assignments ?? 0
@@ -305,10 +319,12 @@ extension StudioViewModel {
             await syncCurrentAccountToKeychain()
             await refreshMultiAccountDashboard(queryLiveBalances: false)
         } else {
-            statusMessage = L(
-                "授权码无效: \(decoded.error ?? "请重新获取")",
-                "Invalid authorization code: \(decoded.error ?? "please generate a new code")"
+            let err = L(
+                "授权失败: \(decoded.error ?? "请重新点击「绑定」获取新的授权码")",
+                "Authorization failed: \(decoded.error ?? "please click Bind again to get a new code")"
             )
+            statusMessage = err
+            oauthErrorMessage = err
         }
     }
 
