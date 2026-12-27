@@ -8,6 +8,7 @@ enum EpochDeskKeychain {
     private static let service = "dev.snseam.epochdesk.admin"
     private static let oauthService = "dev.snseam.epochdesk.google_oauth"
     private static let hubTokenService = "dev.snseam.epochdesk.hub_tokens"
+    private static let meshService = "dev.snseam.epochdesk.mesh"
     private static let legacyDefaultsKey = "adminPasswordsByURL"
     private static let migratedFlagKey = "migratedAdminPasswordsToKeychain_v1"
 
@@ -155,6 +156,57 @@ enum EpochDeskKeychain {
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: oauthService,
             kSecAttrAccount as String: key
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
+
+    // MARK: - 分布式 Mesh 密钥 Keychain 安全存储 (dev.snseam.epochdesk.mesh)
+
+    @discardableResult
+    static func saveMeshSecret(_ secret: String, forKey key: String) -> Bool {
+        guard !isDisabledForSession else { return false }
+        let account = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !account.isEmpty, !secret.isEmpty else { return false }
+        let data = Data(secret.utf8)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: meshService,
+            kSecAttrAccount as String: account
+        ]
+        let updateStatus = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if updateStatus == errSecSuccess { return true }
+        var addQuery = query
+        addQuery[kSecValueData as String] = data
+        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
+    }
+
+    static func loadMeshSecret(forKey key: String) -> String {
+        guard !isDisabledForSession else { return "" }
+        let account = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !account.isEmpty else { return "" }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: meshService,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data,
+              let str = String(data: data, encoding: .utf8) else { return "" }
+        return str
+    }
+
+    static func deleteMeshSecret(forKey key: String) {
+        guard !isDisabledForSession else { return }
+        let account = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !account.isEmpty else { return }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: meshService,
+            kSecAttrAccount as String: account
         ]
         SecItemDelete(query as CFDictionary)
     }

@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="referrer" content="no-referrer" />
+  <title>EpochDesk Mesh Observer</title>
+  <link rel="icon" type="image/svg+xml" href="/mesh/assets/favicon.svg" />
+  <link rel="stylesheet" href="/mesh/assets/mesh.css" />
+</head>
+<body>
+  <header class="mesh-header">
+    <div class="mesh-brand">
+      <img src="/mesh/assets/favicon.svg" alt="EpochDesk" class="mesh-logo" />
+      <div>
+        <div class="mesh-title-row">
+          <span class="mesh-title">EpochDesk</span>
+          <span class="mesh-badge-ro" id="badge-ro">只读观察</span>
+        </div>
+        <div class="mesh-subtitle" id="node-subtitle">正在连接宿主节点…</div>
+      </div>
+    </div>
+    <div class="mesh-header-actions">
+      <span class="conn-pill conn-connecting" id="conn-pill">连接中</span>
+      <button class="btn-icon" id="btn-lang" type="button" title="中 / EN">EN</button>
+      <button class="btn-icon" id="btn-refresh" type="button" title="刷新">↻</button>
+      <button class="btn-icon hidden" id="btn-logout" type="button" title="退出">⎋</button>
+    </div>
+  </header>
+
+  <main class="mesh-main">
+    <section id="login-view" class="card login-card hidden">
+      <h2 id="login-title">连接 EpochDesk 宿主节点</h2>
+      <p class="muted" id="login-desc">
+        请输入宿主设备生成的 5 分钟一次性配对码，或扫描宿主「节点组网」抽屉中的手机查看二维码。
+      </p>
+      <form id="login-form" class="login-form">
+        <input
+          id="input-code"
+          type="text"
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false"
+          placeholder="pt_..."
+        />
+        <button id="btn-login" type="submit" class="btn-primary">连接只读视图</button>
+      </form>
+      <div id="login-error" class="error-banner hidden"></div>
+    </section>
+
+    <section id="dashboard-view" class="dashboard hidden">
+      <div class="summary-strip" id="summary-strip"></div>
+
+      <section class="panel" id="section-colab">
+        <div class="panel-header">
+          <h2 id="hdr-colab">Colab 算力状态</h2>
+          <span class="panel-meta" id="colab-meta"></span>
+        </div>
+        <div id="colab-body"></div>
+      </section>
+
+      <section class="panel" id="section-ssh">
+        <div class="panel-header">
+          <h2 id="hdr-ssh">SSH 机器监控</h2>
+          <span class="panel-meta" id="ssh-meta"></span>
+        </div>
+        <div id="ssh-body" class="grid-cards"></div>
+      </section>
+
+      <section class="panel hidden" id="section-probe">
+        <div class="panel-header">
+          <h2 id="hdr-probe">活跃训练探测 (Live Probe)</h2>
+          <span class="panel-meta" id="probe-meta"></span>
+        </div>
+        <div id="probe-body" class="grid-cards"></div>
+      </section>
+
+      <section class="panel" id="section-alerts">
+        <div class="panel-header">
+          <h2 id="hdr-alerts">实时告警流</h2>
+          <span class="panel-meta" id="alerts-meta"></span>
+        </div>
+        <div id="alerts-body" class="alerts-list"></div>
+      </section>
+    </section>
+  </main>
+
+  <script src="/mesh/assets/mesh.js" defer></script>
+</body>
+</html>

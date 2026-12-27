@@ -73,14 +73,27 @@ TOOLS: list[dict[str, Any]] = [
                     "type": "string",
                     "description": "Optional saved Google account email or alias (Colab target only).",
                 },
+                "node": {
+                    "type": "string",
+                    "description": "Optional federated mesh node ID/name or 'all' for read-only multi-node Colab/SSH status.",
+                },
             },
             "additionalProperties": False,
         },
     },
     {
         "name": "ssh_hosts",
-        "description": "List all configured SSH GPU hosts discovered from ~/.ssh/config and EpochDesk custom hosts.",
-        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "description": "List all configured SSH GPU hosts discovered from ~/.ssh/config and EpochDesk custom hosts, or across federated mesh nodes when `node` is specified.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "node": {
+                    "type": "string",
+                    "description": "Optional federated mesh node ID/name or 'all' to list SSH hosts reported by remote peers (read-only).",
+                },
+            },
+            "additionalProperties": False,
+        },
     },
     {
         "name": "colab_accounts",
@@ -528,9 +541,21 @@ TOOLS: list[dict[str, Any]] = [
                     "description": "When poll=true, skip live nvidia-smi telemetry inside the active Colab VM (default false).",
                     "default": False,
                 },
+                "node": {
+                    "type": "string",
+                    "description": "Optional federated mesh node filter: omit for local host, 'all' for all nodes, or a specific node ID / display name.",
+                },
             },
             "additionalProperties": False,
         },
+    },
+    {
+        "name": "mesh_peers",
+        "description": (
+            "List EpochDesk distributed mesh status, transport mode (LAN / Existing VPN / EasyTier --no-tun), "
+            "connected remote host nodes with latency/P2P vs Relay state, and paired viewer devices."
+        ),
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
     {
         "name": "monitor_subscribe",
@@ -1178,7 +1203,47 @@ def _redact_monitor_payload(payload: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _fetch_mesh_endpoint(path: str) -> dict[str, Any]:
+    try:
+        return _research_request("GET", path)
+    except Exception:
+        import mesh_federation
+
+        mgr = mesh_federation.MeshFederationManager(auto_start=False)
+        parsed = urllib.parse.urlparse(path)
+        qs = urllib.parse.parse_qs(parsed.query)
+        payload, _ = mgr.handle_local_api("GET", parsed.path, qs, {})
+        return payload
+
+
+def _mesh_peers(_arguments: dict[str, Any]) -> dict[str, Any]:
+    st = _fetch_mesh_endpoint("/api/mesh/status")
+    fed = _fetch_mesh_endpoint("/api/mesh/federated")
+    return {
+        "ok": bool(st.get("ok")),
+        "enabled": bool((st.get("config") or {}).get("enabled")),
+        "local_node": {
+            "node_id": (st.get("config") or {}).get("node_id", ""),
+            "display_name": (st.get("config") or {}).get("display_name", ""),
+            "transport_mode": ((st.get("config") or {}).get("transport") or {}).get("mode", "lan_direct"),
+        },
+        "gateway": st.get("gateway") or {},
+        "easytier": {
+            "running": bool((st.get("easytier") or {}).get("running")),
+            "virtual_ip": ((st.get("easytier") or {}).get("topology") or {}).get("virtual_ip", ""),
+            "peers": ((st.get("easytier") or {}).get("topology") or {}).get("peers") or [],
+        },
+        "summary": fed.get("summary") or {},
+        "nodes": [n.get("node") for n in (fed.get("nodes") or []) if isinstance(n, dict)],
+        "inbound_clients": st.get("inbound_clients") or [],
+    }
+
+
 def _monitor_status(arguments: dict[str, Any]) -> dict[str, Any]:
+    node = str(arguments.get("node") or "").strip()
+    if node:
+        qs = urllib.parse.urlencode({"node": node})
+        return _fetch_mesh_endpoint(f"/api/mesh/federated?{qs}")
     mm = _load_machine_monitor()
     if arguments.get("poll") is True:
         payload = mm.run_poll(skip_colab_telemetry=arguments.get("skip_colab_telemetry") is True)
@@ -1268,6 +1333,7 @@ MONITOR_HANDLERS = {
     "monitor_status": _monitor_status,
     "monitor_subscribe": _monitor_subscribe,
     "monitor_alerts": _monitor_alerts,
+    "mesh_peers": _mesh_peers,
 }
 
 
@@ -1315,6 +1381,18 @@ def call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     ssh_alias = _parse_ssh_target(str(arguments.get("target") or "colab"))
 
     if name == "ssh_hosts":
+        node = str(arguments.get("node") or "").strip()
+        if node:
+            qs = urllib.parse.urlencode({"node": node})
+            fed = _fetch_mesh_endpoint(f"/api/mesh/federated?{qs}")
+            hosts: list[dict[str, Any]] = []
+            for env in fed.get("nodes") or []:
+                nmeta = env.get("node") or {}
+                for snap in env.get("ssh_snapshots") or []:
+                    item = dict(snap)
+                    item["source_node"] = nmeta
+                    hosts.append(item)
+            return {"ok": bool(fed.get("ok")), "node_filter": node, "hosts": hosts}
         rc, out, err = _run_ssh_bridge(["hosts"], timeout=20)
         data = _parse_last_json(out)
         data["exit_code"] = rc
@@ -1323,6 +1401,26 @@ def call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         return data
 
     if name == "colab_status":
+        node = str(arguments.get("node") or "").strip()
+        if node:
+            qs = urllib.parse.urlencode({"node": node})
+            fed = _fetch_mesh_endpoint(f"/api/mesh/federated?{qs}")
+            items = []
+            for env in fed.get("nodes") or []:
+                nmeta = env.get("node") or {}
+                if ssh_alias:
+                    match = next((s for s in (env.get("ssh_snapshots") or []) if s.get("alias") == ssh_alias), None)
+                    if match is not None:
+                        items.append({"source_node": nmeta, "ssh_snapshot": match})
+                else:
+                    items.append(
+                        {
+                            "source_node": nmeta,
+                            "colab_snapshot": env.get("colab_snapshot"),
+                            "colab_queue": env.get("colab_queue"),
+                        }
+                    )
+            return {"ok": bool(fed.get("ok")), "target": f"ssh:{ssh_alias}" if ssh_alias else "colab", "node_filter": node, "nodes": items}
         if ssh_alias:
             rc, out, err = _run_ssh_bridge(["status", "--host", ssh_alias], timeout=35)
             data = _parse_last_json(out)

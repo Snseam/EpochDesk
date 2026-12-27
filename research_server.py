@@ -929,6 +929,7 @@ class ResearchStore:
         self.sse = SSEHub()
         self.webhook_url = os.environ.get("EPOCHDESK_ALERT_WEBHOOK", "").strip()
         self.probe_manager: Any = None
+        self.mesh_manager: Any = None
 
         self.active_workspace = _safe_name(active_workspace, "default")
         self.ensure_workspace(self.active_workspace)
@@ -981,6 +982,23 @@ class ResearchStore:
 
     def stop_probe(self) -> None:
         mgr = self.probe_manager
+        if mgr is not None:
+            mgr.stop()
+
+    def get_mesh_manager(self) -> Any:
+        with self._lock:
+            if self.mesh_manager is None:
+                import mesh_federation
+
+                self.mesh_manager = mesh_federation.MeshFederationManager(
+                    research_store=self,
+                    ui_dir=UI_DIR,
+                    auto_start=False,
+                )
+            return self.mesh_manager
+
+    def stop_mesh(self) -> None:
+        mgr = self.mesh_manager
         if mgr is not None:
             mgr.stop()
 
@@ -3446,6 +3464,10 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
             raw = path if path is not None else self._current_path()
             return raw == "/api/probe" or raw.startswith("/api/probe/")
 
+        def _is_mesh_path(self, path: str | None = None) -> bool:
+            raw = path if path is not None else self._current_path()
+            return raw == "/api/mesh" or raw.startswith("/api/mesh/")
+
         def _is_local_only_path(self, path: str | None = None) -> bool:
             raw = path if path is not None else self._current_path()
             return (
@@ -3456,6 +3478,8 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
                 or raw.startswith("/api/monitor/")
                 or raw == "/api/probe"
                 or raw.startswith("/api/probe/")
+                or raw == "/api/mesh"
+                or raw.startswith("/api/mesh/")
             )
 
         def _check_sync_origin(self) -> bool:
@@ -3733,6 +3757,45 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
                 )
                 return
 
+            if path == "/api/mesh/events":
+                if not self._check_auth() or not self._check_sync_origin():
+                    return
+                self.close_connection = True
+                try:
+                    self.connection.settimeout(30.0)
+                except OSError:
+                    pass
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Connection", "close")
+                origin = self.headers.get("Origin", "").strip()
+                if _is_loopback_origin(origin):
+                    self.send_header("Access-Control-Allow-Origin", origin)
+                self.end_headers()
+                mgr = store.get_mesh_manager()
+                q = mgr.local_sse.subscribe("local_ui")
+                try:
+                    self.wfile.write(
+                        f"event: connected\ndata: {json.dumps({'ok': True})}\n\n".encode("utf-8")
+                    )
+                    self.wfile.flush()
+                    while True:
+                        try:
+                            msg = q.get(timeout=15)
+                            if msg is None:
+                                break
+                            self.wfile.write(msg)
+                            self.wfile.flush()
+                        except queue.Empty:
+                            self.wfile.write(b": keepalive\n\n")
+                            self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+                    pass
+                finally:
+                    mgr.local_sse.unsubscribe(q)
+                return
+
             if path == "/api/events":
                 if not self._check_auth():
                     return
@@ -3979,6 +4042,10 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
                 self._handle_probe("GET", path, {})
                 return
 
+            if self._is_mesh_path(path):
+                self._handle_mesh("GET", path, qs, {})
+                return
+
             if self._handle_reader_get(path, qs):
                 return
 
@@ -3998,6 +4065,11 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
             import machine_monitor
 
             payload, status = machine_monitor.handle_api(method, path, body)
+            if method == "POST" and status == 200 and store.mesh_manager is not None:
+                try:
+                    store.mesh_manager.publish_local_update(reason=path)
+                except Exception:
+                    pass
             self._send_json(payload, status)
 
         def _handle_probe(self, method: str, path: str, body: dict[str, Any]) -> None:
@@ -4006,6 +4078,18 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
             import live_probe
 
             payload, status = live_probe.handle_api(store.get_probe_manager(), self._ws, method, path, body)
+            if method == "POST" and status in (200, 201) and store.mesh_manager is not None:
+                try:
+                    store.mesh_manager.publish_local_update(reason=path)
+                except Exception:
+                    pass
+            self._send_json(payload, status)
+
+        def _handle_mesh(self, method: str, path: str, qs: dict[str, list[str]], body: dict[str, Any]) -> None:
+            if not self._check_sync_origin():
+                return
+            mgr = store.get_mesh_manager()
+            payload, status = mgr.handle_local_api(method, path, qs, body)
             self._send_json(payload, status)
 
         def do_POST(self) -> None:
@@ -4165,6 +4249,10 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
                 self._handle_probe("POST", path, body)
                 return
 
+            if self._is_mesh_path(path):
+                self._handle_mesh("POST", path, urllib.parse.parse_qs(parsed.query), body)
+                return
+
             if self._handle_reader_post(path, body):
                 return
 
@@ -4239,6 +4327,10 @@ def make_handler(store: ResearchStore, ui_dir: Path, port: int, token: str = "")
                 return
             self._ws = self._request_workspace(urllib.parse.parse_qs(parsed.query))
 
+            if self._is_mesh_path(path):
+                self._handle_mesh("DELETE", path, urllib.parse.parse_qs(parsed.query), {})
+                return
+
             if path.startswith("/api/runs/"):
                 rid = path[len("/api/runs/") :].strip("/")
                 self._send_json({"ok": store.delete_run(rid, ws_name=self._ws)})
@@ -4267,6 +4359,10 @@ def create_server(
     store = ResearchStore(workspace_root or DEFAULT_WORKSPACE_ROOT, active_workspace=active_workspace)
     if start_probe:
         store.get_probe_manager().start()
+        try:
+            store.get_mesh_manager().start()
+        except Exception:
+            pass
     handler_cls = make_handler(store, ui_dir or UI_DIR, port, token=token)
 
     class ReusableHTTPServer(ThreadingHTTPServer):
@@ -4281,6 +4377,7 @@ def create_server(
 
         def server_close(self) -> None:
             try:
+                store.stop_mesh()
                 store.close()
             finally:
                 super().server_close()
@@ -4319,6 +4416,7 @@ def main(argv: list[str] | None = None) -> int:
         httpd.serve_forever()
     finally:
         store.stop_probe()
+        store.stop_mesh()
         httpd.server_close()
     return 0
 

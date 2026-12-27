@@ -1094,8 +1094,8 @@ class TestMonitorHttpAndMcp(MonitorBaseTestCase):
 
         rpc = epochdesk_mcp.handle_rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         tools = {t["name"]: t for t in rpc["result"]["tools"]}
-        self.assertEqual(len(tools), 24)
-        for name in ("monitor_status", "monitor_subscribe", "monitor_alerts"):
+        self.assertEqual(len(tools), 25)
+        for name in ("monitor_status", "monitor_subscribe", "monitor_alerts", "mesh_peers"):
             self.assertIn(name, tools)
 
         # P1-8: Before any poll, ssh_snapshots is a list ([]) and last_poll_at is a str ("")

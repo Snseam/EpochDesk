@@ -8,6 +8,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     case account
     case colab
     case monitor
+    case mesh
     case agent
     case catalog
 
@@ -19,6 +20,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .account: return L("账号", "Accounts")
         case .colab: return "Colab"
         case .monitor: return L("监控与通知", "Monitor & Alerts")
+        case .mesh: return L("节点与组网", "Mesh")
         case .agent: return L("Agent 与 API", "Agent & API")
         case .catalog: return L("模型目录", "Models")
         }
@@ -30,6 +32,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .account: return "person.crop.circle"
         case .colab: return "cpu"
         case .monitor: return "bell.badge"
+        case .mesh: return "point.3.connected.trianglepath.dotted"
         case .agent: return "terminal"
         case .catalog: return "square.stack.3d.up"
         }
@@ -203,6 +206,7 @@ struct SettingsView: View {
                 case .account: AccountSettingsTab(vm: vm)
                 case .colab: ColabSettingsTab(vm: vm)
                 case .monitor: MonitorSettingsTab(vm: vm)
+                case .mesh: MeshSettingsTab(vm: vm)
                 case .agent: AgentSettingsTab(vm: vm)
                 case .catalog: CatalogSettingsTab(vm: vm)
                 }
@@ -210,7 +214,7 @@ struct SettingsView: View {
             .formStyle(.grouped)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(width: 660, height: 680)
+        .frame(width: 700, height: 690)
         .navigationTitle("\(L("设置", "Settings")) – \(vm.settingsTab.title)")
         .id(i18n.lang)
     }
@@ -233,7 +237,7 @@ struct SettingsTabButton: View {
                     .minimumScaleFactor(0.85)
             }
             .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-            .frame(width: 102, height: 48)
+            .frame(width: 92, height: 48)
             .background(
                 RoundedRectangle(cornerRadius: 7)
                     .fill(isSelected ? Color.primary.opacity(0.07) : Color.clear)
@@ -1511,5 +1515,198 @@ struct MonitorSettingsTab: View {
                 "Webhook is optional, disabled and unconfigured by default. To forward alerts to Feishu, Slack, or a custom endpoint, enter an https:// Webhook URL and verify it with Send Test Notification."
             ))
         }
+    }
+}
+
+// MARK: - 设置页签：节点与自组网 (RFC-001 Phase 1 + Phase 2)
+
+struct MeshSettingsTab: View {
+    @ObservedObject var vm: StudioViewModel
+    @State private var displayNameDraft: String = ""
+    @State private var customPeersDraft: String = ""
+    @State private var mirrorDraft: String = ""
+    @State private var copiedDocker: Bool = false
+
+    private var cfg: MeshConfig { vm.meshStatus.config }
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle(L("启用分布式共享与自组网", "Enable Distributed Sharing & Mesh"), isOn: Binding(
+                    get: { cfg.enabled },
+                    set: { val in
+                        var next = cfg
+                        next.enabled = val
+                        Task { await vm.saveMeshConfig(next) }
+                    }
+                ))
+
+                HStack {
+                    TextField(L("本机节点显示名称", "Node Display Name"), text: $displayNameDraft)
+                    Button(L("保存", "Save")) {
+                        var next = cfg
+                        next.display_name = displayNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        Task { await vm.saveMeshConfig(next) }
+                    }
+                    .controlSize(.small)
+                    .disabled(displayNameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || displayNameDraft == cfg.display_name)
+                }
+
+                Picker(L("传输模式", "Transport Mode"), selection: Binding(
+                    get: { cfg.transport.mode },
+                    set: { newMode in
+                        var next = cfg
+                        next.transport.mode = newMode
+                        Task { await vm.saveMeshConfig(next) }
+                    }
+                )) {
+                    Text(L("局域网直连 (Bonjour + TLS)", "LAN Direct (Bonjour + TLS)")).tag("lan_direct")
+                    Text(L("复用已有虚拟网 (Tailscale / ZeroTier)", "Existing VPN (Tailscale / ZeroTier)")).tag("external_vpn")
+                    Text(L("内嵌 EasyTier 自组网 (--no-tun 免 root)", "Built-in EasyTier Mesh (--no-tun, no root)")).tag("easytier")
+                }
+
+                Toggle(L("允许局域网访问（供手机/iPad 扫码查看）", "Expose on LAN (for Mobile/iPad QR viewer)"), isOn: Binding(
+                    get: { cfg.gateway.lan_expose },
+                    set: { val in
+                        var next = cfg
+                        next.gateway.lan_expose = val
+                        Task { await vm.saveMeshConfig(next) }
+                    }
+                ))
+            } header: {
+                Text(L("基础与传输模式", "General & Transport"))
+            } footer: {
+                SettingsFootnote(L(
+                    "本机科研服务 :8790 仍严格仅限 loopback 访问；分布式共享通过独立网关 :\(cfg.gateway.port) 与 Per-Peer 令牌鉴权提供只读视图。",
+                    "Local cockpit :8790 remains strictly loopback-only. Mesh sharing runs on an isolated gateway :\(cfg.gateway.port) with per-peer token auth."
+                ))
+            }
+
+            Section {
+                Picker(L("跨公网中继策略", "Signaling / Relay Mode"), selection: Binding(
+                    get: { cfg.transport.easytier.relay_mode },
+                    set: { newRelay in
+                        var next = cfg
+                        next.transport.easytier.relay_mode = newRelay
+                        Task { await vm.saveMeshConfig(next) }
+                    }
+                )) {
+                    Text(L("仅局域网（不经过任何外部服务器）", "LAN Only (No External Servers)")).tag("lan_only")
+                    Text(L("默认社区公共信令/中继（端到端加密，需确认）", "Default Community Public Relay (E2EE, Consent Required)")).tag("community_public")
+                    Text(L("自建中继服务器（完全私有控制）", "Custom Self-Hosted Relay Server")).tag("custom_self_hosted")
+                }
+
+                if cfg.transport.easytier.relay_mode == "community_public" {
+                    HStack {
+                        Label(
+                            cfg.transport.easytier.public_relay_consent.accepted
+                                ? L("已阅读并同意使用社区公共信令/中继节点", "Community public relay consent confirmed")
+                                : L("尚未确认知情同意（启用前将弹窗确认）", "Consent not yet confirmed (will prompt before enabling)"),
+                            systemImage: cfg.transport.easytier.public_relay_consent.accepted ? "checkmark.shield.fill" : "exclamationmark.shield"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(cfg.transport.easytier.public_relay_consent.accepted ? Color.green : Color.orange)
+                        Spacer()
+                        Button(L("查看说明", "Review")) {
+                            vm.pendingMeshConsent = MeshPendingConsentContext(
+                                peers: cfg.transport.easytier.community_peers,
+                                isJoinFlow: false,
+                                pendingConfig: cfg
+                            )
+                            vm.showMeshConsentSheet = true
+                        }
+                        .controlSize(.small)
+                    }
+                }
+
+                if cfg.transport.easytier.relay_mode == "custom_self_hosted" {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            TextField("tcp://relay.example.com:11010, udp://...", text: $customPeersDraft)
+                                .font(.system(.body, design: .monospaced))
+                            Button(L("保存节点", "Save Peers")) {
+                                var next = cfg
+                                next.transport.easytier.custom_peers = customPeersDraft
+                                    .split(whereSeparator: { $0 == "," || $0 == "\n" })
+                                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                                    .filter { !$0.isEmpty }
+                                Task { await vm.saveMeshConfig(next) }
+                            }
+                            .controlSize(.small)
+                        }
+                        HStack {
+                            Text(L("一行 Docker 自建私有中继命令：", "One-line Docker self-hosted relay command:"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button(copiedDocker ? L("已复制", "Copied") : L("复制命令", "Copy Command")) {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(vm.meshStatus.self_hosted_relay_snippet, forType: .string)
+                                copiedDocker = true
+                            }
+                            .controlSize(.mini)
+                        }
+                    }
+                }
+
+                HStack {
+                    TextField(L("EasyTier 下载镜像前缀（可选，留空走 GitHub）", "EasyTier Download Mirror Prefix (Optional)"), text: $mirrorDraft)
+                        .font(.system(.body, design: .monospaced))
+                    Button(L("保存", "Save")) {
+                        var next = cfg
+                        next.transport.easytier.download_mirror_base = mirrorDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        Task { await vm.saveMeshConfig(next) }
+                    }
+                    .controlSize(.small)
+                }
+
+                HStack {
+                    let bin = vm.meshStatus.easytier.binary
+                    Text(bin.installed
+                         ? L("二进制已就绪：\(bin.version) (\(bin.source))", "Binary ready: \(bin.version) (\(bin.source))")
+                         : L("未安装 easytier-core（首次启用自动下载并校验 SHA-256）", "easytier-core not installed (auto-downloaded & SHA-256 verified on first enable)"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(bin.installed ? L("重新校验下载", "Re-download") : L("立即下载", "Download Now")) {
+                        Task {
+                            _ = await vm.downloadEasyTierBinary(mirrorBase: mirrorDraft, force: bin.installed)
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(vm.isEasyTierDownloading)
+                }
+            } header: {
+                Text(L("EasyTier 自组网与中继策略 (--no-tun)", "EasyTier Mesh & Relay Policy (--no-tun)"))
+            }
+
+            Section {
+                Toggle(L("对外隐藏 Colab 邮箱（保留前缀脱敏）", "Mask Colab email for remote peers"), isOn: bindingPrivacy(\.mask_colab_email))
+                Toggle(L("对外隐藏 SSH 真实 IP / 域名（仅展示别名）", "Mask SSH hostname/IP for remote peers"), isOn: bindingPrivacy(\.mask_ssh_hostname_ip))
+                Toggle(L("共享 Colab 余额、实例与单 GPU 排队状态", "Share Colab balance, runtime & single-GPU queue"), isOn: bindingPrivacy(\.share_colab))
+                Toggle(L("共享 SSH 多卡显存、温度、功耗与进程", "Share SSH GPUs, temps, power & processes"), isOn: bindingPrivacy(\.share_ssh))
+                Toggle(L("共享 Live Probe 活跃训练摘要", "Share Live Probe active training summary"), isOn: bindingPrivacy(\.share_live_probe))
+                Toggle(L("共享监控告警流", "Share monitor alerts timeline"), isOn: bindingPrivacy(\.share_alerts))
+            } header: {
+                Text(L("隐私脱敏与共享边界（凭证永不外泄）", "Privacy Redaction & Sharing Scope (No Credentials Shared)"))
+            }
+        }
+        .onAppear {
+            displayNameDraft = cfg.display_name
+            customPeersDraft = cfg.transport.easytier.custom_peers.joined(separator: ", ")
+            mirrorDraft = cfg.transport.easytier.download_mirror_base
+            Task { await vm.refreshMeshStatus() }
+        }
+    }
+
+    private func bindingPrivacy(_ keyPath: WritableKeyPath<MeshPrivacyConfig, Bool>) -> Binding<Bool> {
+        Binding(
+            get: { cfg.privacy[keyPath: keyPath] },
+            set: { val in
+                var next = cfg
+                next.privacy[keyPath: keyPath] = val
+                Task { await vm.saveMeshConfig(next) }
+            }
+        )
     }
 }

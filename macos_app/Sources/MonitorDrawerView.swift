@@ -33,12 +33,42 @@ struct MonitorDrawerView: View {
         return vm.monitorSSHSnapshots.filter { activeAliases.contains($0.alias) && $0.ok && $0.connected }.count
     }
 
+    private var showLocalMonitorCards: Bool {
+        vm.selectedMonitorNodeId == "all" || vm.selectedMonitorNodeId == "local"
+    }
+
+    private var visibleRemoteEnvelopes: [FederatedNodeEnvelope] {
+        if vm.selectedMonitorNodeId == "local" { return [] }
+        if vm.selectedMonitorNodeId == "all" { return vm.remoteMeshNodes }
+        return vm.remoteMeshNodes.filter { $0.node.node_id == vm.selectedMonitorNodeId }
+    }
+
+    private var visibleRemoteAlerts: [FederatedAlertItem] {
+        let remotes = vm.meshFederated.alerts.filter { !$0.is_local_node }
+        if vm.selectedMonitorNodeId == "local" { return [] }
+        if vm.selectedMonitorNodeId == "all" { return remotes }
+        return remotes.filter { $0.source_node_id == vm.selectedMonitorNodeId }
+    }
+
     var body: some View {
         VStack(spacing: 12) {
             monitorTopControlBar
-            colabMonitorCard
-            sshMonitorCard
-            if !vm.monitorConfig.watched_processes.isEmpty {
+            if vm.hasRemoteMeshNodes {
+                MultiNodeScopeBar(vm: vm, palette: palette)
+            }
+            if showLocalMonitorCards {
+                colabMonitorCard
+            }
+            ForEach(visibleRemoteEnvelopes) { env in
+                RemoteColabMonitorCard(envelope: env, palette: palette)
+            }
+            if showLocalMonitorCards {
+                sshMonitorCard
+            }
+            ForEach(visibleRemoteEnvelopes) { env in
+                RemoteSSHMonitorCard(envelope: env, palette: palette)
+            }
+            if showLocalMonitorCards && !vm.monitorConfig.watched_processes.isEmpty {
                 watchedProcessesCard
             }
             alertTimelineCard
@@ -49,6 +79,9 @@ struct MonitorDrawerView: View {
             }
             if vm.sshHosts.isEmpty {
                 Task { await vm.refreshSSHHosts() }
+            }
+            if vm.meshStatus.config.enabled || vm.hasRemoteMeshNodes {
+                Task { await vm.refreshMeshFederated() }
             }
         }
     }
@@ -76,7 +109,12 @@ struct MonitorDrawerView: View {
                 Spacer(minLength: 4)
 
                 Button {
-                    Task { await vm.pollMachineMonitor(manual: true) }
+                    Task {
+                        await vm.pollMachineMonitor(manual: true)
+                        if vm.meshStatus.config.enabled || vm.hasRemoteMeshNodes {
+                            await vm.refreshMeshFederated()
+                        }
+                    }
                 } label: {
                     if vm.isMonitorPolling {
                         ProgressView()
@@ -811,20 +849,66 @@ struct MonitorDrawerView: View {
                     Spacer()
                 }
 
-                if vm.monitorAlerts.isEmpty {
+                if vm.monitorAlerts.isEmpty && visibleRemoteAlerts.isEmpty {
                     Text(L("暂无监控告警记录。", "No monitor alerts yet."))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 2)
                 } else {
                     LazyVStack(spacing: 6) {
-                        ForEach(vm.monitorAlerts.prefix(25)) { alert in
-                            alertRow(alert)
+                        if showLocalMonitorCards {
+                            ForEach(vm.monitorAlerts.prefix(25)) { alert in
+                                alertRow(alert)
+                            }
+                        }
+                        ForEach(visibleRemoteAlerts.prefix(25)) { rAlert in
+                            remoteAlertRow(rAlert)
                         }
                     }
                 }
             }
         }
+    }
+
+    private func remoteAlertRow(_ alert: FederatedAlertItem) -> some View {
+        let severity = alertSeverityStyle(alert.level)
+        return HStack(alignment: .top, spacing: 7) {
+            Image(systemName: severity.icon)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(severity.color)
+                .padding(.top, 1.5)
+
+            VStack(alignment: .leading, spacing: 2.5) {
+                HStack(spacing: 4) {
+                    Text(alert.source_node_name)
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 4.5)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+                    let targetText = alert.target.isEmpty ? alert.backend.uppercased() : "\(alert.backend.uppercased()) · \(alert.target)"
+                    Text(targetText)
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(MonitorFormatting.shortTimestamp(alert.created_at))
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                Text(alert.title.isEmpty ? alert.rule : alert.title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+                if !alert.message.isEmpty {
+                    Text(alert.message)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+            }
+        }
+        .padding(7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.03)))
     }
 
     private func alertRow(_ alert: MonitorAlertItem) -> some View {

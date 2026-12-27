@@ -61,4 +61,7 @@ py-modules = [
     "local_gateway",
     "epochdesk_mcp",
     "runtime_auth",
+    "mesh_transport",
+    "mesh_federation",
+    "mesh_gateway",
 ]
