@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 EpochDesk Distributed Federation Control Plane (`mesh_federation.py`)
 
@@ -20,6 +19,7 @@ import contextlib
 import copy
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import queue
@@ -31,7 +31,7 @@ import threading
 import time
 import urllib.parse
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -55,7 +55,7 @@ def _iso_utc(ts: float | None = None) -> str:
     val = time.time() if ts is None else float(ts)
     if val <= 0:
         return ""
-    return datetime.fromtimestamp(val, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.fromtimestamp(val, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _sha256_hex(raw: str) -> str:
@@ -92,7 +92,7 @@ def _read_json_file(path: Path) -> dict[str, Any]:
     try:
         obj = json.loads(path.read_text(encoding="utf-8"))
         return obj if isinstance(obj, dict) else {}
-    except Exception:
+    except (OSError, ValueError):
         return {}
 
 
@@ -114,7 +114,7 @@ def mask_hostname_value(hostname: str, alias: str = "") -> str:
     raw = str(hostname or "").strip()
     if not raw:
         return ""
-    digest = hashlib.sha256(f"{alias}:{raw}".encode("utf-8")).hexdigest()[:4]
+    digest = hashlib.sha256(f"{alias}:{raw}".encode()).hexdigest()[:4]
     return f"ssh-host#{digest}"
 
 
@@ -1108,7 +1108,7 @@ class RemoteNodeSubscriber:
                     # Consume SSE stream until broken or stopped
                     self._consume_sse(host=host, port=port, use_tls=use_tls, cert_pin=cert_pin, kind=kind)
                     break
-                except Exception as exc:
+                except (OSError, http.client.HTTPException, ValueError, RuntimeError) as exc:
                     with self._lock:
                         self._last_error = str(exc)
 
@@ -1429,7 +1429,7 @@ class MeshFederationManager:
             import machine_monitor
 
             mon_payload = machine_monitor.get_state_payload()
-        except Exception:
+        except (ImportError, OSError, ValueError, RuntimeError):
             mon_payload = {}
 
         probe_status: dict[str, Any] = {}
@@ -1767,7 +1767,7 @@ class MeshFederationManager:
                     last_err = str(data.get("error") or f"HTTP {resp.status}")
                 finally:
                     conn.close()
-            except Exception as exc:
+            except (OSError, http.client.HTTPException, ValueError, RuntimeError) as exc:
                 last_err = str(exc)
 
         if claim_resp is None:
@@ -1872,7 +1872,7 @@ class MeshFederationManager:
                     return data, resp.status
                 finally:
                     conn.close()
-            except Exception as exc:
+            except (OSError, http.client.HTTPException, ValueError, RuntimeError) as exc:
                 last_err = str(exc)
         return {"ok": False, "error": f"Failed to fetch remote probe metrics: {last_err}"}, 502
 

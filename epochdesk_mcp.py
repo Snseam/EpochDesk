@@ -1206,7 +1206,7 @@ def _redact_monitor_payload(payload: dict[str, Any]) -> dict[str, Any]:
 def _fetch_mesh_endpoint(path: str) -> dict[str, Any]:
     try:
         return _research_request("GET", path)
-    except Exception:
+    except (OSError, urllib.error.URLError, RuntimeError, ValueError):
         import mesh_federation
 
         mgr = mesh_federation.MeshFederationManager(auto_start=False)

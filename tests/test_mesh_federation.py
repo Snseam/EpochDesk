@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import json
 import os
@@ -195,7 +196,7 @@ class PairingGatewayAndFederationTests(unittest.TestCase):
 
             def _watch_sse() -> None:
                 c2 = self._connect_host()
-                try:
+                with contextlib.suppress(OSError, http.client.HTTPException):
                     c2.request("GET", "/mesh/v1/stream", headers={"Cookie": cookie_pair})
                     r2 = c2.getresponse()
                     r2.fp.readline()  # read initial snapshot frame
@@ -203,11 +204,8 @@ class PairingGatewayAndFederationTests(unittest.TestCase):
                         chunk = r2.fp.readline()
                         if not chunk:
                             break
-                except Exception:
-                    pass
-                finally:
-                    sse_closed.set()
-                    c2.close()
+                sse_closed.set()
+                c2.close()
 
             t = threading.Thread(target=_watch_sse, daemon=True)
             t.start()
@@ -284,7 +282,7 @@ class PairingGatewayAndFederationTests(unittest.TestCase):
     def test_research_server_mounts_mesh_api_and_mcp_tools(self) -> None:
         port = _free_port()
         with mock.patch.dict(os.environ, {"EPOCHDESK_MESH_DIR": str(self.root / "srv_mesh")}):
-            httpd, store = research_server.create_server(
+            httpd, _store = research_server.create_server(
                 host="127.0.0.1",
                 port=port,
                 workspace_root=self.ws_dir,

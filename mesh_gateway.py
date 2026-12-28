@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 EpochDesk Dedicated Mesh HTTP/TLS Gateway (`mesh_gateway.py`)
 
@@ -52,7 +51,7 @@ def _make_gateway_handler(
     class MeshGatewayHandler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        def log_message(self, format: str, *args: Any) -> None:
             return
 
         def _send_json(
@@ -332,7 +331,7 @@ def _make_gateway_handler(
                     f"id: {initial['seq']}\n"
                     f"event: snapshot\n"
                     f"data: {json.dumps(initial, ensure_ascii=False, separators=(',', ':'))}\n\n"
-                ).encode("utf-8")
+                ).encode()
                 self.wfile.write(init_frame)
                 self.wfile.flush()
 
@@ -344,7 +343,7 @@ def _make_gateway_handler(
                         self.wfile.write(msg)
                         self.wfile.flush()
                     except queue.Empty:
-                        hb = f"event: heartbeat\ndata: {json.dumps({'ts': mesh_federation._iso_utc()})}\n\n".encode("utf-8")
+                        hb = f"event: heartbeat\ndata: {json.dumps({'ts': mesh_federation._iso_utc()})}\n\n".encode()
                         self.wfile.write(hb)
                         self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):

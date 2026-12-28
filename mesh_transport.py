@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 EpochDesk Pluggable Mesh Transport Layer (`mesh_transport.py`)
 
@@ -274,11 +273,8 @@ def socks5_connect(
 
 
 def normalize_cert_fingerprint(raw: str) -> str:
-    txt = str(raw or "").strip().lower()
-    if txt.startswith("sha256:"):
-        txt = txt[7:]
-    txt = txt.replace(":", "")
-    return txt
+    txt = str(raw or "").strip().lower().removeprefix("sha256:")
+    return txt.replace(":", "")
 
 
 def verify_ssl_cert_pin(ssl_sock: ssl.SSLSocket, expected_sha256: str) -> None:
@@ -383,8 +379,8 @@ def detect_network_interfaces() -> dict[str, Any]:
     # Parse `ifconfig` on macOS/BSD or `ip -4 addr` on Linux
     ifconfig = shutil.which("ifconfig")
     if ifconfig:
-        try:
-            proc = subprocess.run([ifconfig], capture_output=True, text=True, timeout=3)
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            proc = subprocess.run([ifconfig], check=False, capture_output=True, text=True, timeout=3)
             cur_iface = ""
             for line in proc.stdout.splitlines():
                 m_if = re.match(r"^([a-zA-Z0-9_.:-]+):\s+flags=", line)
@@ -409,11 +405,8 @@ def detect_network_interfaces() -> dict[str, Any]:
                         "easytier" if ip_str.startswith(("10.144.", "10.126.")) else "vpn"
                     )
                     vpn_interfaces.append({"kind": kind, "interface": cur_iface, "ip": ip_str})
-                elif ip_obj.is_private:
-                    if ip_str not in lan_ips:
-                        lan_ips.append(ip_str)
-        except Exception:
-            pass
+                elif ip_obj.is_private and ip_str not in lan_ips:
+                    lan_ips.append(ip_str)
 
     if primary_ip and primary_ip not in lan_ips:
         try:
@@ -501,6 +494,7 @@ class MeshTLSManager:
                         "-config",
                         cfg_path,
                     ],
+                    check=False,
                     capture_output=True,
                     text=True,
                     timeout=15,
@@ -535,7 +529,7 @@ class MeshTLSManager:
             pem_text = self.cert_path.read_text(encoding="ascii")
             der = ssl.PEM_cert_to_DER_cert(pem_text)
             return hashlib.sha256(der).hexdigest().lower()
-        except Exception:
+        except (OSError, ValueError):
             return ""
 
     def build_server_ssl_context(self) -> ssl.SSLContext | None:
@@ -917,10 +911,15 @@ class MeshBinaryManager:
                 xattr = shutil.which("xattr")
                 if xattr:
                     with contextlib.suppress(OSError, subprocess.SubprocessError):
-                        subprocess.run([xattr, "-d", "com.apple.quarantine", str(core_bin), str(cli_bin)], capture_output=True, timeout=5)
+                        subprocess.run(
+                            [xattr, "-d", "com.apple.quarantine", str(core_bin), str(cli_bin)],
+                            check=False,
+                            capture_output=True,
+                            timeout=5,
+                        )
 
             if verify_exec:
-                ver_proc = subprocess.run([str(core_bin), "--version"], capture_output=True, text=True, timeout=10)
+                ver_proc = subprocess.run([str(core_bin), "--version"], check=False, capture_output=True, text=True, timeout=10)
                 if ver_proc.returncode != 0:
                     raise TransportError(
                         f"EasyTier binary self-test failed: {ver_proc.stderr.strip() or ver_proc.stdout.strip()}",
@@ -947,7 +946,7 @@ class MeshBinaryManager:
 
             self._set_state(status="ready", progress=1.0, error="")
             return {"ok": True, **self.resolve()}
-        except Exception as exc:
+        except (OSError, ValueError, TransportError, zipfile.BadZipFile, subprocess.SubprocessError) as exc:
             self._set_state(status="error", error=str(exc))
             code = getattr(exc, "code", "DOWNLOAD_FAILED")
             return {"ok": False, "code": code, "error": str(exc)}
@@ -1071,9 +1070,9 @@ class EasyTierDriver:
     @staticmethod
     def _default_cli_runner(args: list[str], timeout: float) -> tuple[int, str, str]:
         try:
-            proc = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+            proc = subprocess.run(args, check=False, capture_output=True, text=True, timeout=timeout)
             return proc.returncode, proc.stdout, proc.stderr
-        except Exception as exc:
+        except (OSError, subprocess.SubprocessError) as exc:
             return 1, "", str(exc)
 
     def is_running(self) -> bool:
@@ -1160,9 +1159,7 @@ class EasyTierDriver:
                 et_cfg=et_cfg,
             )
             cfg_sig = hashlib.sha256(
-                f"{node_id}|{display_name}|{network_name}|{network_secret}|{et_cfg.get('relay_mode')}|{et_cfg.get('community_peers')}|{et_cfg.get('custom_peers')}|{et_cfg.get('virtual_ip_mode')}|{et_cfg.get('static_virtual_ip')}".encode(
-                    "utf-8"
-                )
+                f"{node_id}|{display_name}|{network_name}|{network_secret}|{et_cfg.get('relay_mode')}|{et_cfg.get('community_peers')}|{et_cfg.get('custom_peers')}|{et_cfg.get('virtual_ip_mode')}|{et_cfg.get('static_virtual_ip')}".encode()
             ).hexdigest()
             if self._proc is not None and self._proc.poll() is None and self._last_config_hash == cfg_sig:
                 return {"ok": True, **self.get_status()}
@@ -1217,7 +1214,7 @@ class EasyTierDriver:
         stream = getattr(proc, "stdout", None)
         if stream is None:
             return
-        try:
+        with contextlib.suppress(OSError, ValueError):
             for line in stream:
                 cleaned = line.rstrip("\r\n")
                 if self._secret_to_redact:
@@ -1225,8 +1222,6 @@ class EasyTierDriver:
                 if cleaned:
                     with self._lock:
                         self._log_tail.append(cleaned)
-        except Exception:
-            pass
 
     def _poll_loop(self) -> None:
         # Initial quick poll after sidecar warm-up, then every 10s
@@ -1307,7 +1302,7 @@ class EasyTierDriver:
                 proc.terminate()
             try:
                 proc.wait(timeout=2.5)
-            except Exception:
+            except (OSError, subprocess.TimeoutExpired):
                 with contextlib.suppress(OSError):
                     proc.kill()
         if toml_path is not None:

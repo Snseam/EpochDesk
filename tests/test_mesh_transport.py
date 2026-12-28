@@ -330,7 +330,7 @@ class EasyTierDriverAndSocks5Tests(unittest.TestCase):
             while not stop_ev.is_set():
                 try:
                     client, _ = proxy_sock.accept()
-                except socket.timeout:
+                except TimeoutError:
                     continue
                 except OSError:
                     break
