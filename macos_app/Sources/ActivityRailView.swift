@@ -33,6 +33,7 @@ struct ActivityRailView: View {
                 railTabButton(.modelHub)
                 railTabButton(.services)
                 railTabButton(.monitor)
+                railTabButton(.mesh)
             }
             .padding(.top, 10)
 
@@ -176,6 +177,14 @@ struct ActivityRailView: View {
             } else if vm.hasActiveMachineMonitorWatch {
                 statusDotPill(color: .green)
             }
+        case .mesh:
+            if vm.isEasyTierDownloading {
+                statusDotPill(color: .cyan)
+            } else if vm.onlineRemoteMeshNodeCount > 0 {
+                miniCountBadge("\(vm.onlineRemoteMeshNodeCount)", color: vm.hasDegradedMeshNode ? .orange : .green)
+            } else if vm.meshStatus.config.enabled {
+                statusDotPill(color: vm.hasDegradedMeshNode ? .orange : Color.accentColor)
+            }
         }
     }
 
@@ -246,6 +255,11 @@ struct ActivityRailView: View {
                 "监控订阅（⌘5）· \(state) · \(subCount) 项订阅\(unread)",
                 "Machine Monitor (⌘5) · \(state) · \(subCount) active\(unread)"
             )
+        case .mesh:
+            let state = vm.meshStatus.config.enabled
+                ? L("已启用 · \(vm.onlineRemoteMeshNodeCount) 远端在线", "Enabled · \(vm.onlineRemoteMeshNodeCount) remote online")
+                : L("未启用", "Off")
+            return L("节点与自组网（⌘6）· \(state)", "Mesh & Multi-Node (⌘6) · \(state)")
         }
     }
 }

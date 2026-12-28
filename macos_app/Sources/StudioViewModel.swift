@@ -286,12 +286,21 @@ class StudioViewModel: ObservableObject {
 
     // 单机型持续排队实时状态
     @Published var isQueuingColab: Bool = false {
-        didSet { syncMacOSRuntimeActivityAssertion() }
+        didSet {
+            syncMacOSRuntimeActivityAssertion()
+            syncLocalColabQueueToMesh()
+        }
     }
     @Published var colabQueueTargetGPU: String = ""
     @Published var colabQueueActiveDeployMode: String = "app"
     @Published var colabQueueState: String = ""
-    @Published var colabQueueAttempt: Int = 0
+    @Published var colabQueueAttempt: Int = 0 {
+        didSet {
+            if isQueuingColab && colabQueueAttempt != oldValue {
+                syncLocalColabQueueToMesh()
+            }
+        }
+    }
     @Published var colabQueueElapsedSec: Int = 0
     @Published var colabQueueMaxWaitSec: Int = 0
     @Published var colabQueueBlockedBy412: Bool = false
@@ -682,6 +691,24 @@ class StudioViewModel: ObservableObject {
     @Published var isTestingMonitorWebhook: Bool = false
     @Published var monitorWebhookTestStatus: String = ""
     var monitorPollTimer: Timer? = nil
+
+    // 分布式联邦监控与 EasyTier `--no-tun` 自组网状态 (RFC-001)
+    @Published var meshStatus: MeshStatusPayload = MeshStatusPayload()
+    @Published var meshFederated: FederatedMonitorPayload = FederatedMonitorPayload()
+    @Published var selectedMonitorNodeId: String = "all"
+    @Published var selectedColabDrawerNodeId: String = "local"
+    @Published var selectedSSHDrawerNodeId: String = "local"
+    @Published var activeMeshInvite: MeshInviteResult? = nil
+    @Published var showMeshInviteSheet: Bool = false
+    @Published var showMeshJoinSheet: Bool = false
+    @Published var showMeshConsentSheet: Bool = false
+    @Published var pendingMeshConsent: MeshPendingConsentContext? = nil
+    @Published var lanDiscoveredNodes: [MeshLanDiscoveredNode] = []
+    @Published var isDiscoveringLanNodes: Bool = false
+    @Published var isMeshBusy: Bool = false
+    @Published var meshLastError: String = ""
+    var meshPollTimer: Timer? = nil
+    var meshWakeObserver: NSObjectProtocol? = nil
     var monitorActionSeq: Int = 0
     var monitorMutationTail: Task<Void, Never>? = nil
 
@@ -1278,6 +1305,16 @@ class StudioViewModel: ObservableObject {
                 self?.cancelColabGPUQueue(silent: true)
                 self?.stopKeepaliveDaemon()
                 self?.stopMachineMonitorPolling()
+                self?.stopMeshPolling()
+            }
+        }
+        meshWakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.reconnectMeshAfterWake()
             }
         }
         languageObserver = NotificationCenter.default.addObserver(
@@ -1308,6 +1345,9 @@ class StudioViewModel: ObservableObject {
         }
         if let languageObserver {
             NotificationCenter.default.removeObserver(languageObserver)
+        }
+        if let meshWakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(meshWakeObserver)
         }
     }
 

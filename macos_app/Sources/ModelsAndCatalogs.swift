@@ -72,6 +72,7 @@ enum LeftRailTab: String, CaseIterable, Identifiable {
     case modelHub = "model_hub"
     case services = "services"
     case monitor = "monitor"
+    case mesh = "mesh"
 
     var id: String { rawValue }
 
@@ -82,6 +83,7 @@ enum LeftRailTab: String, CaseIterable, Identifiable {
         case .modelHub: return L("模型中心", "Model Hub")
         case .services: return L("隧道与服务", "Tunnels")
         case .monitor: return L("监控订阅", "Monitor")
+        case .mesh: return L("节点组网", "Mesh")
         }
     }
 
@@ -92,6 +94,7 @@ enum LeftRailTab: String, CaseIterable, Identifiable {
         case .modelHub: return "shippingbox"
         case .services: return "arrow.left.arrow.right.circle"
         case .monitor: return "bell.badge"
+        case .mesh: return "point.3.connected.trianglepath.dotted"
         }
     }
 
@@ -102,6 +105,7 @@ enum LeftRailTab: String, CaseIterable, Identifiable {
         case .modelHub: return "shippingbox.fill"
         case .services: return "arrow.left.arrow.right.circle.fill"
         case .monitor: return "bell.badge.fill"
+        case .mesh: return "point.3.filled.connected.trianglepath.dotted"
         }
     }
 }

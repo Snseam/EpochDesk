@@ -32,3 +32,4 @@ Third-Party Open-Source Components
 - Mozilla PDF.js (https://github.com/mozilla/pdf.js) — Apache License 2.0
 - Vditor (https://github.com/Vanessa219/vditor) — MIT License
 - google-colab-cli (https://github.com/googlecolab/google-colab-cli) — Apache License 2.0
+- EasyTier (https://github.com/EasyTier/EasyTier) — Apache License 2.0 (optional on-demand mesh sidecar)

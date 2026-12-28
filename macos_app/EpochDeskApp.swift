@@ -86,6 +86,13 @@ struct EpochDeskApp: App {
                 }
                 .keyboardShortcut("5", modifiers: [.command])
 
+                Button(L("节点组网", "Mesh & Nodes")) {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        sharedVM.selectRailTab(.mesh)
+                    }
+                }
+                .keyboardShortcut("6", modifiers: [.command])
+
                 Divider()
 
                 Button(L("切换语言 (中文 / English)", "Switch Language (中文 / English)")) {
@@ -139,6 +146,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         viewModel?.stopResearchServer()
         viewModel?.stopSSHStatusPolling()
         viewModel?.stopMachineMonitorPolling()
+        viewModel?.stopMeshPolling()
     }
 }
 

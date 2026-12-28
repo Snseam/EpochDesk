@@ -57,6 +57,12 @@ struct SSHComputePanelView: View {
 
     var body: some View {
         VStack(spacing: 12) {
+            DrawerNodeContextPicker(vm: vm, selectedNodeId: $vm.selectedSSHDrawerNodeId)
+
+            if vm.selectedSSHDrawerNodeId != "local",
+               let remoteEnv = vm.remoteMeshNodes.first(where: { $0.node.node_id == vm.selectedSSHDrawerNodeId }) {
+                RemoteSSHMonitorCard(envelope: remoteEnv, palette: palette)
+            } else {
             // 1. SSH 主机管理与连接卡片
             SidebarCard(
                 title: L("SSH 远程算力主机", "SSH Remote GPU Host"),
@@ -104,6 +110,7 @@ struct SSHComputePanelView: View {
                     : nil
             ) {
                 tmuxAndSlurmSection
+            }
             }
         }
         .sheet(isPresented: $showHostEditor) {

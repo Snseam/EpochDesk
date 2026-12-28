@@ -113,12 +113,22 @@ struct MainStudioView: View {
         .sheet(isPresented: $vm.showColabQueueConfirm) {
             ColabQueueConfirmSheet(vm: vm)
         }
+        .sheet(isPresented: $vm.showMeshConsentSheet) {
+            MeshRelayConsentSheet(vm: vm, openSettings: openSettings)
+        }
+        .sheet(isPresented: $vm.showMeshInviteSheet) {
+            MeshInviteQRModal(vm: vm)
+        }
+        .sheet(isPresented: $vm.showMeshJoinSheet) {
+            MeshJoinNodeSheet(vm: vm)
+        }
         .onAppear {
             EpochDeskMenuBarController.shared.openMainWindow = { [openWindow] in
                 openWindow(id: MainWindow.id)
             }
             Task {
                 await vm.ensureResearchServerRunning()
+                await vm.loadMeshState()
             }
             if !UserDefaults.standard.bool(forKey: "hasSeenOnboardingGuide_v1") {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
@@ -458,6 +468,8 @@ struct MainStudioView: View {
                         ServicesDrawerView(vm: vm, palette: palette, openSettings: openSettings)
                     case .monitor:
                         MonitorDrawerView(vm: vm, palette: palette, openSettings: openSettings)
+                    case .mesh:
+                        MeshDrawerView(vm: vm, palette: palette, openSettings: openSettings)
                     }
                 }
                 .padding(.horizontal, 12)
@@ -470,35 +482,42 @@ struct MainStudioView: View {
 
     @ViewBuilder
     func colabDrawerCards(palette: StudioPalette) -> some View {
-        SidebarCard(
-            title: L("Colab 算力实例", "Colab Compute Instance"),
-            icon: "cpu",
-            badge: vm.isConnected ? L("在线", "Online") : L("离线", "Offline")
-        ) {
-            colabConnectionRows
-        }
+        DrawerNodeContextPicker(vm: vm, selectedNodeId: $vm.selectedColabDrawerNodeId)
 
-        SidebarCard(
-            title: L("算力额度与自动休眠", "Compute Quota & Auto-Sleep"),
-            icon: "gauge.with.dots.needle.33percent"
-        ) {
-            usageRows
-        }
-
-        // 可选：远端 CUDA / PyTorch / 库版本折叠卡（由设置开关控制）
-        SidebarEnvInspectorCard(vm: vm, backend: .colab)
-
-        // 创作模式下保留当前模型的参数调整卡（模型清单本身已常驻在 Rail「模型中心」）
-        if vm.centerWorkspaceMode == .creative {
+        if vm.selectedColabDrawerNodeId != "local",
+           let remoteEnv = vm.remoteMeshNodes.first(where: { $0.node.node_id == vm.selectedColabDrawerNodeId }) {
+            RemoteColabMonitorCard(envelope: remoteEnv, palette: palette)
+        } else {
             SidebarCard(
-                title: vm.activeModelSpec.modality == .comfyUI
-                    ? L("ComfyUI 云盘持久化与控制", "ComfyUI Persistence & Controls")
-                    : (vm.activeModelSpec.modality == .llmVLM
-                       ? L("推理与对话参数", "Reasoning & Chat Params")
-                       : L("规格与采样参数", "Specs & Sampling Params")),
-                icon: vm.activeModelSpec.modality == .comfyUI ? "externaldrive.badge.icloud" : "slider.horizontal.3"
+                title: L("Colab 算力实例", "Colab Compute Instance"),
+                icon: "cpu",
+                badge: vm.isConnected ? L("在线", "Online") : L("离线", "Offline")
             ) {
-                adaptiveParamRows
+                colabConnectionRows
+            }
+
+            SidebarCard(
+                title: L("算力额度与自动休眠", "Compute Quota & Auto-Sleep"),
+                icon: "gauge.with.dots.needle.33percent"
+            ) {
+                usageRows
+            }
+
+            // 可选：远端 CUDA / PyTorch / 库版本折叠卡（由设置开关控制）
+            SidebarEnvInspectorCard(vm: vm, backend: .colab)
+
+            // 创作模式下保留当前模型的参数调整卡（模型清单本身已常驻在 Rail「模型中心」）
+            if vm.centerWorkspaceMode == .creative {
+                SidebarCard(
+                    title: vm.activeModelSpec.modality == .comfyUI
+                        ? L("ComfyUI 云盘持久化与控制", "ComfyUI Persistence & Controls")
+                        : (vm.activeModelSpec.modality == .llmVLM
+                           ? L("推理与对话参数", "Reasoning & Chat Params")
+                           : L("规格与采样参数", "Specs & Sampling Params")),
+                    icon: vm.activeModelSpec.modality == .comfyUI ? "externaldrive.badge.icloud" : "slider.horizontal.3"
+                ) {
+                    adaptiveParamRows
+                }
             }
         }
     }
